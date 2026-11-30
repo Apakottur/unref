@@ -39,6 +39,4 @@ def with_argument():
     return locals(1)
 
 
-for name, decorator in decorators().items():
-    print(name, decorator)
-outer(), shadowed(dict), with_argument()
+decorators(), outer(), shadowed(dict), with_argument()
