@@ -359,21 +359,23 @@ impl<'a> Walker<'_, '_> {
 
     /// Get the name that a string reads: a string literal, or one built from literal parts and values,
     /// as `string_name` gives it, or a local variable of the function last assigned one.
-    fn name_of(&self, value: &Expr) -> Option<Name> {
-        match value {
-            Expr::StringLiteral(literal) => Some(Name::new(literal.value.to_str())),
+    fn name_of(&mut self, value: &Expr) -> Option<Name> {
+        let name = match value {
+            Expr::StringLiteral(literal) => return Some(Name::new(literal.value.to_str())),
             Expr::Name(name) => self.scopes[self.binder]
                 .string_names
                 .get(name.id.as_str())
                 .cloned(),
             value => string_name(value),
-        }
+        };
+        self.references.has_name_patterns |= name.is_some();
+        name
     }
 
     /// Get the name of an attribute that a string reads, as `name_of` does. A name whose literal
     /// parts are only underscores, as `f"{prefix}_{name}"`, would match almost any attribute, and
     /// gives none.
-    fn attribute_name_of(&self, value: &Expr) -> Option<Name> {
+    fn attribute_name_of(&mut self, value: &Expr) -> Option<Name> {
         self.name_of(value)
             .filter(|name| !name.contains(NAME_GAP) || name.chars().any(char::is_alphanumeric))
     }

@@ -176,12 +176,20 @@ impl<'a> Walker<'_, '_> {
                 }
                 None => {}
             }
-            if self.scopes[binder].kind == ScopeKind::Function {
-                let names = &mut self.scopes[binder].string_names;
-                match string_name(value) {
-                    Some(name) => names.insert(target.id.to_string(), name),
-                    None => names.remove(target.id.as_str()),
-                };
+            let scope = &mut self.scopes[binder];
+            if scope.kind == ScopeKind::Function {
+                let name = matches!(value, Expr::FString(_) | Expr::BinOp(_) | Expr::Call(_))
+                    .then(|| string_name(value))
+                    .flatten();
+                match name {
+                    Some(name) => {
+                        scope.string_names.insert(target.id.to_string(), name);
+                    }
+                    None if !scope.string_names.is_empty() => {
+                        scope.string_names.remove(target.id.as_str());
+                    }
+                    None => {}
+                }
             }
         }
         for target in targets {
