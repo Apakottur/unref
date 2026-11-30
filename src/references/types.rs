@@ -253,6 +253,11 @@ pub(crate) struct Hints {
     /// The variables that are assigned a list display, such as `handlers = []`, by the function that
     /// they are in and their name.
     pub lists: FxHashSet<(Owner, String)>,
+    /// The calls of `TypeAdapter`, each by the function that it is in, the dotted name of what it calls
+    /// as it is written, such as `pydantic.TypeAdapter`, and the dotted names of the types of its type
+    /// and of their elements as they are written, as `annotation_names` and `annotation_element_names`
+    /// get them.
+    pub type_adapters: FxHashSet<(Owner, String, Vec<String>)>,
 }
 
 /// What `config.from_object` of Flask is given: a dotted name as it is written, such as `Config` or

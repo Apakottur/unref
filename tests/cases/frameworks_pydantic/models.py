@@ -107,3 +107,17 @@ class Plain:
 
 
 User, FromModule, FromMain, Admin, Settings, Legacy, Plain
+
+
+class LegacyConfig:
+    orm_mode = True  # expect: 5 [unused-attribute]
+
+
+# Pydantic 1, with a configuration class assigned.
+class LegacyAssigned(pydantic.v1.BaseModel):
+    name: str
+
+    Config = LegacyConfig
+
+
+LegacyAssigned
