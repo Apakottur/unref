@@ -38,7 +38,7 @@ def sync():
     return None
 
 
-# A method of a route class.
+# A method of a route class, which FastAPI registers when the class is defined, so the class is used.
 class Health:
     @router.head("/health")
     def check(self):
@@ -46,3 +46,21 @@ class Health:
 
     def unused(self):  # expect: 9 [unused-method]
         return None
+
+
+def controller(registered):
+    return lambda cls: cls
+
+
+@controller(router)
+class About:
+    @router.get("/about")
+    def get_info(self):
+        return {}
+
+
+# A class whose methods have decorators that register nothing.
+class Plain:  # expect: 7 [unused-class]
+    @staticmethod
+    def get_info():  # expect: 9 [unused-method] transitive
+        return {}

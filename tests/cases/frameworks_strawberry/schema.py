@@ -3,6 +3,7 @@ from typing import ClassVar
 
 import strawberry
 from strawberry import federation
+from strawberry.types.field import field
 
 
 # Strawberry reads the fields of a type, an input and an interface, and calls their resolvers.
@@ -42,6 +43,24 @@ class Mutation:
         return User(name=data.name, age=0)
 
 
+def resolve_title() -> str:
+    return ""
+
+
+# A field that a call to a field function makes needs no annotation, and the field functions can be
+# imported from where Strawberry defines them.
+@strawberry.type
+class Book:
+    title = strawberry.field(resolver=resolve_title)
+    subtitle = federation.field(resolver=resolve_title)
+    note = "unannotated"  # expect: 5 [unused-attribute]
+    other = resolve_title()  # expect: 5 [unused-attribute]
+
+    @field(name="isbn")
+    def resolve_isbn(self) -> str:
+        return ""
+
+
 # All the members of an enum that Strawberry registers are in the schema.
 @strawberry.enum
 class Role(enum.Enum):
@@ -52,6 +71,7 @@ class Role(enum.Enum):
 # Not a type of Strawberry: its fields are reported as usual.
 class Plain:
     label: str  # expect: 5 [unused-attribute]
+    title = strawberry.field(resolver=resolve_title)  # expect: 5 [unused-attribute]
 
     @staticmethod
     def field(function):
@@ -64,5 +84,5 @@ class Resolvers:
         return ""
 
 
-schema = strawberry.Schema(query=User, mutation=Mutation, types=[Node, Product])
+schema = strawberry.Schema(query=User, mutation=Mutation, types=[Node, Product, Book])
 schema, Role.ADMIN, Plain, Resolvers

@@ -4,7 +4,8 @@
 //! defined in, of a parameter of that function that is annotated as one, and of `current_app`. A
 //! task runs by its name, such as from the schedule of Celery beat, so it needs no reference.
 //! Celery calls the `run` method and the handlers, such as `on_failure`, of the subclasses of
-//! `Task`.
+//! `Task`, and the receivers that the `connect` decorator of its signals, such as `task_prerun`,
+//! connects.
 
 use crate::definitions::{Definition, Kind};
 
@@ -38,6 +39,10 @@ const CELERY_TASK_METHODS: [&str; 6] = [
     "on_retry",
     "after_return",
 ];
+
+/// The module of Celery's signals, each of whose `connect` method connects the function it decorates
+/// as a receiver.
+const CELERY_SIGNALS: &str = "celery.signals";
 
 /// The rules of Celery.
 pub(super) struct Celery {
@@ -82,5 +87,24 @@ impl Rules for Celery {
         (definition.kind.is_function()
             && context.is_decorated(definition, module, &CELERY_SHARED_TASKS))
             || context.registers(definition, module, &self.apps, &[&CELERY_TASK_DECORATORS])
+            || (definition.kind.is_function()
+                && definition
+                    .decorators
+                    .iter()
+                    .any(|decorator| connects_signal(context, module, decorator)))
     }
+}
+
+/// Check whether a decorator is the `connect` method of a signal of Celery, such as
+/// `task_prerun.connect`.
+fn connects_signal(context: &Context, module: usize, decorator: &str) -> bool {
+    context
+        .hierarchy
+        .resolve(module, decorator)
+        .iter()
+        .any(|name| {
+            name.strip_prefix(CELERY_SIGNALS)
+                .and_then(|rest| rest.strip_prefix('.')?.strip_suffix(".connect"))
+                .is_some_and(|signal| !signal.contains('.'))
+        })
 }

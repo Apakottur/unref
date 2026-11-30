@@ -12,6 +12,7 @@ asyncio
 atexit
 attrgetter
 attribs
+autodoc
 capsys
 chunksize
 clippy
@@ -38,6 +39,7 @@ dunders
 dynload
 elif
 elts
+epub
 errorhandler
 fastapi
 feff
@@ -55,6 +57,7 @@ gitdir
 hasattr
 httpx
 ignorelist
+intersphinx
 isatty
 isdisjoint
 isenabled
@@ -67,6 +70,7 @@ jemalloc
 jemallocator
 kwarg
 kwonlyargs
+linkcheck
 longpaths
 lucide
 manylinux
@@ -81,9 +85,11 @@ mimalloc
 mkdocstrings
 modifyitems
 monkeypatch
+multidb
 musllinux
 mypy
 mysite
+nitpicky
 openlibrary
 orelse
 pathlib
@@ -93,6 +99,7 @@ platlib
 popitem
 posonlyargs
 prek
+prerun
 profdata
 profraw
 purelib
@@ -112,6 +119,7 @@ readall
 readinto
 readlines
 reconstructor
+repr
 restx
 rfind
 Rozantsev

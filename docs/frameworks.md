@@ -18,7 +18,7 @@ Enabled by default: yes.
 
 - In `test_*.py` and `*_test.py` files: `test*` functions, `Test*` classes and their `test*` methods,
   setup and teardown functions.
-- Anywhere: `pytest_*` hooks and fixtures.
+- Anywhere: `pytest_*` hooks, fixtures and module-level `pytest_plugins`.
 
 A project that sets `python_files`, `python_classes` or `python_functions` adds its own names with an
 [override](configuration.md#overrides):
@@ -33,7 +33,8 @@ used-names = ["check_*", "Describe*"]
 
 Enabled by default: yes.
 
-- Subclasses of `unittest.TestCase`, with their `test*`, `setUp` and `tearDown` methods.
+- Subclasses of `unittest.TestCase`, with their `test*`, `runTest`, `setUp` and `tearDown` methods.
+- Module-level `__unittest`, which hides a module's frames from tracebacks.
 
 ## `stdlib`
 
@@ -59,7 +60,10 @@ Enabled by default: yes.
 
 Enabled by default: yes.
 
-- In subclasses of `pydantic.BaseModel`: fields and `model_config`.
+- In subclasses of `pydantic.BaseModel`: fields and `model_config`, or `Config` in Pydantic 1.
+- TypedDicts that the fields of a model or a Pydantic dataclass are annotated with, as in
+  `info: Info` or `dict[str, Info]`, or that are given to `TypeAdapter`, as in `TypeAdapter(Info)`, are
+  read whole.
 - Anywhere: methods with Pydantic's validator and serializer decorators and `computed_field`, also
   when applied by hand, as in `_check = field_validator("name")(check)`.
 
@@ -77,9 +81,21 @@ Enabled by default: yes.
 
 Enabled by default: yes.
 
-- In declarative models and their mixins: attributes annotated `Mapped`, or set to `mapped_column`,
-  `Column`, `relationship` and the like.
-- Anywhere: functions with `event.listens_for`, `validates`, `reconstructor` or `declared_attr`.
+- In declarative models (also classes decorated with `registry().mapped`) and their mixins: attributes
+  annotated `Mapped`, or set to `mapped_column`, `Column`, `relationship` and the like.
+- In `TypedColumns` subclasses: attributes annotated `Named`.
+- Anywhere: functions with `event.listens_for`, `validates`, `reconstructor`, `declared_attr` or
+  `compiles`.
+
+## `alembic`
+
+Enabled by default: yes.
+
+- In migration scripts: `revision`, `down_revision`, `branch_labels`, `depends_on`, and the functions
+  `upgrade`, `downgrade`, `upgrade_<name>` and `downgrade_<name>`.
+
+The migration scripts are the files under the `versions` directory of a script directory: a directory
+with `env.py` and `script.py.mako`, as `alembic init` makes it.
 
 ## `fastapi`
 
@@ -88,7 +104,10 @@ Enabled by default: yes.
 - Functions and methods with a route or event decorator, such as `app.get`, `router.websocket`,
   Starlette's `app.route` or `app.webhooks.post`, of a `FastAPI()` or `APIRouter()`, or an instance of a
   subclass, set at module level or in the same function, also as one branch of `a if test else b` or
-  through another variable.
+  through another variable, or to what a factory makes, a module-level function that returns one. Also
+  of a parameter annotated as one, or of a parameter of a test or fixture named as a pytest fixture
+  that returns or yields one.
+- Classes with such a method, which the decorator registers when the class is defined.
 
 ## `flask`
 
@@ -133,8 +152,9 @@ Enabled by default: yes.
 - In Sphinx's configuration files: module-level variables not starting with `_`, and the `setup` and
   `linkcode_resolve` functions.
 
-The configuration files are each `conf.py` that sets `project`, `extensions` or `html_theme`, or those that
-`configuration` names. A table turns the rules on:
+The configuration files are each `conf.py` that sets a common Sphinx setting, such as `project`,
+`extensions` or `exclude_patterns`, or one starting with `html_`, `latex_`, `linkcheck_`, `epub_`, `autodoc_`
+or `intersphinx_`, or those that `configuration` names. A table turns the rules on:
 
 ```toml
 [tool.unref.frameworks.sphinx]
@@ -146,6 +166,9 @@ configuration = ["docs/conf.py"]
 Enabled by default: yes.
 
 - In settings modules: module-level uppercase names, such as `DEBUG`.
+- Classes and functions that a dotted string names in a settings module, or in the keyword arguments of
+  `override_settings`, `modify_settings` and `settings.configure`, such as
+  `MIDDLEWARE = ["app.middleware.Timing"]`.
 - In the module that `ROOT_URLCONF` names, also in `override_settings(ROOT_URLCONF="...")`:
   `urlpatterns` and `handler400`, `handler403`, `handler404`, `handler500`.
 - In modules that `include("...")` names, or that match an f-string such as `include(f"{app}.urls")`:
@@ -159,16 +182,22 @@ Enabled by default: yes.
 - In forms: fields, `clean_<field>` methods, the `Media` class, and the `Meta` class of a `ModelForm`.
   The `Media` class of widgets and of the admin's classes, such as `ModelAdmin`.
 - In class-based views, subclasses of `View`: methods named by HTTP methods, such as `get` and `post`.
-- Classes named `Command` in modules of `management/commands` whose name does not start with `_`, and in
-  subclasses of `BaseCommand`: `handle`, `add_arguments` and attributes such as `help`.
+- Classes named `Command` in modules of `management/commands` whose name does not start with `_`, whatever
+  their base, and in them and in subclasses of `BaseCommand`: `handle`, `add_arguments` and attributes
+  such as `help`.
 - Template tags and filters of `register.filter`, `register.simple_tag` and the like, of a module-level
   `Library()`, and a module-level `register` variable set to one.
 - Functions with `receiver`.
+- Classes with `@Field.register_lookup`, or another field's `register_lookup`. In lookups and expressions,
+  such as subclasses of `Lookup` or `Func`: `lookup_name`, `as_sql`, and `as_postgresql`, `as_mysql`,
+  `as_sqlite`, `as_oracle`.
 - In filter sets of `django-filter`: filters, such as `django_filters.CharFilter(...)`, and the `Meta`
   class with its options.
 
 The settings modules are those that `os.environ.setdefault("DJANGO_SETTINGS_MODULE", ...)` names, those
-that `settings` names, and the modules they star import. A table turns the rules on:
+that `settings` names, those that pytest-django's `DJANGO_SETTINGS_MODULE` or `--ds` in `addopts` names in
+`[tool.pytest]` or `[tool.pytest.ini_options]` of the `pyproject.toml`, and the modules they star import.
+A table turns the rules on:
 
 ```toml
 [tool.unref.frameworks.django]
@@ -194,6 +223,7 @@ Enabled by default: yes.
 - Tasks of `shared_task`, and of the `task` decorator of `Celery()`, or an instance of a subclass, set
   at module level or in the same function, of a parameter annotated as one, or of `current_app`.
 - In subclasses of `Task`: `run` and handlers such as `on_failure`.
+- Receivers of the `connect` decorator of a signal of `celery.signals`, such as `task_prerun`.
 
 ## `click`
 
@@ -220,6 +250,8 @@ Enabled by default: yes.
 
 - Fields of classes with `strawberry.type`, `input`, `interface` or `schema_directive`, and those of
   `strawberry.federation` and `strawberry.pydantic`.
+- In those classes, attributes set to `strawberry.field()`, `mutation()` or `subscription()` without an
+  annotation.
 - Methods with `strawberry.field`, `mutation` or `subscription`, also of `strawberry.federation`, and
   `strawberry.relay.connection` or `node`.
 - Every member of an enum with `strawberry.enum`.

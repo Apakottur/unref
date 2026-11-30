@@ -4,7 +4,7 @@
 
 use ruff_python_ast::{self as ast, Expr};
 
-use crate::definitions::{Unwrap, dotted_name};
+use crate::definitions::{Unwrap, annotation_element_names, annotation_names, dotted_name};
 
 use super::dynamic_imports::string_pattern;
 use super::{ConfigObject, ScopeKind, Walker, WholeRead};
@@ -13,18 +13,24 @@ use super::{ConfigObject, ScopeKind, Walker, WholeRead};
 const WHOLE_METHODS: [&str; 3] = ["items", "keys", "values"];
 /// A hint for frameworks: the last names of the functions and methods whose string arguments a
 /// framework reads, which the walk keeps the calls of. They are Django's `include`, which names a
-/// module of URLs, `os.environ.setdefault`, which can set `DJANGO_SETTINGS_MODULE`, and
-/// `override_settings`, which can set `ROOT_URLCONF`. The rules of Django, in
-/// `frameworks/django.rs`, check what each call resolves to.
-const FRAMEWORK_STRING_CALLS: [&str; 3] = ["include", "setdefault", "override_settings"];
+/// module of URLs, and `os.environ.setdefault`, which can set `DJANGO_SETTINGS_MODULE`. The rules of
+/// Django, in `frameworks/django.rs`, check what each call resolves to.
+const FRAMEWORK_STRING_CALLS: [&str; 2] = ["include", "setdefault"];
+/// A hint for frameworks: the last names of the functions and methods that can change the settings of
+/// Django by their keyword arguments, `override_settings`, `modify_settings` and `settings.configure`.
+/// The rules of Django check what each call resolves to.
+const SETTINGS_CALLS: [&str; 3] = ["override_settings", "modify_settings", "configure"];
 /// A hint for frameworks: the method of Flask's config that reads the uppercase attributes of an
 /// object, which the rules of Flask, in `frameworks/flask.rs`, check the instance of.
 const CONFIG_FROM_OBJECT: &str = "from_object";
+/// A hint for frameworks: the class of Pydantic that validates a type given to it, whose TypedDicts the
+/// rules of Pydantic, in `frameworks/pydantic.rs`, read whole.
+const TYPE_ADAPTER: &str = "TypeAdapter";
 
 impl Walker<'_, '_> {
     /// Add a call of a function or method whose string arguments frameworks read, with its leading
-    /// positional arguments that are string literals, its keyword arguments that are, and the
-    /// pattern of its first argument if it is a string with values in it, such as an f-string.
+    /// positional arguments that are string literals, and the pattern of its first argument if it is
+    /// a string with values in it, such as an f-string.
     pub(super) fn add_string_call(&mut self, call: &ast::ExprCall) {
         // The last name is checked first, as most calls are of other functions.
         let mut func = &*call.func;
@@ -51,16 +57,48 @@ impl Walker<'_, '_> {
                 _ => None,
             })
             .collect();
+        if let Some(pattern) = call.arguments.args.first().and_then(string_pattern) {
+            self.hints.pattern_calls.insert((called.clone(), pattern));
+        }
+        self.hints.string_calls.insert((called, arguments));
+    }
+
+    /// Add a string literal that is a dotted name, if it is at the top level of the module.
+    pub(super) fn add_dotted_string(&mut self, literal: &ast::ExprStringLiteral) {
+        if self.owner.is_none() {
+            let value = literal.value.to_str();
+            if is_dotted_name(value) {
+                self.hints.dotted_strings.insert(value.to_string());
+            }
+        }
+    }
+
+    /// Add a call that can change the settings of Django, with the dotted names in the string literals
+    /// of its keyword arguments, in lists and dictionaries among them, and its keyword arguments that
+    /// are string literals.
+    pub(super) fn add_settings_call(&mut self, call: &ast::ExprCall) {
+        let last = match &*call.func {
+            Expr::Name(name) => name.id.as_str(),
+            Expr::Attribute(attribute) => attribute.attr.as_str(),
+            _ => return,
+        };
+        if !SETTINGS_CALLS.contains(&last) {
+            return;
+        }
+        let Some(called) = dotted_name(&call.func, Unwrap::Call) else {
+            return;
+        };
+        let mut strings = Vec::new();
         for keyword in &call.arguments.keywords {
+            dotted_strings(&keyword.value, &mut strings);
             if let (Some(name), Expr::StringLiteral(literal)) = (&keyword.arg, &keyword.value) {
                 let value = literal.value.to_str().to_string();
                 (self.hints.string_keywords).insert((called.clone(), name.to_string(), value));
             }
         }
-        if let Some(pattern) = call.arguments.args.first().and_then(string_pattern) {
-            self.hints.pattern_calls.insert((called.clone(), pattern));
+        if !strings.is_empty() {
+            self.hints.settings_calls.insert((called, strings));
         }
-        self.hints.string_calls.insert((called, arguments));
     }
 
     /// Add a call of `config.from_object`, such as `app.config.from_object(Config)`, with its argument.
@@ -89,6 +127,28 @@ impl Walker<'_, '_> {
             self.hints
                 .config_objects
                 .insert((self.owner, called, object));
+        }
+    }
+
+    /// Add a call of `TypeAdapter`, such as `TypeAdapter(Movie)`, with the types of its type.
+    pub(super) fn add_type_adapter(&mut self, call: &ast::ExprCall) {
+        let last = match &*call.func {
+            Expr::Name(name) => name.id.as_str(),
+            Expr::Attribute(attribute) => attribute.attr.as_str(),
+            _ => return,
+        };
+        if last != TYPE_ADAPTER {
+            return;
+        }
+        let Some(argument) = call.arguments.find_argument_value("type", 0) else {
+            return;
+        };
+        let mut types = annotation_names(argument);
+        types.extend(annotation_element_names(argument));
+        if let Some(called) = dotted_name(&call.func, Unwrap::Call)
+            && !types.is_empty()
+        {
+            self.hints.type_adapters.insert((self.owner, called, types));
         }
     }
 
@@ -260,4 +320,45 @@ fn reader_name(func: &Expr) -> Option<String> {
         return Some(format!("{class}().{}", attribute.attr));
     }
     dotted_name(func, Unwrap::Call)
+}
+
+/// Find the string literals that are dotted names in an expression, and in the elements, keys and
+/// values of the lists, tuples, sets and dictionaries in it.
+fn dotted_strings(expr: &Expr, strings: &mut Vec<String>) {
+    match expr {
+        Expr::StringLiteral(literal) => {
+            let value = literal.value.to_str();
+            if is_dotted_name(value) {
+                strings.push(value.to_string());
+            }
+        }
+        Expr::List(ast::ExprList { elts, .. })
+        | Expr::Tuple(ast::ExprTuple { elts, .. })
+        | Expr::Set(ast::ExprSet { elts, .. }) => {
+            for element in elts {
+                dotted_strings(element, strings);
+            }
+        }
+        Expr::Dict(dict) => {
+            for item in dict {
+                if let Some(key) = &item.key {
+                    dotted_strings(key, strings);
+                }
+                dotted_strings(&item.value, strings);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Check whether a string is a dotted name of two names or more, such as `app.middleware.Timing`.
+fn is_dotted_name(value: &str) -> bool {
+    value.contains('.')
+        && value.split('.').all(|part| {
+            let mut chars = part.chars();
+            chars
+                .next()
+                .is_some_and(|first| first == '_' || first.is_alphabetic())
+                && chars.all(|char| char == '_' || char.is_alphanumeric())
+        })
 }
