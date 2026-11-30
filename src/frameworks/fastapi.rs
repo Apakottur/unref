@@ -1,13 +1,16 @@
 //! FastAPI calls the functions that the decorators of an application or a router register, such as
 //! `app.get` or `router.websocket`: of a variable that is set to `FastAPI()` or `APIRouter()`, or
 //! to an instance of a subclass of them, at the top level of a module, or in the function that the
-//! decorated function is defined in. A class with a method that it registers is used, as the
-//! decorator registers the method when the class is defined.
+//! decorated function is defined in, of a parameter of that function that is annotated as one, or
+//! that pytest passes a fixture to that returns or yields one, and of a variable that is set to what
+//! a factory makes, a function at the top level that returns one. A class with a method that it
+//! registers is used, as the decorator registers the method when the class is defined.
 
 use rustc_hash::FxHashSet;
 
 use crate::definitions::{Definition, Kind};
 
+use super::pytest::fixture_parameters;
 use super::{Call, Context, HTTP_METHODS, Instances, Rules, Settings, has_any};
 
 /// The classes of FastAPI's applications and routers, as `fastapi` gives them out, and where they are
@@ -46,6 +49,8 @@ const FASTAPI_WEBHOOKS: [&str; 8] = [
 pub(super) struct Fastapi {
     /// The applications and routers.
     routers: Instances,
+    /// The factories of applications and routers, by their dotted names.
+    factories: FxHashSet<String>,
     /// The classes with a method that a decorator of an application or a router registers, by their
     /// dotted names.
     route_classes: FxHashSet<String>,
@@ -53,11 +58,20 @@ pub(super) struct Fastapi {
 
 impl Rules for Fastapi {
     fn new(context: &Context, _settings: &Settings) -> Self {
+        let factories = context.factories(&FASTAPI_ROUTERS, None);
+        let makes = |module, call: &str| {
+            context.resolves_to(module, call, &FASTAPI_ROUTERS)
+                || context.calls_any(module, call, &factories)
+        };
+        let mut locals = context.local_calls(makes);
+        locals.extend(context.annotated_parameters(&FASTAPI_ROUTERS));
+        locals.extend(fixture_parameters(context, makes));
         Self {
             routers: Instances {
-                locals: context.local_instances(&FASTAPI_ROUTERS),
+                locals,
                 ..Instances::default()
             },
+            factories,
             route_classes: FxHashSet::default(),
         }
     }
@@ -69,7 +83,9 @@ impl Rules for Fastapi {
         variable: &Definition,
         call: &Call,
     ) {
-        if has_any(call.resolved(context, module), &FASTAPI_ROUTERS) {
+        if has_any(call.resolved(context, module), &FASTAPI_ROUTERS)
+            || context.calls_any(module, call.written, &self.factories)
+        {
             let router = context.dotted_name(module, &variable.qualified_name);
             self.routers.variables.insert(router);
         }

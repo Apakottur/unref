@@ -1,6 +1,7 @@
 //! unittest runs the methods named `test*` of the subclasses of `unittest.TestCase`, with their
 //! setup and teardown methods. Its `discover` command loads the files that match `test*.py`, and
-//! calls their module setup and teardown, and their `load_tests` function.
+//! calls their module setup and teardown, and their `load_tests` function. It hides from tracebacks
+//! the frames of the modules that set `__unittest`.
 
 use rustc_hash::FxHashSet;
 
@@ -13,7 +14,8 @@ const UNITTEST_FILES: &str = "test*.py";
 /// `unittest.TestCase` as `unittest` gives it out, and where it is defined.
 const UNITTEST_TEST_CASES: [&str; 2] = ["unittest.TestCase", "unittest.case.TestCase"];
 const UNITTEST_MODULE_FUNCTIONS: [&str; 3] = ["setUpModule", "tearDownModule", "load_tests"];
-const UNITTEST_METHODS: [&str; 6] = [
+const UNITTEST_METHODS: [&str; 7] = [
+    "runTest",
     "setUp",
     "tearDown",
     "setUpClass",
@@ -53,10 +55,11 @@ impl Rules for Unittest {
         }
         let name = definition.name.as_str();
         let Some(class) = context.class_name(definition, module) else {
-            return definition.kind == Kind::Function
-                && definition.owner.is_none()
-                && UNITTEST_MODULE_FUNCTIONS.contains(&name)
-                && fnmatch(file_name(context.path(module)), UNITTEST_FILES);
+            return definition.owner.is_none()
+                && ((definition.kind == Kind::Function
+                    && UNITTEST_MODULE_FUNCTIONS.contains(&name)
+                    && fnmatch(file_name(context.path(module)), UNITTEST_FILES))
+                    || (definition.kind == Kind::Variable && name == "__unittest"));
         };
         definition.kind == Kind::Method
             && (name.starts_with("test") || UNITTEST_METHODS.contains(&name))

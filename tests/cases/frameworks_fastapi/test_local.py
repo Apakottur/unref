@@ -1,8 +1,10 @@
 import importlib
 
 import fastapi
+import pytest
 from fastapi import FastAPI
 
+from factories import create_api_app
 from routers import AdminRouter
 
 
@@ -149,3 +151,33 @@ def test_tutorial(name):
         return None
 
     return module, other
+
+
+# A parameter that pytest passes a fixture to that returns an application, or what a factory makes.
+@pytest.fixture
+def plain_app():
+    return FastAPI()
+
+
+@pytest.fixture
+def made_app():
+    return create_api_app()
+
+
+@pytest.fixture
+def registry():
+    return Registry()
+
+
+def test_fixtures(plain_app, made_app, registry):
+    @plain_app.get("/")
+    def fixture_route():
+        return None
+
+    @made_app.get("/")
+    def made_route():
+        return None
+
+    @registry.get("/")
+    def not_a_fixture_route():  # expect: 9 [unused-function]
+        return None
