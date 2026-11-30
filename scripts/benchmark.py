@@ -6,6 +6,8 @@ Run with `uv run scripts/benchmark.py COMMAND`. Each command downloads the sourc
 
 - `tools`: the releases of unref and other dead code finders on PyPI, drawn as a bar chart in `assets/benchmark.svg`.
 - `compare BASE HEAD REPORT`: two unref binaries, written as a Markdown report that the CI posts on each PR.
+
+`download DIRECTORY` downloads the source ahead, for `compare --cpython DIRECTORY` to time on.
 """
 
 import contextlib
@@ -31,7 +33,8 @@ _TOOLS = {
     "skylos": ("skylos==5.6.0", [".", "--no-upload", "--no-cache"]),
 }
 _RUNS = 5
-_COMPARE_RUNS = 15
+# The runs of `compare` on a single core, which can fail it, and on many cores, whose times are only shown.
+_COMPARE_RUNS = {"Single core": 15, "Multi core": 5}
 _TIME_LIMIT = 30.0
 # A change above this fraction is shown with a warning, red if slower and green if faster, as a big speedup can
 # mean that unref stopped doing some of its work. A slowdown above it on a single core fails the comparison, as
@@ -42,16 +45,29 @@ _CHART = Path(__file__).parent.parent / "assets" / "benchmark.svg"
 app = typer.Typer(add_completion=False)
 
 
-@contextlib.contextmanager
-def _cpython() -> Generator[Path]:
-    """Download the source of CPython into a temporary directory."""
+def _download(directory: Path) -> None:
+    """Download the source of CPython into a directory, which exists only once it holds all of the source."""
     url = f"https://codeload.github.com/python/cpython/tar.gz/refs/tags/{_CPYTHON_TAG}"
     print(f"Downloading CPython {_CPYTHON_TAG}...")
     response = httpx.get(url, follow_redirects=True, timeout=120)
     response.raise_for_status()
-    with tempfile.TemporaryDirectory() as directory, tarfile.open(fileobj=io.BytesIO(response.content)) as archive:
-        archive.extractall(directory, filter="data")
-        yield next(Path(directory).iterdir())
+    with (
+        tempfile.TemporaryDirectory(dir=directory.parent) as partial,
+        tarfile.open(fileobj=io.BytesIO(response.content)) as archive,
+    ):
+        archive.extractall(partial, filter="data")
+        next(Path(partial).iterdir()).rename(directory)
+
+
+@contextlib.contextmanager
+def _cpython(downloaded: Path | None = None) -> Generator[Path]:
+    """The source of CPython: the downloaded directory if it exists, or else a temporary one."""
+    if downloaded is not None and downloaded.is_dir():
+        yield downloaded.resolve()
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        _download(Path(directory) / "cpython")
+        yield Path(directory) / "cpython"
 
 
 def _install(name: str, requirement: str, environment: Path) -> Path:
@@ -145,16 +161,28 @@ def tools() -> None:
 
 
 @app.command()
-def compare(base: Path, head: Path, report: Path) -> None:
-    """Time two unref binaries in turns, write the change from BASE to HEAD to REPORT, and fail if HEAD is too slow."""
+def download(directory: Path) -> None:
+    """Download the source of CPython to DIRECTORY, for `compare --cpython DIRECTORY`."""
+    directory = directory.resolve()
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    _download(directory)
+
+
+@app.command()
+def compare(base: Path, head: Path, report: Path, cpython: Path | None = None) -> None:
+    """
+    Time two unref binaries in turns, write the change from BASE to HEAD to REPORT, and fail if HEAD is too slow.
+
+    The source of CPython is downloaded unless `--cpython` names a directory that `download` wrote.
+    """
     rows = []
     changed = False
     slowdown = None
-    with _cpython() as cpython:
+    with _cpython(cpython) as source:
         for name, options in {"Single core": ["--jobs", "1"], "Multi core": []}.items():
             print(f"Timing {name.lower()}...")
             commands = [[str(base.resolve()), *options], [str(head.resolve()), *options]]
-            base_median, head_median = _time(commands, cpython, _COMPARE_RUNS)
+            base_median, head_median = _time(commands, source, _COMPARE_RUNS[name])
             change = head_median / base_median - 1
             cell = f"{change:+.1%}"
             if abs(change) > _CHANGE_LIMIT:
@@ -172,7 +200,8 @@ def compare(base: Path, head: Path, report: Path) -> None:
     if changed:
         lines += [f"⚠️ **Performance changed significantly**, by more than {_CHANGE_LIMIT:.0%}.", ""]
     lines += [
-        f"Time to check CPython {_CPYTHON_TAG}: the median of {_COMPARE_RUNS} runs of each binary, run in turns.",
+        f"Time to check CPython {_CPYTHON_TAG}: the median of {_COMPARE_RUNS['Single core']} runs of each binary on "
+        f"a single core and of {_COMPARE_RUNS['Multi core']} on many, run in turns.",
         "",
         "| Cores | Base | Head | Change |",
         "| --- | --- | --- | --- |",
