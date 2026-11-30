@@ -1,5 +1,6 @@
 //! What a Python module defines.
 
+use ruff_python_ast::name::Name;
 use ruff_python_ast::{self as ast, Decorator, Expr};
 
 use crate::models::Rule;
@@ -91,6 +92,31 @@ pub(crate) struct Definition {
     /// arguments wraps by hand, the dotted name of the decorator as it is written, such as
     /// `field_validator` for `field_validator("name")(check)`.
     pub wrapped_by: Option<String>,
+}
+
+impl Definition {
+    /// Whether the definition is the setter or the deleter of a property, as `@name.setter` makes
+    /// one, which an assignment to the attribute or a `del` of it calls.
+    pub(crate) fn is_setter(&self) -> bool {
+        self.kind == Kind::Method
+            && self.decorators.iter().any(|decorator| {
+                decorator
+                    .strip_prefix(self.name.as_str())
+                    .is_some_and(|rest| matches!(rest, ".setter" | ".deleter"))
+            })
+    }
+}
+
+/// The name that an assignment to an attribute, or a `del` of it, reads, which only the setters and
+/// deleters of properties of that name are matched by. It is not a name of Python, so that it reads
+/// nothing else.
+pub(crate) fn setter_key(name: &str) -> Name {
+    Name::new(format!("{name}="))
+}
+
+/// The name of the attribute that a setter key is for, or None for another name.
+pub(crate) fn property_name(key: &str) -> Option<&str> {
+    key.strip_suffix('=')
 }
 
 /// What is between the name of a function and the name of what is defined in it, as in the

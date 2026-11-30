@@ -48,7 +48,7 @@ retries = 0  # unused-variable
 retries += 1
 ```
 
-The same goes for attributes (`self.count += 1`) and keys (`counts["total"] += 1`). If the update
+The same goes for attributes (`self.count += 1`), except a property with a setter, and keys (`counts["total"] += 1`). If the update
 matters by itself, such as `+=` extending a list that other code also holds, ignore the finding on the
 line that first assigns the value:
 

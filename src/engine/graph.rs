@@ -3,6 +3,8 @@
 use ruff_python_ast::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::definitions::setter_key;
+
 use super::{AllUses, Classes, CodeId, DefinitionId, Project, Uses};
 
 /// The definitions of a project and what the code of each module and function uses.
@@ -79,6 +81,12 @@ impl<'a> Graph<'a> {
                     .entry(definition.name.clone())
                     .or_default()
                     .push(id);
+                if definition.is_setter() {
+                    by_attribute
+                        .entry(setter_key(&definition.name).to_string())
+                        .or_default()
+                        .push(id);
+                }
             }
             // A star import imports the names in `__all__`, which are references of the module
             // already, or every public name of the module if there is no `__all__`. A method, an
