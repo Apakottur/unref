@@ -172,7 +172,7 @@ Enabled by default: yes.
   calls for that setting, such as `process_request` for `MIDDLEWARE`, `db_for_read` for
   `DATABASE_ROUTERS` and `run_tests` for `TEST_RUNNER`. Also for `AUTHENTICATION_BACKENDS`,
   `PASSWORD_HASHERS`, `LOGGING`, `STORAGES`, `CACHES`, `EMAIL_BACKEND`, `FILE_UPLOAD_HANDLERS`,
-  `TEMPLATES` and the exception reporter settings.
+  `TEMPLATES` and `DEFAULT_EXCEPTION_REPORTER_FILTER`.
 - In the module that `ROOT_URLCONF` names, also in `override_settings(ROOT_URLCONF="...")`:
   `urlpatterns` and `handler400`, `handler403`, `handler404`, `handler500`.
 - In modules that `include("...")` names, or that match an f-string such as `include(f"{app}.urls")`:

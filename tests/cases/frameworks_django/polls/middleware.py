@@ -42,7 +42,7 @@ class LoginBackend:
     def get_user(self, user_id):
         pass
 
-    def _get_user_permissions(self, user):
+    def has_perm(self, user, permission):
         pass
 
     def login_url(self):  # expect: 9 [unused-method]
