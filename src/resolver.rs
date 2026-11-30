@@ -160,13 +160,15 @@ impl Resolver {
                 self.trace(join(&symbols.name.name, &join(&local, rest)), trace);
                 return;
             }
-            if let Some(binding) = symbols
+            if let Some(bindings) = symbols
                 .local_bindings
                 .get(function)
                 .and_then(|bindings| bindings.get(first))
             {
                 // A name that a function that the scope is in imports.
-                self.trace_binding(&symbols.name, binding, rest, trace);
+                for binding in bindings {
+                    self.trace_binding(&symbols.name, binding, rest, trace);
+                }
                 return;
             }
             functions = function;
@@ -174,9 +176,11 @@ impl Resolver {
         if symbols.bases.contains_key(first) || symbols.aliases.contains_key(first) {
             // A class or function of the module itself, or a variable of it that is assigned one.
             self.trace(format!("{}.{written}", symbols.name.name), trace);
-        } else if let Some(binding) = symbols.bindings.get(first) {
+        } else if let Some(bindings) = symbols.bindings.get(first) {
             // A name that the module imports.
-            self.trace_binding(&symbols.name, binding, rest, trace);
+            for binding in bindings {
+                self.trace_binding(&symbols.name, binding, rest, trace);
+            }
         } else if scope.contains(LOCALS) {
             // A builtin, or a name that the module does not define at its top level.
             trace.names.insert(written.to_string());
@@ -188,7 +192,8 @@ impl Resolver {
             let imported = symbols
                 .local_bindings
                 .values()
-                .filter_map(|bindings| bindings.get(first));
+                .filter_map(|bindings| bindings.get(first))
+                .flatten();
             let mut found = false;
             for local in locals {
                 self.trace(join(&symbols.name.name, &join(local, rest)), trace);
@@ -246,10 +251,10 @@ impl Resolver {
                 }
                 if symbols.bases.contains_key(&symbol) {
                     trace.definitions.push((file, symbol));
-                } else if let Some(binding) = symbols.bindings.get(first) {
-                    pending.extend(
-                        imported_name(&symbols.name, binding).map(|imported| join(&imported, rest)),
-                    );
+                } else if let Some(bindings) = symbols.bindings.get(first) {
+                    pending.extend(bindings.iter().filter_map(|binding| {
+                        imported_name(&symbols.name, binding).map(|imported| join(&imported, rest))
+                    }));
                 } else if !symbols.bases.contains_key(first) && !symbols.aliases.contains_key(first)
                 {
                     // A name that the module may star import.

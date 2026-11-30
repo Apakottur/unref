@@ -135,7 +135,7 @@ impl Walker<'_, '_> {
     /// around it, or the module.
     fn import_of(&self, name: &str) -> Option<&Binding> {
         self.local_import(name)
-            .or_else(|| self.scopes[0].imports.get(name))
+            .or_else(|| self.scopes[0].imports.get(name)?.first())
     }
 }
 

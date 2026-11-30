@@ -3,6 +3,7 @@
 use ruff_python_ast::name::Name;
 use rustc_hash::FxHashSet;
 
+use crate::definitions::property_name;
 use crate::references::Receiver;
 use crate::resolver::{Resolver, imported_name, join};
 
@@ -211,7 +212,15 @@ pub(super) fn find_uses(project: &Project, classes: &Classes) -> AllUses {
         for (owner, receiver, name) in &references.members {
             let (Receiver::Own(class) | Receiver::Super(class)) = *receiver;
             let is_super = matches!(receiver, Receiver::Super(_));
-            let found = classes.read_from_own(project.id(file, class), name, is_super);
+            let class = project.id(file, class);
+            let mut found = classes.read_from_own(class, name, is_super);
+            // An assignment to `self.name` that calls a setter is not an attribute of its own.
+            if let Some(found) = &mut found
+                && !found.is_empty()
+                && let Some(plain) = property_name(name)
+            {
+                found.extend(classes.own_attributes(project, class, plain));
+            }
             uses.entry(project.code(file, *owner))
                 .add_member(found, name);
         }
@@ -227,9 +236,13 @@ pub(super) fn find_uses(project: &Project, classes: &Classes) -> AllUses {
             let imported = references
                 .bindings
                 .get(root)
-                .and_then(|binding| binding.name.as_deref());
+                .into_iter()
+                .flatten()
+                .filter_map(|binding| binding.name.as_deref());
             if !typed_dict_names.contains(last)
-                && !imported.is_some_and(|name| typed_dict_names.contains(name))
+                && !imported
+                    .into_iter()
+                    .any(|name| typed_dict_names.contains(name))
             {
                 continue;
             }
@@ -297,7 +310,9 @@ fn passed_modules<'a>(project: &'a Project, parts: &[Name]) -> &'a [usize] {
         let rebound = references
             .bindings
             .get(last.as_str())
-            .is_some_and(|binding| {
+            .into_iter()
+            .flatten()
+            .any(|binding| {
                 imported_name(&project.names[file], binding).is_none_or(|name| name != full)
             });
         let defined = project
