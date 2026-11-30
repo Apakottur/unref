@@ -174,6 +174,10 @@ pub(crate) struct References {
     /// are written, as `annotation_names` and `annotation_element_names` get them. A field of a
     /// TypedDict that is read whole holds a value of each of them.
     pub field_types: FxHashMap<usize, Vec<String>>,
+    /// The functions whose return is annotated, by their index in the definitions of the module, each
+    /// with the dotted names of the annotation as they are written, one for each side of a union. A call
+    /// of one that is read whole reads a TypedDict among them whole.
+    pub return_types: FxHashMap<Index, Vec<String>>,
     /// The names that are read as attributes of a module imported by a string with values in it, as
     /// `module.name` after `module = import_module(f"plugins.{name}")`, each with the modules that it
     /// can be read from.
