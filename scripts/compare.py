@@ -222,6 +222,9 @@ def _time(name: str, commands: list[list[str]], cwd: Path, limit: float | None) 
 def _percent(change: float, limit: float | None, digits: int) -> str:
     """A change as a percentage, with a warning if it is over the limit, red if it is a rise and else green."""
     cell = f"{change:+.{digits}%}"
+    if not cell.strip("+-0.%"):
+        # A change that rounds to zero has no sign.
+        cell = cell[1:]
     if limit is None or abs(change) <= limit:
         return cell
     # GitHub colors text in Markdown only through its math, in which `%` starts a comment. The Markdown turns `\\%`
