@@ -174,8 +174,9 @@ Enabled by default: yes.
 - In forms: fields, `clean_<field>` methods, the `Media` class, and the `Meta` class of a `ModelForm`.
   The `Media` class of widgets and of the admin's classes, such as `ModelAdmin`.
 - In class-based views, subclasses of `View`: methods named by HTTP methods, such as `get` and `post`.
-- Classes named `Command` in modules of `management/commands` whose name does not start with `_`, and in
-  subclasses of `BaseCommand`: `handle`, `add_arguments` and attributes such as `help`.
+- Classes named `Command` in modules of `management/commands` whose name does not start with `_`, whatever
+  their base, and in them and in subclasses of `BaseCommand`: `handle`, `add_arguments` and attributes
+  such as `help`.
 - Template tags and filters of `register.filter`, `register.simple_tag` and the like, of a module-level
   `Library()`, and a module-level `register` variable set to one.
 - Functions with `receiver`.
