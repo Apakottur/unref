@@ -18,7 +18,7 @@ Enabled by default: yes.
 
 - In `test_*.py` and `*_test.py` files: `test*` functions, `Test*` classes and their `test*` methods,
   setup and teardown functions.
-- Anywhere: `pytest_*` hooks and fixtures.
+- Anywhere: `pytest_*` hooks, fixtures and module-level `pytest_plugins`.
 
 A project that sets `python_files`, `python_classes` or `python_functions` adds its own names with an
 [override](configuration.md#overrides):
@@ -33,7 +33,8 @@ used-names = ["check_*", "Describe*"]
 
 Enabled by default: yes.
 
-- Subclasses of `unittest.TestCase`, with their `test*`, `setUp` and `tearDown` methods.
+- Subclasses of `unittest.TestCase`, with their `test*`, `runTest`, `setUp` and `tearDown` methods.
+- Module-level `__unittest`, which hides a module's frames from tracebacks.
 
 ## `stdlib`
 

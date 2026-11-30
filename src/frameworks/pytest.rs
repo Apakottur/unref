@@ -2,7 +2,7 @@
 //! reads `conftest.py`. In such a file, it runs the functions that match `python_functions`,
 //! `test*`, and the methods that match it in the classes that match `python_classes`, `Test*`. It
 //! calls the setup and teardown functions of a module, class or method, the hooks of its plugins,
-//! `pytest_*`, and the fixtures, wherever they are.
+//! `pytest_*`, their `pytest_plugins`, and the fixtures, wherever they are.
 
 use std::path::Path;
 
@@ -41,7 +41,7 @@ const PYTEST_CLASS_METHODS: [&str; 4] = [
 ];
 /// The variables that pytest reads from a test module or `conftest.py`, of which it reads
 /// `pytestmark` from a test class too.
-const PYTEST_MODULE_VARIABLES: [&str; 2] = ["pytestmark", "pytest_plugins"];
+const PYTEST_MODULE_VARIABLES: [&str; 1] = ["pytestmark"];
 /// The variables that pytest reads from `conftest.py` only.
 const PYTEST_CONFTEST_VARIABLES: [&str; 2] = ["collect_ignore", "collect_ignore_glob"];
 
@@ -86,6 +86,9 @@ impl Rules for Pytest {
         }
 
         let Some(class) = context.class_name(definition, module) else {
+            if kind == Kind::Variable && name == "pytest_plugins" {
+                return true;
+            }
             if file_name(path) == PYTEST_CONFTEST {
                 return kind == Kind::Variable
                     && (PYTEST_MODULE_VARIABLES.contains(&name)
