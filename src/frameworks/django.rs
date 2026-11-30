@@ -24,8 +24,8 @@
 //! to an instance of a filter class, and its inner `Meta` class.
 //!
 //! `manage.py` runs the class named `Command` of a module of a `management/commands` package whose
-//! name does not start with `_`, a subclass of `BaseCommand`, and calls the methods of a command such
-//! as `handle`. Django loads the template libraries of the `templatetags` packages by their
+//! name does not start with `_`, whatever its base, and calls the methods of a command such as
+//! `handle`. Django loads the template libraries of the `templatetags` packages by their
 //! `register` variable, a `Library()`, whose decorators, such as `filter` and `simple_tag`, register
 //! the tags and filters that templates use by their names. A signal calls the receivers that its
 //! `receiver` decorator connects.
@@ -254,9 +254,7 @@ impl Rules for Django {
                 && (context.inherits(module, name, &DJANGO_APP_CONFIGS)
                     || (name == DJANGO_MIGRATION_CLASS
                         && context.inherits(module, name, &DJANGO_MIGRATIONS))
-                    || (name == DJANGO_COMMAND_CLASS
-                        && is_command_module(context.path(module))
-                        && context.inherits(module, name, &DJANGO_COMMANDS)));
+                    || (name == DJANGO_COMMAND_CLASS && is_command_module(context.path(module))));
         }
         if definition.kind.is_function() {
             return context.is_decorated(definition, module, &DJANGO_RECEIVERS)
@@ -307,8 +305,7 @@ fn uses_member(context: &Context, definition: &Definition, module: usize, class:
             }
             (DJANGO_APP_CONFIG_ATTRIBUTES.contains(&name)
                 && context.inherits(module, class, &DJANGO_APP_CONFIGS))
-                || (DJANGO_COMMAND_ATTRIBUTES.contains(&name)
-                    && context.inherits(module, class, &DJANGO_COMMANDS))
+                || (DJANGO_COMMAND_ATTRIBUTES.contains(&name) && is_command(context, module, class))
                 || (DJANGO_MIGRATION_ATTRIBUTES.contains(&name)
                     && context.inherits(module, class, &DJANGO_MIGRATIONS))
                 || (context.calls_end(definition, module, "django", &DJANGO_FIELDS)
@@ -322,8 +319,7 @@ fn uses_member(context: &Context, definition: &Definition, module: usize, class:
         Kind::Method => {
             (DJANGO_APP_CONFIG_METHODS.contains(&name)
                 && context.inherits(module, class, &DJANGO_APP_CONFIGS))
-                || (DJANGO_COMMAND_METHODS.contains(&name)
-                    && context.inherits(module, class, &DJANGO_COMMANDS))
+                || (DJANGO_COMMAND_METHODS.contains(&name) && is_command(context, module, class))
                 || (DJANGO_MODEL_METHODS.contains(&name)
                     && context.inherits(module, class, &DJANGO_MODELS))
                 || (DJANGO_MANAGER_METHODS.contains(&name)
@@ -334,6 +330,13 @@ fn uses_member(context: &Context, definition: &Definition, module: usize, class:
         }
         _ => false,
     }
+}
+
+/// Check whether a class of a module is a command: a subclass of `BaseCommand`, or the class named
+/// `Command` of a module of commands, whatever its base, such as a built-in command.
+fn is_command(context: &Context, module: usize, class: &str) -> bool {
+    context.inherits(module, class, &DJANGO_COMMANDS)
+        || (class == DJANGO_COMMAND_CLASS && is_command_module(context.path(module)))
 }
 
 /// Check whether a file is a module of commands of `manage.py`: a module of a `management/commands`
