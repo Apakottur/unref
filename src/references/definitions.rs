@@ -81,6 +81,7 @@ impl<'a> Walker<'_, '_> {
             if let [target] = targets {
                 self.add_attribute_types(target, value, annotation);
             }
+            let annotated = annotation;
             let annotation = annotation.map(annotation_name);
             let string = match value {
                 Some(Expr::StringLiteral(literal)) => Some(literal.value.to_str().to_string()),
@@ -103,6 +104,9 @@ impl<'a> Walker<'_, '_> {
                     string.as_ref(),
                     wrapped_by.as_ref(),
                 );
+            }
+            if let ([Expr::Name(target)], Some(annotation)) = (targets, annotated) {
+                self.add_field_types(target.id.as_str(), annotation);
             }
             if let ([Expr::Name(target)], Some(value)) = (targets, value) {
                 self.add_alias(target.id.as_str(), value);
@@ -217,6 +221,20 @@ impl<'a> Walker<'_, '_> {
                 .or_default()
                 .extend(types);
         }
+    }
+
+    /// Add the types of the annotation of an attribute of a class body, once it is defined.
+    fn add_field_types(&mut self, name: &str, annotation: &Expr) {
+        let scope = &self.scopes[self.binder];
+        if scope.kind != ScopeKind::Class {
+            return;
+        }
+        let Some(&index) = scope.members.get(name).and_then(|members| members.last()) else {
+            return;
+        };
+        let mut types = annotation_names(annotation);
+        types.extend(annotation_element_names(annotation));
+        self.references.field_types.insert(index, types);
     }
 
     /// Add a function or a method.

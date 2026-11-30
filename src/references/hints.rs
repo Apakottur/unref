@@ -127,8 +127,21 @@ impl Walker<'_, '_> {
             owner: self.owner,
             value: String::new(),
             reader: reader.map(str::to_string),
+            key: None,
             local_import,
         };
+        if let Expr::Subscript(subscript) = value
+            && let Expr::StringLiteral(key) = &*subscript.slice
+        {
+            for value in self.value_types(&subscript.value) {
+                self.references.whole_reads.insert(WholeRead {
+                    value,
+                    key: Some(key.value.to_str().to_string()),
+                    ..read.clone()
+                });
+            }
+            return;
+        }
         if let Some((class, attribute)) = self.instance_attribute(value) {
             self.scopes[class]
                 .attribute_reads

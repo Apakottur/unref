@@ -246,12 +246,26 @@ pub(super) fn find_uses(project: &Project, classes: &Classes) -> AllUses {
             {
                 continue;
             }
-            let fields: Vec<DefinitionId> = classes
+            let mut fields: Vec<DefinitionId> = classes
                 .hierarchy
                 .resolve(file, &read.value)
                 .iter()
                 .flat_map(|dotted| classes.fields_of(dotted))
                 .collect();
+            if let Some(key) = &read.key {
+                fields.retain(|&field| project.definitions[field].name == *key);
+                fields = field_type_fields(project, classes, &fields);
+            } else if read.reader.is_some() {
+                // A function that reads a value whole, such as one that serializes it, reads the values
+                // of its fields whole too.
+                let mut seen: FxHashSet<DefinitionId> = fields.iter().copied().collect();
+                let mut next = fields.clone();
+                while !next.is_empty() {
+                    next = field_type_fields(project, classes, &next);
+                    next.retain(|&field| seen.insert(field));
+                    fields.extend(&next);
+                }
+            }
             if !fields.is_empty()
                 && read
                     .reader
@@ -291,6 +305,31 @@ pub(super) fn find_uses(project: &Project, classes: &Classes) -> AllUses {
         }
     }
     uses
+}
+
+/// Get the fields of the TypedDicts that some fields of TypedDicts are annotated with.
+fn field_type_fields(
+    project: &Project,
+    classes: &Classes,
+    fields: &[DefinitionId],
+) -> Vec<DefinitionId> {
+    let mut found = Vec::new();
+    for &field in fields {
+        let file = project.definition_files[field];
+        let index = field - project.first_definition[file];
+        for written in project.facts[file]
+            .references
+            .field_types
+            .get(&index)
+            .into_iter()
+            .flatten()
+        {
+            for dotted in classes.hierarchy.resolve(file, written).iter() {
+                found.extend(classes.fields_of(dotted));
+            }
+        }
+    }
+    found
 }
 
 /// Find the modules of the project that a dotted name, as imported, stands for. A name of a package

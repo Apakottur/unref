@@ -135,6 +135,9 @@ pub(crate) struct WholeRead {
     /// `json.dumps`, or None when it is read by `**`, a loop or a method of a mapping. It reads every
     /// key if it is from outside the project.
     pub reader: Option<String>,
+    /// The key of the value that is read whole instead of the value itself, as `identity` for
+    /// `f(**column["identity"])`, which reads the TypedDict that the field of that name holds.
+    pub key: Option<String>,
     /// The import of the function that holds the read, if the reader starts with a name that it
     /// imports, such as `j` after `import json as j`.
     pub local_import: Option<Binding>,
@@ -165,6 +168,11 @@ pub(crate) struct References {
     /// `for key in value`, `value.items()` or `f(value)`, when the value is the result of a call, or a
     /// local variable that is assigned one.
     pub whole_reads: FxHashSet<WholeRead>,
+    /// The attributes of the class bodies that are annotated, by their index in the definitions of the
+    /// module, each with the dotted names of the types of the annotation and of its elements as they
+    /// are written, as `annotation_names` and `annotation_element_names` get them. A field of a
+    /// TypedDict that is read whole holds a value of each of them.
+    pub field_types: FxHashMap<usize, Vec<String>>,
     /// The names that are read as attributes of a module imported by a string with values in it, as
     /// `module.name` after `module = import_module(f"plugins.{name}")`, each with the modules that it
     /// can be read from.
