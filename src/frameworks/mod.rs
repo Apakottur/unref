@@ -12,6 +12,7 @@
 //! do not apply is not made, so it does no work. To add a framework, add a module for it here, a
 //! variant with its name to `frameworks!` in `models.rs`, and an arm that makes it to `make`.
 
+mod alembic;
 mod celery;
 mod click;
 mod dataclasses;
@@ -38,7 +39,7 @@ use crate::classes::ClassHierarchy;
 use crate::definitions::{Definition, Kind};
 use crate::models::Framework;
 use crate::modules::ModuleName;
-use crate::references::{Hints, Index, ModulePattern, References};
+use crate::references::{Hints, Index, ModulePattern, Owner, References};
 use crate::resolver::Names;
 
 /// The HTTP methods, which name methods of FastAPI's applications and routers, of Flask's
@@ -125,6 +126,12 @@ trait Rules {
 
     /// Check whether the framework finds, calls or reads a definition of a module by itself.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool;
+
+    /// Get the TypedDicts that the framework reads whole, as validating or serializing them does, each
+    /// by the module and the function that the read is in, and its dotted name as it is written there.
+    fn typed_dict_reads(&self, _context: &Context) -> Vec<(usize, Owner, String)> {
+        Vec::new()
+    }
 }
 
 /// Make the rules of a framework.
@@ -136,6 +143,7 @@ fn make(framework: Framework, context: &Context, settings: &Settings) -> Box<dyn
         Framework::Pydantic => Box::new(pydantic::Pydantic::new(context, settings)),
         Framework::Dataclasses => Box::new(dataclasses::Dataclasses::new(context, settings)),
         Framework::Sqlalchemy => Box::new(sqlalchemy::Sqlalchemy::new(context, settings)),
+        Framework::Alembic => Box::new(alembic::Alembic::new(context, settings)),
         Framework::Fastapi => Box::new(fastapi::Fastapi::new(context, settings)),
         Framework::Flask => Box::new(flask::Flask::new(context, settings)),
         Framework::FlaskRestful => Box::new(flask_restful::FlaskRestful::new(context, settings)),
@@ -229,6 +237,14 @@ impl<'a> FrameworkRules<'a> {
         self.rules
             .iter()
             .any(|framework| framework.uses(&self.context, definition, module))
+    }
+
+    /// Get the TypedDicts that the frameworks read whole, as `Rules::typed_dict_reads` gets them.
+    pub(crate) fn typed_dict_reads(&self) -> Vec<(usize, Owner, String)> {
+        self.rules
+            .iter()
+            .flat_map(|framework| framework.typed_dict_reads(&self.context))
+            .collect()
     }
 }
 
@@ -484,18 +500,68 @@ impl<'a> Context<'a> {
     /// Find the local variables of the functions of the project that are set to an instance of one of
     /// the given classes, or of a subclass of one of them, given by their dotted names.
     fn local_instances(&self, classes: &[&str]) -> FxHashSet<(usize, Index, String)> {
+        self.local_calls(|module, call| self.hierarchy.resolves_to(module, call, classes))
+    }
+
+    /// Find the local variables of the functions of the project that are set to a call that `makes`
+    /// tells makes an instance, given the module it is in.
+    fn local_calls(
+        &self,
+        makes: impl Fn(usize, &str) -> bool,
+    ) -> FxHashSet<(usize, Index, String)> {
         let mut instances = FxHashSet::default();
         for (module, file) in self.files.iter().enumerate() {
             for ((function, name), called) in &file.hints.local_calls {
-                if called
-                    .iter()
-                    .any(|call| self.hierarchy.resolves_to(module, call, classes))
-                {
+                if called.iter().any(|call| makes(module, call)) {
                     instances.insert((module, *function, name.clone()));
                 }
             }
         }
         instances
+    }
+
+    /// Find the factories of the given classes, by their dotted names: the functions at the top level
+    /// of a module that return or yield an instance of one of them, or a local variable that is set
+    /// to one. With `names`, only the functions with one of the names, which are also factories when
+    /// they only set a local variable to an instance.
+    fn factories(&self, classes: &[&str], names: Option<&[&str]>) -> FxHashSet<String> {
+        let local = names.map(|_| {
+            self.local_instances(classes)
+                .into_iter()
+                .map(|(module, function, _)| (module, function))
+                .collect::<FxHashSet<_>>()
+        });
+        let mut factories = FxHashSet::default();
+        for (module, file) in self.files.iter().enumerate() {
+            for (index, definition) in file.definitions.iter().enumerate() {
+                let index = Index::new(index);
+                if definition.kind == Kind::Function
+                    && is_top_level(definition)
+                    && names.is_none_or(|names| names.contains(&definition.name.as_str()))
+                    && (local
+                        .as_ref()
+                        .is_some_and(|local| local.contains(&(module, index)))
+                        || file.hints.returned_calls.get(&index).is_some_and(|calls| {
+                            calls
+                                .iter()
+                                .any(|call| self.resolves_to(module, call, classes))
+                        }))
+                {
+                    factories.insert(self.dotted_name(module, &definition.name));
+                }
+            }
+        }
+        factories
+    }
+
+    /// Check whether a call of a module calls one of the given functions, by their dotted names.
+    fn calls_any(&self, module: usize, call: &str, functions: &FxHashSet<String>) -> bool {
+        functions.contains(&self.dotted_name(module, call))
+            || self
+                .hierarchy
+                .resolve(module, call)
+                .iter()
+                .any(|name| functions.contains(name))
     }
 }
 

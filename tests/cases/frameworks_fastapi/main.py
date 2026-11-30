@@ -1,5 +1,6 @@
 import fastapi
 
+import factories
 import routers
 from routers import router
 
@@ -10,6 +11,8 @@ app.include_router(routers.admin)
 app.include_router(routers.internal)
 app.include_router(routers.GraphQLRouter("/graphql"))
 routers.NotARouter("/")
+factories.build()
+factories.expose(app, router, factories.Registry())
 
 
 @app.get("/")
@@ -50,8 +53,3 @@ registry = Registry()
 @registry.get("/")
 def not_a_route():  # expect: 5 [unused-function]
     return None
-
-
-
-
-routers.Health

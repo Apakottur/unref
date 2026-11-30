@@ -2,9 +2,9 @@
 //! its own and those of its extensions, which are open-ended, such as `myst_enable_extensions`. It
 //! calls the `setup` function of the file as that of an extension, and `sphinx.ext.linkcode` calls
 //! its `linkcode_resolve` function. Its configuration files are those that the `configuration`
-//! option of the `frameworks.sphinx` table names, or else each `conf.py` that sets `project`,
-//! `extensions` or `html_theme` at the top level, as `sphinx-quickstart` writes. No setting starts
-//! with an underscore, so such a name is left to be reported.
+//! option of the `frameworks.sphinx` table names, or else each `conf.py` that sets one of the
+//! common settings of Sphinx at the top level, or one with the prefix of a builder or extension,
+//! such as `html_`. No setting starts with an underscore, so such a name is left to be reported.
 
 use std::path::{Path, PathBuf};
 
@@ -18,7 +18,28 @@ use super::{Context, Rules, Settings, file_name, is_top_level};
 /// The name of Sphinx's configuration file, which it reads from its configuration directory.
 const SPHINX_CONF: &str = "conf.py";
 /// The settings that make a `conf.py` that of Sphinx when it sets one at the top level.
-const SPHINX_MARKERS: [&str; 3] = ["project", "extensions", "html_theme"];
+const SPHINX_MARKERS: [&str; 10] = [
+    "project",
+    "extensions",
+    "exclude_patterns",
+    "templates_path",
+    "root_doc",
+    "master_doc",
+    "source_suffix",
+    "rst_prolog",
+    "rst_epilog",
+    "nitpicky",
+];
+/// The prefixes of the settings of Sphinx's builders and extensions that also make a `conf.py`
+/// that of Sphinx.
+const SPHINX_MARKER_PREFIXES: [&str; 6] = [
+    "html_",
+    "latex_",
+    "linkcheck_",
+    "epub_",
+    "autodoc_",
+    "intersphinx_",
+];
 /// The functions of the configuration file that Sphinx and its extensions call.
 const SPHINX_FUNCTIONS: [&str; 2] = ["setup", "linkcode_resolve"];
 
@@ -61,12 +82,20 @@ impl Rules for Sphinx {
 }
 
 /// Check whether a file is the configuration file of Sphinx: a `conf.py` that sets one of Sphinx's
-/// marker settings at the top level.
+/// settings at the top level.
 fn is_sphinx_config(path: &Path, definitions: &[Definition]) -> bool {
     file_name(path) == SPHINX_CONF
         && definitions.iter().any(|definition| {
             definition.kind == Kind::Variable
                 && is_top_level(definition)
-                && SPHINX_MARKERS.contains(&definition.name.as_str())
+                && is_sphinx_setting(&definition.name)
         })
+}
+
+/// Check whether a name is one of the settings that make a `conf.py` that of Sphinx.
+fn is_sphinx_setting(name: &str) -> bool {
+    SPHINX_MARKERS.contains(&name)
+        || SPHINX_MARKER_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
