@@ -106,7 +106,7 @@ Enabled by default: yes.
   subclass, set at module level or in the same function, also as one branch of `a if test else b` or
   through another variable, or to what a factory makes, a module-level function that returns one. Also
   of a parameter annotated as one, or of a parameter of a test or fixture named as a pytest fixture
-  that returns or yields one.
+  that returns or yields one, or of `self` in a method of a subclass.
 - Classes with such a method, which the decorator registers when the class is defined.
 
 ## `flask`
@@ -169,9 +169,10 @@ Enabled by default: yes.
 - Classes and functions that a dotted string names in a settings module, or in the keyword arguments of
   `override_settings`, `modify_settings` and `settings.configure`, such as
   `MIDDLEWARE = ["app.middleware.Timing"]`.
-- In the module that `ROOT_URLCONF` names: `urlpatterns` and `handler400`, `handler403`, `handler404`,
-  `handler500`.
-- In modules that `include("...")` names: `urlpatterns` and `app_name`.
+- In the module that `ROOT_URLCONF` names, also in `override_settings(ROOT_URLCONF="...")`:
+  `urlpatterns` and `handler400`, `handler403`, `handler404`, `handler500`.
+- In modules that `include("...")` names, or that match an f-string such as `include(f"{app}.urls")`:
+  `urlpatterns` and `app_name`.
 - Module-level variables set to `get_wsgi_application()` or `get_asgi_application()`.
 - Subclasses of `AppConfig`, with their `ready` method and attributes such as `name`.
 - Subclasses of `Migration` named `Migration`, with their attributes such as `operations` and

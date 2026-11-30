@@ -6,6 +6,7 @@ use ruff_python_ast::{self as ast, Expr};
 
 use crate::definitions::{Unwrap, annotation_element_names, annotation_names, dotted_name};
 
+use super::dynamic_imports::string_pattern;
 use super::{ClassString, ConfigObject, ScopeKind, Walker, WholeRead};
 
 /// The methods of a mapping that read every key.
@@ -44,7 +45,8 @@ const TYPE_ADAPTER: &str = "TypeAdapter";
 
 impl Walker<'_, '_> {
     /// Add a call of a function or method whose string arguments frameworks read, with its leading
-    /// positional arguments that are string literals.
+    /// positional arguments that are string literals, and the pattern of its first argument if it is
+    /// a string with values in it, such as an f-string.
     pub(super) fn add_string_call(&mut self, call: &ast::ExprCall) {
         // The last name is checked first, as most calls are of other functions.
         let mut func = &*call.func;
@@ -71,6 +73,9 @@ impl Walker<'_, '_> {
                 _ => None,
             })
             .collect();
+        if let Some(pattern) = call.arguments.args.first().and_then(string_pattern) {
+            self.hints.pattern_calls.insert((called.clone(), pattern));
+        }
         self.hints.string_calls.insert((called, arguments));
     }
 
@@ -85,7 +90,8 @@ impl Walker<'_, '_> {
     }
 
     /// Add a call that can change the settings of Django, with the dotted names in the string literals
-    /// of its keyword arguments, in lists and dictionaries among them.
+    /// of its keyword arguments, in lists and dictionaries among them, and its keyword arguments that
+    /// are string literals.
     pub(super) fn add_settings_call(&mut self, call: &ast::ExprCall) {
         let last = match &*call.func {
             Expr::Name(name) => name.id.as_str(),
@@ -95,13 +101,18 @@ impl Walker<'_, '_> {
         if !SETTINGS_CALLS.contains(&last) {
             return;
         }
+        let Some(called) = dotted_name(&call.func, Unwrap::Call) else {
+            return;
+        };
         let mut strings = Vec::new();
         for keyword in &call.arguments.keywords {
             dotted_strings(&keyword.value, &mut strings);
+            if let (Some(name), Expr::StringLiteral(literal)) = (&keyword.arg, &keyword.value) {
+                let value = literal.value.to_str().to_string();
+                (self.hints.string_keywords).insert((called.clone(), name.to_string(), value));
+            }
         }
-        if !strings.is_empty()
-            && let Some(called) = dotted_name(&call.func, Unwrap::Call)
-        {
+        if !strings.is_empty() {
             self.hints.settings_calls.insert((called, strings));
         }
     }

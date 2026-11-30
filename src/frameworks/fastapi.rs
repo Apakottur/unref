@@ -2,13 +2,15 @@
 //! `app.get` or `router.websocket`: of a variable that is set to `FastAPI()` or `APIRouter()`, or
 //! to an instance of a subclass of them, at the top level of a module, or in the function that the
 //! decorated function is defined in, of a parameter of that function that is annotated as one, or
-//! that pytest passes a fixture to that returns or yields one, and of a variable that is set to what
-//! a factory makes, a function at the top level that returns one. A class with a method that it
-//! registers is used, as the decorator registers the method when the class is defined.
+//! that pytest passes a fixture to that returns or yields one, of a variable that is set to what a
+//! factory makes, a function at the top level that returns one, and of `self` in a method of a
+//! subclass of them. A class with a method that it registers is used, as the decorator registers the
+//! method when the class is defined.
 
 use rustc_hash::FxHashSet;
 
 use crate::definitions::{Definition, Kind};
+use crate::references::Index;
 
 use super::pytest::fixture_parameters;
 use super::{Call, Context, HTTP_METHODS, Instances, Rules, Settings, has_any};
@@ -66,6 +68,7 @@ impl Rules for Fastapi {
         let mut locals = context.local_calls(makes);
         locals.extend(context.annotated_parameters(&FASTAPI_ROUTERS));
         locals.extend(fixture_parameters(context, makes));
+        locals.extend(router_selves(context));
         Self {
             routers: Instances {
                 locals,
@@ -126,4 +129,24 @@ impl Fastapi {
             &[&HTTP_METHODS, &FASTAPI_DECORATORS, &FASTAPI_WEBHOOKS],
         )
     }
+}
+
+/// Find the `self` parameters of the methods of the subclasses of FastAPI's applications and routers.
+fn router_selves(context: &Context) -> FxHashSet<(usize, Index, String)> {
+    let mut selves = FxHashSet::default();
+    for (module, file) in context.files.iter().enumerate() {
+        for (index, definition) in file.definitions.iter().enumerate() {
+            let index = Index::new(index);
+            let receiver = (index, "self".to_string());
+            if definition.kind == Kind::Method
+                && file.hints.parameters.contains(&receiver)
+                && context
+                    .class_name(definition, module)
+                    .is_some_and(|class| context.inherits(module, class, &FASTAPI_ROUTERS))
+            {
+                selves.insert((module, receiver.0, receiver.1));
+            }
+        }
+    }
+    selves
 }
