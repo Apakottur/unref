@@ -5,7 +5,7 @@ use ruff_python_ast::Expr;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
-    Binding, Bindings, ImportedRead, Index, ModulePattern, Read, Receiver, Walker, WholeRead,
+    Binding, Bindings, ImportedRead, Index, ModulePattern, Owner, Read, Receiver, Walker, WholeRead,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +82,11 @@ pub(super) struct Scope {
     /// body nested in it, so their reads go on to this scope, as do the reads of the class body that
     /// are not of its own names.
     pub(super) outer: Option<usize>,
+    /// In a function or lambda, the names of its parameters.
+    pub(super) parameters: FxHashSet<String>,
+    /// In a function, the owner of a call of the builtin `locals()` in its body, which reads every
+    /// function and class that the function defines.
+    pub(super) locals_reader: Option<Owner>,
 }
 
 impl Scope {
@@ -111,6 +116,8 @@ impl Scope {
             comprehension_parent: None,
             function_parent: None,
             outer: None,
+            parameters: FxHashSet::default(),
+            locals_reader: None,
         }
     }
 }
@@ -298,6 +305,14 @@ impl Walker<'_, '_> {
         self.references
             .local_definitions
             .extend(defined.values().flatten().copied());
+        if let Some(owner) = self.scopes[inner].locals_reader {
+            for &index in defined.values().flatten() {
+                self.references.local_reads.insert((owner, index));
+                self.references
+                    .local_objects
+                    .insert((owner, index, Vec::new()));
+            }
+        }
         let scope = &self.scopes[inner];
         let own_class = scope
             .instance

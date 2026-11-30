@@ -163,6 +163,9 @@ impl<'a> Walker<'_, '_> {
         };
         body_scope.annotations.extend(annotated);
         body_scope.element_annotations.extend(element_annotated);
+        body_scope
+            .parameters
+            .extend(names.iter().map(|name| (*name).to_string()));
         let (scope, owner) = (self.scope, self.owner);
         body_scope.function_parent = Some(self.reads_target(scope));
         self.scope = self.push_scope(body_scope);
