@@ -12,6 +12,7 @@ asyncio
 atexit
 attrgetter
 attribs
+autodoc
 capsys
 chunksize
 clippy
@@ -38,6 +39,7 @@ dunders
 dynload
 elif
 elts
+epub
 errorhandler
 fastapi
 feff
@@ -55,6 +57,7 @@ gitdir
 hasattr
 httpx
 ignorelist
+intersphinx
 isatty
 isdisjoint
 isenabled
@@ -85,6 +88,7 @@ monkeypatch
 musllinux
 mypy
 mysite
+nitpicky
 openlibrary
 orelse
 pathlib
