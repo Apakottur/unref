@@ -51,6 +51,9 @@ Enabled by default: yes.
 - In subclasses of the `io` base classes, `pickle.Pickler`, `pickle.Unpickler`, `dict`, `list`,
   `set`, `int`, `str` and `tuple`: the methods that they define, such as `readinto` and `find_class`,
   which have no Python source to read.
+- Anywhere: functions decorated with `atexit.register`, with `register` of a `functools.singledispatch`
+  function, with `callback`, `push` or `push_async_callback` of a `contextlib.ExitStack` or
+  `AsyncExitStack`, or with `append` of a list, such as `@handlers.append` after `handlers = []`.
 
 ## `pydantic`
 

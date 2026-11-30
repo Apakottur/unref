@@ -9,6 +9,7 @@ asgi
 asname
 asyncclick
 asyncio
+atexit
 attrgetter
 attribs
 capsys
@@ -47,6 +48,7 @@ freqtrade
 fromkeys
 fromlist
 frozenset
+functools
 getattr
 getattribute
 gitdir
@@ -123,6 +125,7 @@ setattr
 setdefault
 showlocals
 shpyx
+singledispatch
 skylos
 softprops
 sqlalchemy
