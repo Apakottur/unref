@@ -2,7 +2,7 @@
 //! values it reads whole, which are references, and the calls whose string arguments frameworks read
 //! and what its functions return, which are hints for frameworks.
 
-use ruff_python_ast::{self as ast, Expr};
+use ruff_python_ast::{self as ast, Expr, Stmt};
 
 use crate::definitions::{Unwrap, annotation_element_names, annotation_names, dotted_name};
 
@@ -84,14 +84,14 @@ impl Walker<'_, '_> {
         if self.owner.is_none() {
             let value = literal.value.to_str();
             if is_dotted_name(value) {
-                self.hints.dotted_strings.insert(value.to_string());
+                (self.hints.dotted_strings).insert((self.setting.clone(), value.to_string()));
             }
         }
     }
 
     /// Add a call that can change the settings of Django, with the dotted names in the string literals
-    /// of its keyword arguments, in lists and dictionaries among them, and its keyword arguments that
-    /// are string literals.
+    /// of its keyword arguments, in lists and dictionaries among them, each with its keyword, and its
+    /// keyword arguments that are string literals.
     pub(super) fn add_settings_call(&mut self, call: &ast::ExprCall) {
         let last = match &*call.func {
             Expr::Name(name) => name.id.as_str(),
@@ -106,7 +106,14 @@ impl Walker<'_, '_> {
         };
         let mut strings = Vec::new();
         for keyword in &call.arguments.keywords {
-            dotted_strings(&keyword.value, &mut strings);
+            let mut found = Vec::new();
+            dotted_strings(&keyword.value, &mut found);
+            let setting = keyword.arg.as_ref().map_or("", |name| name.as_str());
+            strings.extend(
+                found
+                    .into_iter()
+                    .map(|string| (setting.to_string(), string)),
+            );
             if let (Some(name), Expr::StringLiteral(literal)) = (&keyword.arg, &keyword.value) {
                 let value = literal.value.to_str().to_string();
                 (self.hints.string_keywords).insert((called.clone(), name.to_string(), value));
@@ -427,4 +434,28 @@ fn is_dotted_name(value: &str) -> bool {
                 .is_some_and(|first| first == '_' || first.is_alphabetic())
                 && chars.all(|char| char == '_' || char.is_alphanumeric())
         })
+}
+
+/// Find the name that a statement at the top level of a module assigns or changes: the name that its
+/// first target, or the call of its expression, starts with, such as `LOGGING` for
+/// `LOGGING["handlers"]["mail"] = {...}` and `MIDDLEWARE` for `MIDDLEWARE.append(...)`.
+pub(super) fn setting_name(stmt: &Stmt) -> Option<String> {
+    let mut expr = match stmt {
+        Stmt::Assign(assign) => assign.targets.first()?,
+        Stmt::AnnAssign(assign) => &*assign.target,
+        Stmt::AugAssign(assign) => &*assign.target,
+        Stmt::Expr(expr) => match &*expr.value {
+            Expr::Call(call) => &*call.func,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    loop {
+        expr = match expr {
+            Expr::Name(name) => return Some(name.id.to_string()),
+            Expr::Attribute(attribute) => &attribute.value,
+            Expr::Subscript(subscript) => &subscript.value,
+            _ => return None,
+        };
+    }
 }

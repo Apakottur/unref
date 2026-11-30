@@ -11,7 +11,8 @@
 //! dotted path. Django imports the classes and functions that the strings of a settings module name
 //! by their dotted paths, such as those of `MIDDLEWARE`, `AUTHENTICATION_BACKENDS` and `LOGGING`,
 //! and those that the keyword arguments of `override_settings`, `modify_settings` and
-//! `settings.configure` name. Django makes the subclasses of `AppConfig` of the installed
+//! `settings.configure` name, and calls the hooks of those classes for their setting, such as
+//! `process_request` of a middleware. Django makes the subclasses of `AppConfig` of the installed
 //! applications, reads their attributes such as `name`, and calls their `ready` method. Its
 //! migration commands load the class named `Migration` of a migration module, a subclass of
 //! `Migration`, and read its attributes, such as `operations`.
@@ -308,6 +309,254 @@ const DJANGO_RECEIVERS: [&str; 2] = [
     "django.dispatch.dispatcher.receiver",
 ];
 
+/// The members that Django reads or calls of the classes that a setting names by their dotted paths,
+/// by the setting: the hooks of middleware, database routers, password hashers, test runners,
+/// authentication backends, the formatters, filters and handlers of `logging`, storages, cache
+/// backends, email backends, upload handlers, template loaders and backends, and exception reporter
+/// filters.
+const DJANGO_SETTING_MEMBERS: [(&str, &[&str]); 15] = [
+    (
+        "MIDDLEWARE",
+        &[
+            "process_request",
+            "process_view",
+            "process_response",
+            "process_exception",
+            "process_template_response",
+            "async_capable",
+            "sync_capable",
+        ],
+    ),
+    (
+        "DATABASE_ROUTERS",
+        &[
+            "db_for_read",
+            "db_for_write",
+            "allow_relation",
+            "allow_migrate",
+        ],
+    ),
+    (
+        "PASSWORD_HASHERS",
+        &[
+            "algorithm",
+            "library",
+            "salt_entropy",
+            "salt",
+            "verify",
+            "encode",
+            "decode",
+            "safe_summary",
+            "must_update",
+            "harden_runtime",
+        ],
+    ),
+    (
+        "TEST_RUNNER",
+        &[
+            "run_tests",
+            "add_arguments",
+            "setup_test_environment",
+            "build_suite",
+            "setup_databases",
+            "get_resultclass",
+            "get_test_runner_kwargs",
+            "run_checks",
+            "run_suite",
+            "teardown_databases",
+            "teardown_test_environment",
+            "suite_result",
+            "get_databases",
+            "load_tests_for_label",
+            "log",
+            "test_suite",
+            "parallel_test_suite",
+            "test_runner",
+            "test_loader",
+        ],
+    ),
+    (
+        "AUTHENTICATION_BACKENDS",
+        &[
+            "authenticate",
+            "get_user",
+            "has_perm",
+            "has_module_perms",
+            "user_can_authenticate",
+            "get_user_permissions",
+            "get_group_permissions",
+            "get_all_permissions",
+            "with_perm",
+            "_get_user_permissions",
+            "_get_group_permissions",
+            "aauthenticate",
+            "aget_user",
+            "ahas_perm",
+            "ahas_module_perms",
+            "aget_user_permissions",
+            "aget_group_permissions",
+            "aget_all_permissions",
+            "awith_perm",
+            "create_unknown_user",
+            "clean_username",
+            "configure_user",
+            "aconfigure_user",
+        ],
+    ),
+    (
+        "LOGGING",
+        &[
+            "format",
+            "formatTime",
+            "formatException",
+            "formatStack",
+            "formatMessage",
+            "usesTime",
+            "converter",
+            "default_time_format",
+            "default_msec_format",
+            "filter",
+            "emit",
+            "handle",
+            "flush",
+            "close",
+            "createLock",
+            "handleError",
+        ],
+    ),
+    ("STORAGES", DJANGO_STORAGE_MEMBERS),
+    ("DEFAULT_FILE_STORAGE", DJANGO_STORAGE_MEMBERS),
+    ("STATICFILES_STORAGE", DJANGO_STORAGE_MEMBERS),
+    (
+        "CACHES",
+        &[
+            "add",
+            "get",
+            "set",
+            "touch",
+            "delete",
+            "get_many",
+            "get_or_set",
+            "has_key",
+            "incr",
+            "decr",
+            "set_many",
+            "delete_many",
+            "clear",
+            "incr_version",
+            "decr_version",
+            "close",
+            "make_key",
+            "validate_key",
+            "make_and_validate_key",
+            "get_backend_timeout",
+            "aadd",
+            "aget",
+            "aset",
+            "atouch",
+            "adelete",
+            "aget_many",
+            "aget_or_set",
+            "ahas_key",
+            "aincr",
+            "adecr",
+            "aset_many",
+            "adelete_many",
+            "aclear",
+            "aincr_version",
+            "adecr_version",
+            "aclose",
+        ],
+    ),
+    ("EMAIL_BACKEND", &["open", "close", "send_messages"]),
+    (
+        "FILE_UPLOAD_HANDLERS",
+        &[
+            "chunk_size",
+            "handle_raw_input",
+            "new_file",
+            "receive_data_chunk",
+            "file_complete",
+            "upload_complete",
+            "upload_interrupted",
+        ],
+    ),
+    (
+        "TEMPLATES",
+        &[
+            "get_template",
+            "get_template_sources",
+            "get_contents",
+            "get_dirs",
+            "reset",
+            "from_string",
+            "app_dirname",
+        ],
+    ),
+    (
+        "DEFAULT_EXCEPTION_REPORTER_FILTER",
+        &[
+            "cleansed_substitute",
+            "hidden_settings",
+            "is_active",
+            "get_cleansed_multivaluedict",
+            "get_safe_request_meta",
+            "get_safe_cookies",
+            "get_safe_settings",
+            "cleanse_setting",
+            "cleanse_special_types",
+            "get_post_parameters",
+            "get_traceback_frame_variables",
+        ],
+    ),
+    (
+        "DEFAULT_EXCEPTION_REPORTER",
+        &[
+            "html_template_path",
+            "text_template_path",
+            "get_traceback_data",
+            "get_traceback_html",
+            "get_traceback_text",
+            "get_traceback_frames",
+        ],
+    ),
+];
+/// The members of a storage that Django reads or calls, with those of the storages of static files.
+const DJANGO_STORAGE_MEMBERS: &[&str] = &[
+    "_open",
+    "_save",
+    "open",
+    "save",
+    "get_valid_name",
+    "get_alternative_name",
+    "get_available_name",
+    "generate_filename",
+    "path",
+    "delete",
+    "exists",
+    "listdir",
+    "size",
+    "url",
+    "get_accessed_time",
+    "get_created_time",
+    "get_modified_time",
+    "post_process",
+    "file_hash",
+    "hashed_name",
+    "stored_name",
+    "clean_name",
+    "url_converter",
+    "patterns",
+    "manifest_name",
+    "manifest_strict",
+    "manifest_version",
+    "keep_intermediate_files",
+    "max_post_process_passes",
+    "read_manifest",
+    "load_manifest",
+    "save_manifest",
+];
+
 /// The rules of Django, with the modules that it reads by their names, by their indices.
 pub(super) struct Django {
     /// The settings modules.
@@ -330,6 +579,9 @@ pub(super) struct Django {
     /// The dotted names of the objects that the settings name by strings, through the modules of the
     /// project.
     named: FxHashSet<String>,
+    /// The members that Django reads or calls of the classes that the settings name, each with those
+    /// classes, by their modules and their names in them.
+    setting_members: FxHashMap<String, Vec<(usize, String)>>,
 }
 
 impl Rules for Django {
@@ -443,8 +695,8 @@ impl Rules for Django {
 }
 
 impl Django {
-    /// Check whether `django-filter` or the admin reads or calls a definition of a class of a module,
-    /// given by its name in the module, that a string names.
+    /// Check whether Django, `django-filter` or the admin reads or calls a definition of a class of a
+    /// module, given by its name in the module, that a string names.
     fn uses_named_member(
         &self,
         context: &Context,
@@ -467,15 +719,17 @@ impl Django {
         };
         match definition.kind {
             Kind::Method => {
-                named_in(&self.filter_methods)
+                named_in(&self.setting_members)
+                    || named_in(&self.filter_methods)
                     || named_in(&self.admin_members)
                     || context.is_decorated(definition, module, &DJANGO_ADMIN_DECORATORS)
                     || (self.model_members.contains(name)
                         && context.inherits(module, class, &DJANGO_MODELS))
             }
             Kind::Attribute => {
-                (DJANGO_ADMIN_ATTRIBUTES.contains(&name)
-                    && context.inherits(module, class, &DJANGO_ADMINS))
+                named_in(&self.setting_members)
+                    || (DJANGO_ADMIN_ATTRIBUTES.contains(&name)
+                        && context.inherits(module, class, &DJANGO_ADMINS))
                     || named_in(&self.admin_members)
                     || (self.model_members.contains(name)
                         && context.inherits(module, class, &DJANGO_MODELS))
@@ -623,11 +877,15 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>, named: &[String
     let mut pending: Vec<usize> = named.iter().flat_map(|name| modules(name)).collect();
     let mut root_urls = FxHashSet::default();
     let mut included_urls = FxHashSet::default();
-    let mut strings: FxHashSet<&str> = FxHashSet::default();
+    let mut strings: FxHashSet<(&str, &str)> = FxHashSet::default();
     for (module, file) in files.iter().enumerate() {
         for (called, names) in &file.hints.settings_calls {
             if hierarchy.resolves_to(module, called, &DJANGO_SETTINGS_CALLS) {
-                strings.extend(names.iter().map(String::as_str));
+                strings.extend(
+                    names
+                        .iter()
+                        .map(|(setting, name)| (setting.as_str(), name.as_str())),
+                );
             }
         }
         if !given.is_empty() && given.contains(&resolve(file.path)) {
@@ -682,7 +940,7 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>, named: &[String
                 .hints
                 .dotted_strings
                 .iter()
-                .map(String::as_str),
+                .map(|(setting, name)| (setting.as_str(), name.as_str())),
         );
         for definition in files[module].definitions {
             if definition.kind == Kind::Variable
@@ -696,8 +954,29 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>, named: &[String
     }
     // A string that names nothing in the project, such as a class of Django, matches no definition.
     let mut named = FxHashSet::default();
-    for string in strings {
-        named.extend(hierarchy.resolver().project_aliases(string).iter().cloned());
+    let mut setting_members: FxHashMap<String, Vec<(usize, String)>> = FxHashMap::default();
+    for (setting, string) in strings {
+        let aliases = hierarchy.resolver().project_aliases(string);
+        let members = DJANGO_SETTING_MEMBERS
+            .iter()
+            .find(|(name, _)| *name == setting)
+            .map_or(&[][..], |(_, members)| *members);
+        for alias in aliases.iter() {
+            // The class of a module, by the longest name of a module that the dotted name starts with.
+            let class = alias.match_indices('.').rev().find_map(|(dot, _)| {
+                let module = modules(&alias[..dot]).next()?;
+                Some((module, alias[dot + 1..].to_string()))
+            });
+            if let Some(class) = class {
+                for member in members {
+                    setting_members
+                        .entry((*member).to_string())
+                        .or_default()
+                        .push(class.clone());
+                }
+            }
+        }
+        named.extend(aliases.iter().cloned());
     }
     Django {
         settings,
@@ -708,5 +987,6 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>, named: &[String
         admin_members: FxHashMap::default(),
         model_members: FxHashSet::default(),
         named,
+        setting_members,
     }
 }

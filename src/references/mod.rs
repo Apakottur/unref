@@ -23,6 +23,7 @@ use crate::definitions::Definition;
 use crate::positions::SourcePositions;
 
 use definitions::all_call_names;
+use hints::setting_name;
 use nested::FunctionBody;
 use reads::attribute_chain;
 use scopes::{Scope, ScopeKind, Target};
@@ -60,6 +61,7 @@ pub(crate) fn walk_module(
         binder: 0,
         owner: None,
         in_signature: false,
+        setting: String::new(),
     };
     walker.visit_body(&module.body);
     // What reaches the module is read from the module itself, or from what it imports.
@@ -107,10 +109,20 @@ struct Walker<'p, 'a> {
     owner: Owner,
     /// Whether the node is in the annotation of a parameter or the return of a function.
     in_signature: bool,
+    /// The name that the statement at the top level of the module being walked assigns or changes,
+    /// such as `MIDDLEWARE` for `MIDDLEWARE += [...]`, which is the setting of a settings module of
+    /// Django, or an empty string.
+    setting: String,
 }
 
 impl<'a> Visitor<'a> for Walker<'_, '_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        let setting = if self.scope == 0 {
+            setting_name(stmt)
+        } else {
+            None
+        };
+        let outer = setting.map(|setting| std::mem::replace(&mut self.setting, setting));
         match stmt {
             Stmt::FunctionDef(function) => self.visit_function_def(function),
             Stmt::ClassDef(class) => self.visit_class(class),
@@ -173,6 +185,9 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
                 self.visit_type_strings(&alias.value);
             }
             _ => walk_stmt(self, stmt),
+        }
+        if let Some(outer) = outer {
+            self.setting = outer;
         }
     }
 
