@@ -32,6 +32,10 @@
 //! members of models. It reads the options, and calls the methods that `display` and `action`
 //! decorate.
 //!
+//! A field class registers the lookups and transforms that its `register_lookup` decorates, by their
+//! `lookup_name`. Django compiles a lookup or an expression with its `as_sql` method, or with the
+//! `as_<vendor>` method of the database, such as `as_postgresql`.
+//!
 //! `manage.py` runs the class named `Command` of a module of a `management/commands` package whose
 //! name does not start with `_`, whatever its base, and calls the methods of a command such as
 //! `handle`. Django loads the template libraries of the `templatetags` packages by their
@@ -227,6 +231,27 @@ const DJANGO_ADMIN_DECORATORS: [&str; 4] = [
 /// for a search from the start, and the separator of the fields of a lookup, such as `author__name`.
 const DJANGO_ADMIN_PREFIXES: [char; 4] = ['-', '^', '=', '@'];
 const DJANGO_LOOKUP_SEPARATOR: &str = "__";
+/// The decorator of a field class that registers a lookup or a transform.
+const DJANGO_REGISTER_LOOKUP: &str = ".register_lookup";
+/// The ends of the names of Django's lookups and expressions, and the modules that hold the others,
+/// such as `django.db.models.lookups.IContains`, with their attributes and methods that Django reads
+/// and calls.
+const DJANGO_EXPRESSION_ENDS: [&str; 5] =
+    ["Lookup", "Transform", "Func", "Expression", "Aggregate"];
+const DJANGO_EXPRESSION_MODULES: [&str; 4] = [
+    "django.db.models.lookups",
+    "django.db.models.expressions",
+    "django.db.models.functions",
+    "django.db.models.aggregates",
+];
+const DJANGO_EXPRESSION_ATTRIBUTES: [&str; 1] = ["lookup_name"];
+const DJANGO_EXPRESSION_METHODS: [&str; 5] = [
+    "as_sql",
+    "as_postgresql",
+    "as_mysql",
+    "as_sqlite",
+    "as_oracle",
+];
 
 /// `BaseCommand`, as `django.core.management` gives it out, and where it and its subclasses that make
 /// commands of applications and labels are defined, with the attributes and methods of a command that
@@ -362,6 +387,13 @@ impl Rules for Django {
                 || self.uses_named_member(context, definition, module, class);
         }
         if definition.kind == Kind::Class {
+            if definition
+                .decorators
+                .iter()
+                .any(|decorator| decorator.ends_with(DJANGO_REGISTER_LOOKUP))
+            {
+                return true;
+            }
             return definition.owner.is_none()
                 && (context.inherits(module, name, &DJANGO_APP_CONFIGS)
                     || (name == DJANGO_MIGRATION_CLASS
@@ -470,6 +502,8 @@ fn uses_member(context: &Context, definition: &Definition, module: usize, class:
                     && is_filter_set(context, module, class))
                 || (context.inherits(module, class, &DJANGO_MODELS)
                     && is_default_manager(context, definition, module))
+                || (DJANGO_EXPRESSION_ATTRIBUTES.contains(&name)
+                    && is_expression(context, module, class))
         }
         Kind::Method => {
             (DJANGO_APP_CONFIG_METHODS.contains(&name)
@@ -482,6 +516,8 @@ fn uses_member(context: &Context, definition: &Definition, module: usize, class:
                 || (name.starts_with(DJANGO_CLEAN_PREFIX)
                     && context.inherits(module, class, &DJANGO_FORMS))
                 || (HTTP_METHODS.contains(&name) && is_view(context, module, class))
+                || (DJANGO_EXPRESSION_METHODS.contains(&name)
+                    && is_expression(context, module, class))
         }
         _ => false,
     }
@@ -532,6 +568,14 @@ fn is_filter_set(context: &Context, module: usize, class: &str) -> bool {
 fn is_view(context: &Context, module: usize, class: &str) -> bool {
     context.inherits(module, class, &DJANGO_VIEWS)
         || context.inherits_end(module, class, DJANGO_GENERIC_VIEWS, &DJANGO_VIEW_ENDS)
+}
+
+/// Check whether a class of a module is a lookup or an expression of Django.
+fn is_expression(context: &Context, module: usize, class: &str) -> bool {
+    context.inherits_end(module, class, "django", &DJANGO_EXPRESSION_ENDS)
+        || DJANGO_EXPRESSION_MODULES
+            .iter()
+            .any(|package| context.inherits_end(module, class, package, &[""]))
 }
 
 /// Check whether an attribute of a model of a module is its default manager: the first attribute of
