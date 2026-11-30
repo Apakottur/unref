@@ -135,12 +135,15 @@ def convert(kind, value):
 
 class Options:
     html_theme = None
-    # An attribute name built only from values and underscores is not known.
+    # An attribute name built with fewer than three literal characters is not known.
     latex_theme = None  # expect: 5 [unused-attribute]
 
 
+    asave = None  # expect: 5 [unused-attribute]
+
+
 def option(options, builder, name):
-    return getattr(options, f"{builder}_{name}"), options.html_theme
+    return getattr(options, f"{builder}_{name}"), getattr(options, f"a{name}"), options.html_theme
 
 
 (

@@ -372,12 +372,13 @@ impl<'a> Walker<'_, '_> {
         name
     }
 
-    /// Get the name of an attribute that a string reads, as `name_of` does. A name whose literal
-    /// parts are only underscores, as `f"{prefix}_{name}"`, would match almost any attribute, and
-    /// gives none.
+    /// Get the name of an attribute that a string reads, as `name_of` does. A name built with fewer
+    /// than three literal characters, as `f"a{name}"` or `f"{prefix}_{name}"`, would match too many
+    /// attributes, and gives none.
     fn attribute_name_of(&mut self, value: &Expr) -> Option<Name> {
-        self.name_of(value)
-            .filter(|name| !name.contains(NAME_GAP) || name.chars().any(char::is_alphanumeric))
+        self.name_of(value).filter(|name| {
+            !name.contains(NAME_GAP) || name.chars().filter(|&char| char != NAME_GAP).count() >= 3
+        })
     }
 
     /// Get the class whose base classes a call of `super` reads from: `super()` in a method, or

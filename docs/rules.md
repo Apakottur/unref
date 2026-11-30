@@ -41,7 +41,7 @@ methods of the class and related ones. `globals()[f"_{name}"]` reads the matchin
 These are not read:
 
 - A name with no literal part, such as `getattr(value, name)`, or `eval("name")`.
-- An attribute whose literal parts are only underscores, such as `getattr(value, f"{prefix}_{name}")`.
+- An attribute built with fewer than three literal characters, such as `getattr(value, f"{prefix}_{name}")`.
 
 ### Modules as objects
 
