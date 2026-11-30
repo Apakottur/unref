@@ -163,6 +163,9 @@ Enabled by default: yes.
 - Template tags and filters of `register.filter`, `register.simple_tag` and the like, of a module-level
   `Library()`, and a module-level `register` variable set to one.
 - Functions with `receiver`.
+- Classes with `@Field.register_lookup`, or another field's `register_lookup`. In lookups and expressions,
+  such as subclasses of `Lookup` or `Func`: `lookup_name`, `as_sql`, and `as_postgresql`, `as_mysql`,
+  `as_sqlite`, `as_oracle`.
 - In filter sets of `django-filter`: filters, such as `django_filters.CharFilter(...)`, and the `Meta`
   class with its options.
 
