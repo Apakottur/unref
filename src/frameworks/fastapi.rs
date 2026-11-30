@@ -1,9 +1,12 @@
 //! FastAPI calls the functions that the decorators of an application or a router register, such as
 //! `app.get` or `router.websocket`: of a variable that is set to `FastAPI()` or `APIRouter()`, or
 //! to an instance of a subclass of them, at the top level of a module, or in the function that the
-//! decorated function is defined in.
+//! decorated function is defined in, and of `self` in a method of a subclass of them.
 
-use crate::definitions::Definition;
+use rustc_hash::FxHashSet;
+
+use crate::definitions::{Definition, Kind};
+use crate::references::Index;
 
 use super::{Call, Context, HTTP_METHODS, Instances, Rules, Settings, has_any};
 
@@ -47,9 +50,11 @@ pub(super) struct Fastapi {
 
 impl Rules for Fastapi {
     fn new(context: &Context, _settings: &Settings) -> Self {
+        let mut locals = context.local_instances(&FASTAPI_ROUTERS);
+        locals.extend(router_selves(context));
         Self {
             routers: Instances {
-                locals: context.local_instances(&FASTAPI_ROUTERS),
+                locals,
                 ..Instances::default()
             },
         }
@@ -77,4 +82,24 @@ impl Rules for Fastapi {
             &[&HTTP_METHODS, &FASTAPI_DECORATORS, &FASTAPI_WEBHOOKS],
         )
     }
+}
+
+/// Find the `self` parameters of the methods of the subclasses of FastAPI's applications and routers.
+fn router_selves(context: &Context) -> FxHashSet<(usize, Index, String)> {
+    let mut selves = FxHashSet::default();
+    for (module, file) in context.files.iter().enumerate() {
+        for (index, definition) in file.definitions.iter().enumerate() {
+            let index = Index::new(index);
+            let receiver = (index, "self".to_string());
+            if definition.kind == Kind::Method
+                && file.hints.parameters.contains(&receiver)
+                && context
+                    .class_name(definition, module)
+                    .is_some_and(|class| context.inherits(module, class, &FASTAPI_ROUTERS))
+            {
+                selves.insert((module, receiver.0, receiver.1));
+            }
+        }
+    }
+    selves
 }

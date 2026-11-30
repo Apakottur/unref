@@ -46,3 +46,23 @@ class Health:
 
     def unused(self):  # expect: 9 [unused-method]
         return None
+
+
+# `self` in a method of a subclass of `APIRouter` is a router.
+class GraphQLRouter(APIRouter):
+    def __init__(self, path):
+        super().__init__()
+
+        @self.get(path)
+        async def handle_get():
+            return "ok"
+
+
+class NotARouter:
+    def __init__(self, path):
+        @self.get(path)
+        def not_a_route():  # expect: 13 [unused-function]
+            return None
+
+    def get(self, path):
+        return lambda function: function

@@ -8,6 +8,8 @@ app = fastapi.FastAPI()
 app.include_router(router)
 app.include_router(routers.admin)
 app.include_router(routers.internal)
+app.include_router(routers.GraphQLRouter("/graphql"))
+routers.NotARouter("/")
 
 
 @app.get("/")
