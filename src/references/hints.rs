@@ -6,7 +6,7 @@ use ruff_python_ast::{self as ast, Expr};
 
 use crate::definitions::{Unwrap, dotted_name};
 
-use super::{ConfigObject, Walker, WholeRead};
+use super::{ConfigObject, ScopeKind, Walker, WholeRead};
 
 /// The methods of a mapping that read every key.
 const WHOLE_METHODS: [&str; 3] = ["items", "keys", "values"];
@@ -77,6 +77,32 @@ impl Walker<'_, '_> {
             self.hints
                 .config_objects
                 .insert((self.owner, called, object));
+        }
+    }
+
+    /// Add a variable that `with` binds to the result of calling a context manager, such as `stack`
+    /// in `with ExitStack() as stack`, at the top level of the module or in a function.
+    pub(super) fn add_with_call(&mut self, item: &ast::WithItem) {
+        if let (Some(Expr::Name(target)), Expr::Call(call)) =
+            (item.optional_vars.as_deref(), &item.context_expr)
+            && self.scopes[self.binder].kind != ScopeKind::Class
+            && let Some(called) = dotted_name(&call.func, Unwrap::Call)
+        {
+            self.hints
+                .with_calls
+                .entry((self.owner, target.id.to_string()))
+                .or_default()
+                .push(called);
+        }
+    }
+
+    /// Add a variable that is assigned a list display, such as `handlers = []`, at the top level of
+    /// the module or in a function.
+    pub(super) fn add_list(&mut self, targets: &[Expr], value: Option<&Expr>) {
+        if let ([Expr::Name(target)], Some(Expr::List(_))) = (targets, value)
+            && self.scopes[self.binder].kind != ScopeKind::Class
+        {
+            self.hints.lists.insert((self.owner, target.id.to_string()));
         }
     }
 

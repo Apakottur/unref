@@ -1,10 +1,11 @@
 //! Classes of the standard library whose code calls methods of their subclasses that they do not
 //! define, by a name that it makes when it runs or by the protocol that it follows, or that are
-//! builtin, with no Python source to read the methods that they define from.
+//! builtin, with no Python source to read the methods that they define from, and the callables of
+//! the standard library that keep and call the functions that they decorate.
 
 use crate::definitions::{Definition, Kind};
 
-use super::{Context, Rules, Settings};
+use super::{Context, Rules, Settings, has_any};
 
 /// `ast.NodeVisitor`, whose `visit` calls `visit_` and the name of the class of the node, and
 /// `ast.NodeTransformer`, which inherits from it.
@@ -184,6 +185,15 @@ const BUILTIN_METHODS: [(&[&str], &[&str]); 12] = [
     ),
 ];
 
+/// The decorators that register a function to be called, as `atexit.register` does at exit.
+const REGISTERS: [&str; 1] = ["atexit.register"];
+/// The functions that dispatch a call to the functions that their `register` decorates.
+const DISPATCHERS: [&str; 1] = ["functools.singledispatch"];
+/// The exit stacks of `contextlib`, with their methods that keep a function to call when they close.
+const EXIT_STACKS: [&str; 2] = ["contextlib.ExitStack", "contextlib.AsyncExitStack"];
+const EXIT_STACK_METHODS: [&str; 3] = ["callback", "push", "push_async_callback"];
+const LISTS: [&str; 2] = ["list", "builtins.list"];
+
 /// The rules of the standard library.
 pub(super) struct Stdlib;
 
@@ -193,8 +203,16 @@ impl Rules for Stdlib {
     }
 
     /// Check whether a class of the standard library calls a method of a subclass by its name, or
-    /// defines it as a builtin class, or reads an attribute of a subclass.
+    /// defines it as a builtin class, or reads an attribute of a subclass, or whether a callable of
+    /// the standard library keeps a function that it decorates to call it.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
+        if definition.kind == Kind::Function {
+            return context.is_decorated(definition, module, &REGISTERS)
+                || definition
+                    .decorators
+                    .iter()
+                    .any(|decorator| registers(context, definition, module, decorator));
+        }
         let Some(class) = context.class_name(definition, module) else {
             return false;
         };
@@ -229,6 +247,69 @@ impl Rules for Stdlib {
         };
         context.inherits(module, class, bases)
     }
+}
+
+/// Check whether a decorator of a function of a module registers it on an object that keeps it to
+/// call: `register` of a `singledispatch` function, a method of an exit stack, or
+/// `append` of a list. The exit stack or list is a variable of the module or of the function that
+/// the decorated function is in.
+fn registers(context: &Context, definition: &Definition, module: usize, decorator: &str) -> bool {
+    let Some((object, method)) = decorator.rsplit_once('.') else {
+        return false;
+    };
+    if method == "register" {
+        let hierarchy = context.hierarchy;
+        return hierarchy
+            .resolve_in(module, &definition.qualified_name, object)
+            .iter()
+            .any(|name| has_any(&hierarchy.decorators_of(name), &DISPATCHERS));
+    }
+    let classes: &[&str] = if EXIT_STACK_METHODS.contains(&method) {
+        &EXIT_STACKS
+    } else if method == "append" {
+        &LISTS
+    } else {
+        return false;
+    };
+    if object.contains('.') {
+        return false;
+    }
+    let key = (definition.owner, object.to_string());
+    let hints = context.files[module].hints;
+    if method == "append" && hints.lists.contains(&key) {
+        return true;
+    }
+    let mut calls: Vec<&str> = hints
+        .with_calls
+        .get(&key)
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    match definition.owner {
+        Some(function) => calls.extend(
+            hints
+                .local_calls
+                .get(&(function, key.1.clone()))
+                .into_iter()
+                .flatten()
+                .map(String::as_str),
+        ),
+        None => calls.extend(
+            context.files[module]
+                .definitions
+                .iter()
+                .filter(|variable| {
+                    variable.kind == Kind::Variable
+                        && variable.owner.is_none()
+                        && variable.name == object
+                })
+                .filter_map(|variable| variable.call.as_deref()),
+        ),
+    }
+    calls
+        .iter()
+        .any(|call| context.resolves_to(module, call, classes))
 }
 
 /// Check whether a name is that of a method of HTTP as it can end the name of a method of Python:

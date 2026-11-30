@@ -183,6 +183,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
         if let Some(target) = &item.optional_vars {
             self.define_target(target, false, None, None, None, None);
         }
+        self.add_with_call(item);
         walk_with_item(self, item);
     }
 

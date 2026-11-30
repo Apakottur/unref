@@ -237,6 +237,13 @@ pub(crate) struct Hints {
     /// by the function that it is in, the dotted name of what it calls as it is written, such as
     /// `app.config.from_object`, and its argument.
     pub config_objects: FxHashSet<(Owner, String, ConfigObject)>,
+    /// The variables that `with` binds to the result of calling a context manager, by the function
+    /// that they are in and their name, each with the dotted names of what is called as they are
+    /// written, such as `contextlib.ExitStack` for `with contextlib.ExitStack() as stack`.
+    pub with_calls: FxHashMap<(Owner, String), Vec<String>>,
+    /// The variables that are assigned a list display, such as `handlers = []`, by the function that
+    /// they are in and their name.
+    pub lists: FxHashSet<(Owner, String)>,
 }
 
 /// What `config.from_object` of Flask is given: a dotted name as it is written, such as `Config` or
