@@ -43,6 +43,7 @@ epub
 errorhandler
 fastapi
 feff
+fieldsets
 filterset
 fnmatch
 fnmatchcase
@@ -57,6 +58,7 @@ gitdir
 hasattr
 httpx
 ignorelist
+inlines
 intersphinx
 isatty
 isdisjoint

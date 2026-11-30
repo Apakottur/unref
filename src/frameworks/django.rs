@@ -26,7 +26,13 @@
 //! field. Forms, widgets and the classes of the admin read the attributes of their inner `Media`
 //! class. A class-based view, a subclass of `View`, calls the method named by the HTTP method of a
 //! request, such as `get`. The `FilterSet` of `django-filter` reads its filters, the attributes set
-//! to an instance of a filter class, and its inner `Meta` class.
+//! to an instance of a filter class, and its inner `Meta` class, and calls the method of the filter
+//! set that the `method` argument of a filter names.
+//!
+//! The admin reads the members that the options of its classes, such as `list_display`, name: those
+//! of the class, and those of its model, which is not known, so they are matched by name among the
+//! members of models. It reads the options, and calls the methods that `display` and `action`
+//! decorate.
 //!
 //! A field class registers the lookups and transforms that its `register_lookup` decorates, by their
 //! `lookup_name`. Django compiles a lookup or an expression with its `as_sql` method, or with the
@@ -46,6 +52,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::definitions::{Definition, Kind};
 use crate::modules::resolve;
+use crate::references::ClassString;
 
 use super::{
     Call, Context, HTTP_METHODS, Instances, Rules, Settings, has_any, is_top_level, is_uppercase,
@@ -189,6 +196,49 @@ const DJANGO_VIEW_ENDS: [&str; 1] = ["View"];
 const DJANGO_FILTER: &str = "django_filters";
 const DJANGO_FILTER_SETS: [&str; 1] = ["FilterSet"];
 const DJANGO_FILTERS: [&str; 1] = ["Filter"];
+/// The classes of the admin, as `django.contrib.admin` gives them out, and where they are defined,
+/// with the options that it reads, and its decorators of the methods that it calls.
+const DJANGO_ADMINS: [&str; 7] = [
+    "django.contrib.admin.ModelAdmin",
+    "django.contrib.admin.TabularInline",
+    "django.contrib.admin.StackedInline",
+    "django.contrib.admin.options.BaseModelAdmin",
+    "django.contrib.admin.options.ModelAdmin",
+    "django.contrib.admin.options.InlineModelAdmin",
+    "django.contrib.admin.options.TabularInline",
+];
+const DJANGO_ADMIN_ATTRIBUTES: [&str; 20] = [
+    "list_display",
+    "list_display_links",
+    "readonly_fields",
+    "fields",
+    "list_filter",
+    "search_fields",
+    "actions",
+    "prepopulated_fields",
+    "raw_id_fields",
+    "autocomplete_fields",
+    "fieldsets",
+    "exclude",
+    "ordering",
+    "list_editable",
+    "list_per_page",
+    "date_hierarchy",
+    "form",
+    "model",
+    "inlines",
+    "extra",
+];
+const DJANGO_ADMIN_DECORATORS: [&str; 4] = [
+    "django.contrib.admin.display",
+    "django.contrib.admin.action",
+    "django.contrib.admin.decorators.display",
+    "django.contrib.admin.decorators.action",
+];
+/// The prefixes of the names in the options of the admin, such as `-` for a descending order and `^`
+/// for a search from the start, and the separator of the fields of a lookup, such as `author__name`.
+const DJANGO_ADMIN_PREFIXES: [char; 4] = ['-', '^', '=', '@'];
+const DJANGO_LOOKUP_SEPARATOR: &str = "__";
 /// The decorator of a field class that registers a lookup or a transform.
 const DJANGO_REGISTER_LOOKUP: &str = ".register_lookup";
 /// The ends of the names of Django's lookups and expressions, and the modules that hold the others,
@@ -268,6 +318,15 @@ pub(super) struct Django {
     included_urls: FxHashSet<usize>,
     /// The template libraries.
     libraries: Instances,
+    /// The methods that the filters of filter sets name, each with the filter sets, by their modules
+    /// and their names in them.
+    filter_methods: FxHashMap<String, Vec<(usize, String)>>,
+    /// The members that the options of the classes of the admin name, each with those classes, by
+    /// their modules and their names in them.
+    admin_members: FxHashMap<String, Vec<(usize, String)>>,
+    /// The names that the options of the classes of the admin name, with each field of a lookup, which
+    /// name members of models.
+    model_members: FxHashSet<String>,
     /// The dotted names of the objects that the settings name by strings, through the modules of the
     /// project.
     named: FxHashSet<String>,
@@ -280,6 +339,36 @@ impl Rules for Django {
             settings.django_setting_files,
             settings.django_setting_modules,
         )
+    }
+
+    fn file(&mut self, context: &Context, module: usize) {
+        let file = &context.files[module];
+        for (class, string) in &file.hints.class_strings {
+            let class = file.definitions[class.get()].qualified_name.as_str();
+            match string {
+                ClassString::Method(method) => {
+                    if is_filter_set(context, module, class) {
+                        let filter_set = (module, class.to_string());
+                        self.filter_methods
+                            .entry(method.clone())
+                            .or_default()
+                            .push(filter_set);
+                    }
+                }
+                ClassString::AdminOption(option) => {
+                    if context.inherits(module, class, &DJANGO_ADMINS) {
+                        let name = option.trim_start_matches(DJANGO_ADMIN_PREFIXES);
+                        let admin = (module, class.to_string());
+                        self.admin_members
+                            .entry(name.to_string())
+                            .or_default()
+                            .push(admin);
+                        self.model_members
+                            .extend(name.split(DJANGO_LOOKUP_SEPARATOR).map(ToString::to_string));
+                    }
+                }
+            }
+        }
     }
 
     fn variable_call(
@@ -306,7 +395,8 @@ impl Rules for Django {
             return true;
         }
         if let Some(class) = context.class_name(definition, module) {
-            return uses_member(context, definition, module, class);
+            return uses_member(context, definition, module, class)
+                || self.uses_named_member(context, definition, module, class);
         }
         if definition.kind == Kind::Class {
             if definition
@@ -349,6 +439,49 @@ impl Rules for Django {
                 .call
                 .as_ref()
                 .is_some_and(|call| context.resolves_to(module, call, &DJANGO_APPLICATIONS))
+    }
+}
+
+impl Django {
+    /// Check whether `django-filter` or the admin reads or calls a definition of a class of a module,
+    /// given by its name in the module, that a string names.
+    fn uses_named_member(
+        &self,
+        context: &Context,
+        definition: &Definition,
+        module: usize,
+        class: &str,
+    ) -> bool {
+        let name = definition.name.as_str();
+        // The class that a string is in, or a subclass of it, has the member.
+        let named_in = |classes: &FxHashMap<String, Vec<(usize, String)>>| {
+            let dotted = context.dotted_name(module, class);
+            classes
+                .get(name)
+                .into_iter()
+                .flatten()
+                .any(|(other, named)| {
+                    (*other == module && named == class)
+                        || context.inherits(*other, named, &[dotted.as_str()])
+                })
+        };
+        match definition.kind {
+            Kind::Method => {
+                named_in(&self.filter_methods)
+                    || named_in(&self.admin_members)
+                    || context.is_decorated(definition, module, &DJANGO_ADMIN_DECORATORS)
+                    || (self.model_members.contains(name)
+                        && context.inherits(module, class, &DJANGO_MODELS))
+            }
+            Kind::Attribute => {
+                (DJANGO_ADMIN_ATTRIBUTES.contains(&name)
+                    && context.inherits(module, class, &DJANGO_ADMINS))
+                    || named_in(&self.admin_members)
+                    || (self.model_members.contains(name)
+                        && context.inherits(module, class, &DJANGO_MODELS))
+            }
+            _ => false,
+        }
     }
 }
 
@@ -571,6 +704,9 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>, named: &[String
         root_urls,
         included_urls,
         libraries: Instances::default(),
+        filter_methods: FxHashMap::default(),
+        admin_members: FxHashMap::default(),
+        model_members: FxHashSet::default(),
         named,
     }
 }

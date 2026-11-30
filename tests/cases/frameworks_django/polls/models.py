@@ -19,6 +19,11 @@ class PollManager(models.Manager):
 class Choice(models.Model):
     text = models.CharField(max_length=10)
 
+    # The admin reads a member of a model that it names, matched by name.
+    @property
+    def label(self):
+        return self.text
+
 
 # The ORM, migrations, admin and forms read the fields of a model, and Django uses its first manager as
 # its default manager.
@@ -39,6 +44,9 @@ class Poll(models.Model):
     # Django calls `get_absolute_url` in the admin and in `redirect`.
     def get_absolute_url(self):
         return "/"
+
+    def summary(self):
+        return self.title
 
     def unused_method(self):  # expect: 9 [unused-method]
         return None

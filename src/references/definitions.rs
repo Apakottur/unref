@@ -112,6 +112,7 @@ impl<'a> Walker<'_, '_> {
                 self.add_alias(target.id.as_str(), value);
             }
             self.add_list(targets, value);
+            self.add_class_strings(targets, value);
             // A variable of a function that is assigned one of several values, as `a if test else b`,
             // or another variable, is assigned what each of them is assigned the result of calling.
             if call.is_none()

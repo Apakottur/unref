@@ -191,8 +191,13 @@ Enabled by default: yes.
 - Classes with `@Field.register_lookup`, or another field's `register_lookup`. In lookups and expressions,
   such as subclasses of `Lookup` or `Func`: `lookup_name`, `as_sql`, and `as_postgresql`, `as_mysql`,
   `as_sqlite`, `as_oracle`.
-- In filter sets of `django-filter`: filters, such as `django_filters.CharFilter(...)`, and the `Meta`
-  class with its options.
+- In filter sets of `django-filter`: filters, such as `django_filters.CharFilter(...)`, the `Meta`
+  class with its options, and the methods that `method="..."` of a filter names, in the filter set or
+  its bases.
+- In the admin's classes, such as `ModelAdmin` and `TabularInline`: options such as `list_display`,
+  methods with `@admin.display` or `@admin.action`, and the methods that the strings of `list_display`,
+  `readonly_fields`, `actions` and the like name. Those strings also name members of models, matched by
+  name.
 
 The settings modules are those that `os.environ.setdefault("DJANGO_SETTINGS_MODULE", ...)` names, those
 that `settings` names, those that pytest-django's `DJANGO_SETTINGS_MODULE` or `--ds` in `addopts` names in
