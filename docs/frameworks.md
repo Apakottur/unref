@@ -193,6 +193,7 @@ Enabled by default: yes.
 - Tasks of `shared_task`, and of the `task` decorator of `Celery()`, or an instance of a subclass, set
   at module level or in the same function, of a parameter annotated as one, or of `current_app`.
 - In subclasses of `Task`: `run` and handlers such as `on_failure`.
+- Receivers of the `connect` decorator of a signal of `celery.signals`, such as `task_prerun`.
 
 ## `click`
 
