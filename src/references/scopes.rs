@@ -63,6 +63,9 @@ pub(super) struct Scope {
     /// In a class body, its attributes and those of its instance that are annotated or assigned a
     /// value of a known type, with the dotted names of the types as written.
     pub(super) attribute_types: FxHashMap<String, Vec<String>>,
+    /// In a class body, its attributes and those of its instance that are annotated with a container,
+    /// with the dotted names of the types of its elements as written.
+    pub(super) attribute_element_types: FxHashMap<String, Vec<String>>,
     /// In a class body, the attributes of its instance that its methods read as a whole, with the
     /// read, whose value is each of the types of the attribute once the class is walked.
     pub(super) attribute_reads: Vec<(String, WholeRead)>,
@@ -109,6 +112,7 @@ impl Scope {
             calls: FxHashMap::default(),
             annotations: FxHashMap::default(),
             attribute_types: FxHashMap::default(),
+            attribute_element_types: FxHashMap::default(),
             attribute_reads: Vec::new(),
             element_annotations: FxHashMap::default(),
             string_imports: FxHashSet::default(),

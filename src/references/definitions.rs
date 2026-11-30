@@ -68,7 +68,7 @@ impl<'a> Walker<'_, '_> {
         };
         if defines {
             if let ([Expr::Name(target)], Some(annotation)) = (targets, annotation)
-                && self.scopes[self.binder].kind == ScopeKind::Function
+                && self.scopes[self.binder].kind != ScopeKind::Class
             {
                 let scope = &mut self.scopes[self.binder];
                 scope
@@ -189,7 +189,8 @@ impl<'a> Walker<'_, '_> {
     }
 
     /// Add the types of an attribute of a class, or of its instance in a method, that is annotated
-    /// or assigned a value of a known type, as `value_types` gets them.
+    /// or assigned a value of a known type, as `value_types` gets them, and the types of the elements
+    /// of a container that annotates it.
     fn add_attribute_types(
         &mut self,
         target: &Expr,
@@ -215,12 +216,21 @@ impl<'a> Walker<'_, '_> {
         };
         let mut types = annotation.map_or_default(annotation_names);
         types.extend(value.map_or_default(|value| self.value_types(value)));
+        let element_types = annotation.map_or_default(annotation_element_names);
+        let class_scope = &mut self.scopes[class];
         if !types.is_empty() {
-            self.scopes[class]
+            class_scope
                 .attribute_types
                 .entry(name.to_string())
                 .or_default()
                 .extend(types);
+        }
+        if !element_types.is_empty() {
+            class_scope
+                .attribute_element_types
+                .entry(name.to_string())
+                .or_default()
+                .extend(element_types);
         }
     }
 

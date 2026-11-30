@@ -288,11 +288,18 @@ impl<'a> Walker<'_, '_> {
         self.scope = scope;
         self.binder = binder;
         // The methods read the attributes of the instance as a whole by the types that the class
-        // gives them anywhere in its body.
+        // gives them anywhere in its body, and a container passed to a function by the types of its
+        // elements.
         let class_scope = &mut self.scopes[inner];
         let types = std::mem::take(&mut class_scope.attribute_types);
+        let element_types = std::mem::take(&mut class_scope.attribute_element_types);
         for (attribute, read) in std::mem::take(&mut class_scope.attribute_reads) {
-            for value in types.get(&attribute).into_iter().flatten() {
+            let elements = read
+                .reader
+                .is_some()
+                .then(|| element_types.get(&attribute))
+                .flatten();
+            for value in types.get(&attribute).into_iter().chain(elements).flatten() {
                 self.references.whole_reads.insert(WholeRead {
                     value: value.clone(),
                     ..read.clone()

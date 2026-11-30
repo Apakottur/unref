@@ -132,8 +132,9 @@ pub(crate) struct WholeRead {
     /// `RetryEvent` for `event = RetryEvent(...)`.
     pub value: String,
     /// The dotted name of the function that the value is passed to, as it is written, such as
-    /// `json.dumps`, or None when it is read by `**`, a loop or a method of a mapping. It reads every
-    /// key if it is from outside the project.
+    /// `json.dumps`, or `Session().post` for a method of an instance made by a call, or None when it
+    /// is read by `**`, a loop or a method of a mapping. It reads every key if it is from outside the
+    /// project, or a method that a class of the project inherits from outside it.
     pub reader: Option<String>,
     /// The key of the value that is read whole instead of the value itself, as `identity` for
     /// `f(**column["identity"])`, which reads the TypedDict that the field of that name holds.

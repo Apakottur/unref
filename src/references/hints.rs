@@ -135,9 +135,7 @@ impl Walker<'_, '_> {
             {
                 continue;
             }
-            if let Some(reader) =
-                reader.get_or_insert_with(|| dotted_name(&call.func, Unwrap::Call))
-            {
+            if let Some(reader) = reader.get_or_insert_with(|| reader_name(&call.func)) {
                 self.add_whole_read(argument, Some(reader));
             }
         }
@@ -238,4 +236,16 @@ impl Walker<'_, '_> {
                 .insert((self.owner, literal.value.to_str().to_string()));
         }
     }
+}
+
+/// Get the dotted name of a function that a value is passed to, as it is written, or of a method of an
+/// instance made by calling a dotted name, such as `Session().post`.
+fn reader_name(func: &Expr) -> Option<String> {
+    if let Expr::Attribute(attribute) = func
+        && let Expr::Call(call) = &*attribute.value
+    {
+        let class = dotted_name(&call.func, Unwrap::Subscript)?;
+        return Some(format!("{class}().{}", attribute.attr));
+    }
+    dotted_name(func, Unwrap::Call)
 }
