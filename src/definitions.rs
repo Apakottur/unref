@@ -152,14 +152,38 @@ pub(crate) fn annotation_name(annotation: &Expr) -> String {
     dotted_name(annotation, Unwrap::Subscript).unwrap_or_default()
 }
 
+/// The last part of the names of the forms that wrap the type of an annotation in their first type
+/// argument.
+const WRAPPERS: &[&str] = &["Annotated", "NotRequired", "ReadOnly", "Required", "Unpack"];
+
+/// Get the type that an annotation wraps in one of `WRAPPERS`, such as `Model` for
+/// `NotRequired[Model]`.
+fn wrapped(annotation: &Expr) -> Option<&Expr> {
+    let Expr::Subscript(subscript) = annotation else {
+        return None;
+    };
+    let name = dotted_name(&subscript.value, Unwrap::Subscript)?;
+    if !WRAPPERS.contains(&name.rsplit('.').next().unwrap_or_default()) {
+        return None;
+    }
+    match &*subscript.slice {
+        Expr::Tuple(tuple) => tuple.elts.first(),
+        other => Some(other),
+    }
+}
+
 /// Get the dotted names of an annotation, one for each side of a union: `Model | None`,
-/// `Optional[Model]` or `Union[Model, Other]`, as written. A string annotation is parsed.
+/// `Optional[Model]` or `Union[Model, Other]`, as written, through the forms of `WRAPPERS`. A string
+/// annotation is parsed.
 pub(crate) fn annotation_names(annotation: &Expr) -> Vec<String> {
     if let Expr::StringLiteral(literal) = annotation {
         return match ruff_python_parser::parse_expression(literal.value.to_str().trim()) {
             Ok(parsed) => annotation_names(parsed.expr()),
             Err(_) => Vec::new(),
         };
+    }
+    if let Some(inner) = wrapped(annotation) {
+        return annotation_names(inner);
     }
     match annotation {
         Expr::BinOp(union) if union.op == ast::Operator::BitOr => {
@@ -217,6 +241,9 @@ pub(crate) fn annotation_element_names(annotation: &Expr) -> Vec<String> {
             Ok(parsed) => annotation_element_names(parsed.expr()),
             Err(_) => Vec::new(),
         };
+    }
+    if let Some(inner) = wrapped(annotation) {
+        return annotation_element_names(inner);
     }
     match annotation {
         Expr::BinOp(union) if union.op == ast::Operator::BitOr => {
