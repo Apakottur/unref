@@ -4,16 +4,17 @@
 //! `asgi.py`, those that the `settings` option of the `frameworks.django` table names, those that
 //! `pytest-django` reads from the options of pytest, and the modules that they star import, such as
 //! a `base.py` of split settings. It reads `urlpatterns` and the error handlers, such as
-//! `handler404`, from the module that the `ROOT_URLCONF` setting names, and `urlpatterns` and
-//! `app_name` from each module that `include` names by a string. The server loads the application
-//! that `get_wsgi_application()` or `get_asgi_application()` makes, by a dotted path. Django
-//! imports the classes and functions that the strings of a settings module name by their dotted
-//! paths, such as those of `MIDDLEWARE`, `AUTHENTICATION_BACKENDS` and `LOGGING`, and those that
-//! the keyword arguments of `override_settings`, `modify_settings` and `settings.configure` name.
-//! Django makes the subclasses of `AppConfig` of the installed applications, reads their attributes
-//! such as `name`, and calls their `ready` method. Its migration commands load the class named
-//! `Migration` of a migration module, a subclass of `Migration`, and read its attributes, such as
-//! `operations`.
+//! `handler404`, from the module that the `ROOT_URLCONF` setting names, also in tests with
+//! `override_settings`, and `urlpatterns` and `app_name` from each module that `include` names by a
+//! string, or by an f-string, which names the modules that match its literal parts. The server
+//! loads the application that `get_wsgi_application()` or `get_asgi_application()` makes, by a
+//! dotted path. Django imports the classes and functions that the strings of a settings module name
+//! by their dotted paths, such as those of `MIDDLEWARE`, `AUTHENTICATION_BACKENDS` and `LOGGING`,
+//! and those that the keyword arguments of `override_settings`, `modify_settings` and
+//! `settings.configure` name. Django makes the subclasses of `AppConfig` of the installed
+//! applications, reads their attributes such as `name`, and calls their `ready` method. Its
+//! migration commands load the class named `Migration` of a migration module, a subclass of
+//! `Migration`, and read its attributes, such as `operations`.
 //!
 //! The metaclass of a model, a subclass of `Model`, reads its fields, the attributes set to an
 //! instance of a field class, and its managers, which Django's ORM, migrations, admin and forms then
@@ -71,6 +72,12 @@ const DJANGO_INCLUDES: [&str; 3] = [
     "django.urls.include",
     "django.urls.conf.include",
     "django.conf.urls.include",
+];
+/// `override_settings`, as `django.test` gives it out, and where it is defined, which can set
+/// `ROOT_URLCONF` in tests.
+const DJANGO_OVERRIDE_SETTINGS: [&str; 2] = [
+    "django.test.override_settings",
+    "django.test.utils.override_settings",
 ];
 /// The variables that Django reads from a module of URLs, and those that it reads from the module of
 /// the root URLs only, or from an included one only.
@@ -481,6 +488,7 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>, named: &[String
     let modules = |name: &str| by_name.get(name).into_iter().flatten().copied();
 
     let mut pending: Vec<usize> = named.iter().flat_map(|name| modules(name)).collect();
+    let mut root_urls = FxHashSet::default();
     let mut included_urls = FxHashSet::default();
     let mut strings: FxHashSet<&str> = FxHashSet::default();
     for (module, file) in files.iter().enumerate() {
@@ -505,6 +513,18 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>, named: &[String
                 _ => {}
             }
         }
+        for (called, keyword, urls) in &file.hints.string_keywords {
+            if keyword == DJANGO_ROOT_URLCONF
+                && hierarchy.resolves_to(module, called, &DJANGO_OVERRIDE_SETTINGS)
+            {
+                root_urls.extend(modules(urls));
+            }
+        }
+        for (called, pattern) in &file.hints.pattern_calls {
+            if hierarchy.resolves_to(module, called, &DJANGO_INCLUDES) {
+                included_urls.extend(context.pattern_modules(module, pattern));
+            }
+        }
     }
 
     // The modules that a settings module star imports give out their settings through it.
@@ -523,7 +543,6 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>, named: &[String
         }
     }
 
-    let mut root_urls = FxHashSet::default();
     for &module in &settings {
         strings.extend(
             files[module]
