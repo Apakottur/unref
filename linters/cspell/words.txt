@@ -196,7 +196,6 @@ startswith
 swapcase
 Unpickler
 zfill
-decr
 hashers
 kwargs
 listdir

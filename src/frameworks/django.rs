@@ -309,10 +309,8 @@ const DJANGO_RECEIVERS: [&str; 2] = [
     "django.dispatch.dispatcher.receiver",
 ];
 
-/// The members that Django reads or calls of the classes that a setting names by their dotted paths,
-/// by the setting: the documented hooks of middleware, database routers, password hashers, test
-/// runners, authentication backends, the formatters, filters and handlers of `logging`, storages,
-/// cache backends, email backends, upload handlers, template loaders and exception reporter filters.
+/// The hooks that Django calls on the classes that a setting names by their dotted paths, by the
+/// setting: those that its documentation or base class asks a subclass to write.
 const DJANGO_SETTING_MEMBERS: [(&str, &[&str]); 14] = [
     (
         "MIDDLEWARE",
@@ -322,8 +320,6 @@ const DJANGO_SETTING_MEMBERS: [(&str, &[&str]); 14] = [
             "process_response",
             "process_exception",
             "process_template_response",
-            "async_capable",
-            "sync_capable",
         ],
     ),
     (
@@ -339,7 +335,6 @@ const DJANGO_SETTING_MEMBERS: [(&str, &[&str]); 14] = [
         "PASSWORD_HASHERS",
         &[
             "algorithm",
-            "salt",
             "encode",
             "decode",
             "verify",
@@ -353,18 +348,11 @@ const DJANGO_SETTING_MEMBERS: [(&str, &[&str]); 14] = [
         &[
             "run_tests",
             "add_arguments",
-            "setup_test_environment",
-            "setup_databases",
             "build_suite",
             "run_suite",
-            "suite_result",
-            "teardown_databases",
-            "teardown_test_environment",
             "get_resultclass",
             "test_suite",
             "parallel_test_suite",
-            "test_runner",
-            "test_loader",
         ],
     ),
     (
@@ -372,104 +360,55 @@ const DJANGO_SETTING_MEMBERS: [(&str, &[&str]); 14] = [
         &[
             "authenticate",
             "get_user",
-            "get_user_permissions",
-            "get_group_permissions",
-            "get_all_permissions",
             "has_perm",
             "has_module_perms",
+            "get_all_permissions",
             "user_can_authenticate",
             "create_unknown_user",
-            "clean_username",
-            "configure_user",
         ],
     ),
     (
         "LOGGING",
-        &[
-            "format",
-            "formatTime",
-            "formatException",
-            "converter",
-            "filter",
-            "emit",
-        ],
+        &["format", "formatTime", "converter", "filter", "emit"],
     ),
     ("STORAGES", DJANGO_STORAGE_MEMBERS),
     ("DEFAULT_FILE_STORAGE", DJANGO_STORAGE_MEMBERS),
     ("STATICFILES_STORAGE", DJANGO_STORAGE_MEMBERS),
-    (
-        "CACHES",
-        &[
-            "add",
-            "get",
-            "set",
-            "touch",
-            "delete",
-            "get_many",
-            "set_many",
-            "delete_many",
-            "has_key",
-            "incr",
-            "decr",
-            "clear",
-            "close",
-        ],
-    ),
+    ("CACHES", &["add", "get", "set", "touch", "delete", "clear"]),
     ("EMAIL_BACKEND", &["open", "close", "send_messages"]),
     (
         "FILE_UPLOAD_HANDLERS",
         &[
-            "chunk_size",
-            "handle_raw_input",
             "new_file",
             "receive_data_chunk",
             "file_complete",
+            "handle_raw_input",
             "upload_complete",
-            "upload_interrupted",
         ],
     ),
-    (
-        "TEMPLATES",
-        &[
-            "get_template",
-            "get_template_sources",
-            "get_contents",
-            "get_dirs",
-        ],
-    ),
+    ("TEMPLATES", &["get_template_sources", "get_contents"]),
     (
         "DEFAULT_EXCEPTION_REPORTER_FILTER",
         &[
-            "cleansed_substitute",
             "hidden_settings",
             "is_active",
             "get_safe_settings",
-            "get_safe_request_meta",
             "get_post_parameters",
             "get_traceback_frame_variables",
         ],
     ),
 ];
-/// The members of a storage that Django calls, with those of the storages of static files.
+/// The hooks of a storage, with those of the storages of static files.
 const DJANGO_STORAGE_MEMBERS: &[&str] = &[
     "_open",
     "_save",
-    "get_valid_name",
-    "get_alternative_name",
-    "get_available_name",
-    "generate_filename",
-    "path",
     "delete",
     "exists",
     "listdir",
     "size",
     "url",
-    "get_accessed_time",
-    "get_created_time",
-    "get_modified_time",
     "post_process",
     "hashed_name",
-    "file_hash",
 ];
 
 /// The rules of Django, with the modules that it reads by their names, by their indices.

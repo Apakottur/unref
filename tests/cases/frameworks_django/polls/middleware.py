@@ -6,8 +6,6 @@ class BaseTiming:
 
 
 class Timing(BaseTiming):
-    async_capable = False
-
     def process_request(self, request):
         pass
 
