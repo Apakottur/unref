@@ -88,7 +88,9 @@ Enabled by default: yes.
 - Functions and methods with a route or event decorator, such as `app.get`, `router.websocket`,
   Starlette's `app.route` or `app.webhooks.post`, of a `FastAPI()` or `APIRouter()`, or an instance of a
   subclass, set at module level or in the same function, also as one branch of `a if test else b` or
-  through another variable.
+  through another variable, or to what a factory makes, a module-level function that returns one. Also
+  of a parameter annotated as one, or of a parameter of a test or fixture named as a pytest fixture
+  that returns or yields one.
 
 ## `flask`
 
