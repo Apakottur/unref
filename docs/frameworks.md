@@ -106,7 +106,7 @@ Enabled by default: yes.
   subclass, set at module level or in the same function, also as one branch of `a if test else b` or
   through another variable, or to what a factory makes, a module-level function that returns one. Also
   of a parameter annotated as one, or of a parameter of a test or fixture named as a pytest fixture
-  that returns or yields one.
+  that returns or yields one, or of `self` in a method of a subclass.
 - Classes with such a method, which the decorator registers when the class is defined.
 
 ## `flask`
