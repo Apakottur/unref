@@ -166,6 +166,18 @@ pub(super) fn string_name(value: &Expr) -> Option<Name> {
         .map(|pattern| Name::new(pattern.parts.join(NAME_GAP.encode_utf8(&mut [0; 4]))))
 }
 
+/// Check whether a value can be a string built from parts, as `string_parts` splits it, without
+/// splitting it.
+pub(super) fn is_built_string(value: &Expr) -> bool {
+    match value {
+        Expr::FString(_) => true,
+        Expr::BinOp(binary) => matches!(binary.op, Operator::Add | Operator::Mod),
+        Expr::Call(call) => matches!(&*call.func, Expr::Attribute(func)
+            if func.attr.as_str() == "format" && matches!(&*func.value, Expr::StringLiteral(_))),
+        _ => false,
+    }
+}
+
 /// Split a string into its parts, if it is built by an f-string, `+`, `%` or `str.format`, in
 /// order.
 fn string_parts(value: &Expr) -> Vec<Part<'_>> {
