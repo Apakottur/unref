@@ -1,3 +1,4 @@
+import json
 from typing import Any, TypedDict
 
 
@@ -20,6 +21,12 @@ class Parameter(TypedDict):
     parameter: int
 
 
+# So is one among the type arguments of a container that annotates the attribute, where a method passes
+# the attribute to a function from outside the project.
+class Info(TypedDict):
+    info_path: str
+
+
 # An attribute read whole in another class, or read through another object, reads no key.
 class Elsewhere(TypedDict):
     elsewhere: int  # expect: 5 [unused-attribute]
@@ -27,6 +34,11 @@ class Elsewhere(TypedDict):
 
 class Other(TypedDict):
     other: int  # expect: 5 [unused-attribute]
+
+
+# A container attribute that a method spreads reads no key of its elements.
+class Spread(TypedDict):
+    spread: int  # expect: 5 [unused-attribute]
 
 
 def start(**kwargs: Any) -> dict[str, Any]:
@@ -39,6 +51,7 @@ class Client:
     def open(self) -> None:
         start(**self.called)
         {**self.annotated}, dict(self.in_body), [key for key in self.parameter]
+        json.dumps(self.infos), {**self.spread}
 
     def __init__(self, parameter: Parameter) -> None:
         self.called = Called(backend="asyncio", backend_options={})
@@ -46,6 +59,8 @@ class Client:
         self.parameter = parameter
         self.elsewhere = Elsewhere(elsewhere=1)
         self.other = Other(other=1)
+        self.infos: dict[str, Info] = {}
+        self.spread: dict[str, Spread] = {}
 
 
 class Reader:

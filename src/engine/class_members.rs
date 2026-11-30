@@ -279,6 +279,24 @@ impl<'a> Classes<'a> {
         self.members(classes, name)
     }
 
+    /// Check whether a method of the classes of some dotted names, those of a class with its base
+    /// classes, is inherited from a base class outside the project: one of the names is outside the
+    /// project, and none of the classes of the project among them has a member of that name.
+    pub(super) fn inherits_from_outside(
+        &self,
+        project: &Project,
+        names: &FxHashSet<String>,
+        name: &str,
+    ) -> bool {
+        let classes: Vec<ClassId> = names
+            .iter()
+            .flat_map(|dotted| self.by_dotted.get(dotted).into_iter().flatten().copied())
+            .collect();
+        !classes.is_empty()
+            && names.iter().any(|dotted| !project.holds(dotted))
+            && self.members(classes, name).is_none()
+    }
+
     /// Find the members that a name read from the first parameter of a method of a class can stand
     /// for, or from `super()` in it.
     ///

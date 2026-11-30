@@ -272,7 +272,12 @@ pub(super) fn find_uses(project: &Project, classes: &Classes) -> AllUses {
                     .as_ref()
                     .is_none_or(|reader| match &read.local_import {
                         Some(binding) => is_external_import(project, file, binding, reader),
-                        None => is_external(project, resolver, file, reader),
+                        None => match reader.split_once("().") {
+                            Some((class, method)) => {
+                                is_inherited_external(project, classes, file, class, method)
+                            }
+                            None => is_external(project, resolver, file, reader),
+                        },
                     })
             {
                 uses.entry(project.code(file, read.owner))
@@ -330,6 +335,19 @@ fn field_type_fields(
         }
     }
     found
+}
+
+/// Check whether a method of a class, as it is written in a module, is one that a class of the project
+/// inherits from a base class outside the project, such as `post` of `Session` where `Session`
+/// inherits from `requests.Session`.
+fn is_inherited_external(
+    project: &Project,
+    classes: &Classes,
+    file: usize,
+    class: &str,
+    method: &str,
+) -> bool {
+    classes.inherits_from_outside(project, &classes.hierarchy.resolve(file, class), method)
 }
 
 /// Find the modules of the project that a dotted name, as imported, stands for. A name of a package
