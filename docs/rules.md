@@ -29,7 +29,10 @@ A definition counts as used when something references it:
 
 A base class from outside the project is read from the [environment of the project](configuration.md#python).
 
-`getattr(value, "name")` and `hasattr(value, "name")` read `value.name`. A name that is only known when
+`getattr(value, "name")`, `hasattr(value, "name")`, `object.__getattribute__(value, "name")`,
+`value.__dict__["name"]` and `value.__dict__.get("name")` read `value.name`.
+`operator.attrgetter("name")` and `operator.methodcaller("name")` read `name` of any object, matched by
+name, and `attrgetter("first.second")` reads `first`, then `second`. A name that is only known when
 the code runs, such as `getattr(value, name)` or `eval("name")`, is not read.
 
 ### Modules as objects

@@ -4,7 +4,7 @@ use ruff_python_ast::name::Name;
 use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_python_ast::{self as ast, Expr, ExprContext};
 
-use crate::definitions::setter_key;
+use crate::definitions::{Unwrap, dotted_name, setter_key};
 
 use super::scopes::ScopeKind;
 use super::type_strings::type_arguments;
@@ -27,7 +27,15 @@ const PATCHERS: [&str; 7] = [
     "isinstance",
 ];
 /// The functions that read an attribute named by their second argument, as `value.name` does.
-const ATTRIBUTE_READERS: [&str; 2] = ["getattr", "hasattr"];
+const ATTRIBUTE_READERS: [&str; 3] = ["getattr", "hasattr", "object.__getattribute__"];
+/// The functions that make a callable that reads the attributes named by their arguments from any
+/// object.
+const ATTRIBUTE_GETTERS: [&str; 4] = [
+    "operator.attrgetter",
+    "attrgetter",
+    "operator.methodcaller",
+    "methodcaller",
+];
 
 impl<'a> Walker<'_, '_> {
     /// Add a read of a name, or of a chain of attributes that starts with one.
@@ -206,18 +214,44 @@ impl<'a> Walker<'_, '_> {
             && let Some(first) = call.arguments.args.first()
         {
             self.add_key(first);
+            if func.attr.as_str() == "get" {
+                self.add_dict_read(&func.value, first);
+            }
             // `globals().get("name")` reads the name from the module.
             if self.is_module_namespace(&func.value) {
                 self.add_module_read(first);
             }
         }
-        // `getattr(value, "name")` and `hasattr(value, "name")` read `value.name`.
-        if let Expr::Name(func) = &*call.func
-            && ATTRIBUTE_READERS.contains(&func.id.as_str())
+        // What is called by its dotted name, but not the result of a call, as in `attrgetter("a")()`.
+        let dotted = matches!(&*call.func, Expr::Name(_) | Expr::Attribute(_))
+            .then(|| dotted_name(&call.func, Unwrap::Call))
+            .flatten();
+        // `attrgetter("name")` and `methodcaller("name")` read `name` of any object, and
+        // `attrgetter("first.second")` reads `first`, then `second`.
+        if let Some(dotted) = &dotted
+            && ATTRIBUTE_GETTERS.contains(&dotted.as_str())
+        {
+            let names = call
+                .arguments
+                .args
+                .iter()
+                .filter_map(|argument| match argument {
+                    Expr::StringLiteral(literal) => Some(literal.value.to_str()),
+                    _ => None,
+                });
+            let names: Vec<_> = names
+                .flat_map(|name| name.split('.').map(Name::new))
+                .collect();
+            self.add_attributes(names);
+        }
+        // `getattr(value, "name")`, `hasattr(value, "name")` and
+        // `object.__getattribute__(value, "name")` read `value.name`.
+        if let Some(dotted) = &dotted
+            && ATTRIBUTE_READERS.contains(&dotted.as_str())
             && call.arguments.keywords.is_empty()
             && let [value, Expr::StringLiteral(literal), rest @ ..] = &*call.arguments.args
         {
-            self.add_read(&func.id, Vec::new(), None, false);
+            self.visit_expr(&call.func);
             let (base, mut attributes) = match value {
                 Expr::Attribute(attribute) => attribute_chain(attribute),
                 value => (value, Vec::new()),
@@ -264,6 +298,19 @@ impl<'a> Walker<'_, '_> {
         }
         for argument in type_arguments(call) {
             self.visit_type_strings(argument);
+        }
+    }
+
+    /// Add the read of a string literal looked up in the `__dict__` of a value, as `value.name`.
+    pub(super) fn add_dict_read(&mut self, mapping: &'a Expr, key: &Expr) {
+        if let Expr::Attribute(mapping) = mapping
+            && mapping.attr.as_str() == "__dict__"
+            && let Expr::StringLiteral(literal) = key
+        {
+            let (base, mut attributes) = attribute_chain(mapping);
+            attributes.pop();
+            attributes.push(Name::new(literal.value.to_str()));
+            self.visit_attributes(base, attributes, false);
         }
     }
 

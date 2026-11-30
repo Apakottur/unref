@@ -208,6 +208,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
                 // A read of a string key (`value["name"]`).
                 if subscript.ctx == ExprContext::Load {
                     self.add_key(&subscript.slice);
+                    self.add_dict_read(&subscript.value, &subscript.slice);
                     // `globals()["name"]` reads the name from the module.
                     if self.is_module_namespace(&subscript.value) {
                         self.add_module_read(&subscript.slice);
