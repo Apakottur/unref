@@ -38,6 +38,10 @@ impl Index {
 /// runs when the module is imported.
 pub(crate) type Owner = Option<Index>;
 
+/// What stands between the literal parts of a name that is built when the code runs, such as
+/// `visit_` in `getattr(self, f"visit_{kind}")`, which reads each name that holds the parts in order.
+pub(crate) const NAME_GAP: char = '\0';
+
 /// A read of a name, or of a chain of attributes that starts with one (`package.module.name`).
 ///
 /// The names are kept as the syntax tree holds them, which copies a long name without allocating.
@@ -212,6 +216,9 @@ pub(crate) struct References {
     /// The owners that read every name of the module through its namespace, as by iterating
     /// `globals()` or passing it on.
     pub namespace_reads: FxHashSet<Owner>,
+    /// Whether the module reads a name built when the code runs, as `getattr(self, f"visit_{kind}")`,
+    /// whose literal parts are joined by `NAME_GAP`.
+    pub has_name_patterns: bool,
 }
 
 /// What a Python module reveals about its values that only the rules of frameworks read, such as the

@@ -279,6 +279,14 @@ impl<'a> Classes<'a> {
         self.members(classes, name)
     }
 
+    /// Check whether a dotted name, as `read_from` takes it, is a class of the project.
+    pub(super) fn is_class(&self, written: &str) -> bool {
+        self.hierarchy
+            .follow_name(written)
+            .iter()
+            .any(|dotted| self.by_dotted.contains_key(dotted))
+    }
+
     /// Check whether a method of the classes of some dotted names, those of a class with its base
     /// classes, is inherited from a base class outside the project: one of the names is outside the
     /// project, and none of the classes of the project among them has a member of that name.

@@ -2,6 +2,7 @@
 //! it ends.
 
 use ruff_python_ast::Expr;
+use ruff_python_ast::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
@@ -76,6 +77,9 @@ pub(super) struct Scope {
     pub(super) string_imports: FxHashSet<String>,
     /// The names that are assigned some module whose name matches a pattern, with the pattern.
     pub(super) module_patterns: FxHashMap<String, ModulePattern>,
+    /// In a function, the local variables that were last assigned a string built from literal parts
+    /// and values, with the name that it stands for, as `string_name` gives it.
+    pub(super) string_names: FxHashMap<String, Name>,
     /// The scope a comprehension reads from when a name is not local to it.
     pub(super) comprehension_parent: Option<usize>,
     /// The scope a function or lambda reads from when a name is not local to it.
@@ -117,6 +121,7 @@ impl Scope {
             element_annotations: FxHashMap::default(),
             string_imports: FxHashSet::default(),
             module_patterns: FxHashMap::default(),
+            string_names: FxHashMap::default(),
             comprehension_parent: None,
             function_parent: None,
             outer: None,

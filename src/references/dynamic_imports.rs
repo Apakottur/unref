@@ -1,11 +1,12 @@
 //! The modules that a module imports by a string, as `importlib.import_module(name)` does.
 
+use ruff_python_ast::name::Name;
 use ruff_python_ast::{self as ast, Expr, Operator};
 
 use crate::definitions::{Unwrap, dotted_name};
 use crate::resolver::join;
 
-use super::{Binding, ModulePattern, Walker};
+use super::{Binding, ModulePattern, NAME_GAP, Walker};
 
 /// What a call that imports a module by a string gives.
 pub(super) enum StringImport {
@@ -158,7 +159,27 @@ pub(super) fn string_pattern(value: &Expr) -> Option<ModulePattern> {
     )
 }
 
-/// Split a string into its parts, if it is built by an f-string, `+` or `%`, in order.
+/// Get the name that a string with values in it stands for, as `f"visit_{kind}"` does: its literal
+/// parts joined by `NAME_GAP`. A string with no value in it, or with no literal part, gives none.
+pub(super) fn string_name(value: &Expr) -> Option<Name> {
+    string_pattern(value)
+        .map(|pattern| Name::new(pattern.parts.join(NAME_GAP.encode_utf8(&mut [0; 4]))))
+}
+
+/// Check whether a value can be a string built from parts, as `string_parts` splits it, without
+/// splitting it.
+pub(super) fn is_built_string(value: &Expr) -> bool {
+    match value {
+        Expr::FString(_) => true,
+        Expr::BinOp(binary) => matches!(binary.op, Operator::Add | Operator::Mod),
+        Expr::Call(call) => matches!(&*call.func, Expr::Attribute(func)
+            if func.attr.as_str() == "format" && matches!(&*func.value, Expr::StringLiteral(_))),
+        _ => false,
+    }
+}
+
+/// Split a string into its parts, if it is built by an f-string, `+`, `%` or `str.format`, in
+/// order.
 fn string_parts(value: &Expr) -> Vec<Part<'_>> {
     match value {
         Expr::StringLiteral(literal) => vec![Part::Literal(literal.value.to_str().to_string())],
@@ -201,6 +222,45 @@ fn string_parts(value: &Expr) -> Vec<Part<'_>> {
             }
             _ => vec![Part::Value(value)],
         },
+        Expr::Call(call) => format_parts(value, call).unwrap_or_else(|| vec![Part::Value(value)]),
         _ => vec![Part::Value(value)],
     }
+}
+
+/// Split a string built by `str.format` into its parts, as `"visit_{}".format(kind)`, by its replacement
+/// fields, whatever their values are.
+fn format_parts<'a>(value: &'a Expr, call: &ast::ExprCall) -> Option<Vec<Part<'a>>> {
+    let Expr::Attribute(func) = &*call.func else {
+        return None;
+    };
+    let Expr::StringLiteral(template) = &*func.value else {
+        return None;
+    };
+    if func.attr.as_str() != "format" {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut literal = String::new();
+    let mut chars = template.value.to_str().chars().peekable();
+    while let Some(char) = chars.next() {
+        match char {
+            '{' | '}' if chars.peek() == Some(&char) => {
+                chars.next();
+                literal.push(char);
+            }
+            '{' => {
+                // A field that is not closed is not a template.
+                if chars.by_ref().all(|inner| inner != '}') {
+                    return None;
+                }
+                parts.extend([
+                    Part::Literal(std::mem::take(&mut literal)),
+                    Part::Value(value),
+                ]);
+            }
+            _ => literal.push(char),
+        }
+    }
+    parts.push(Part::Literal(literal));
+    Some(parts)
 }

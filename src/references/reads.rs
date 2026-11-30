@@ -6,9 +6,10 @@ use ruff_python_ast::{self as ast, Expr, ExprContext};
 
 use crate::definitions::{Unwrap, dotted_name, setter_key};
 
+use super::dynamic_imports::string_name;
 use super::scopes::ScopeKind;
 use super::type_strings::type_arguments;
-use super::{Index, Read, Receiver, Walker};
+use super::{Index, NAME_GAP, Read, Receiver, Walker};
 
 /// The methods of a mapping that read a key, given as their first argument.
 const KEY_METHODS: [&str; 3] = ["get", "pop", "setdefault"];
@@ -186,12 +187,12 @@ impl<'a> Walker<'_, '_> {
     /// Add a read of a name of the module itself, by a string literal that is looked up in its
     /// namespace. The read skips the scopes in between, since the namespace holds no local variable.
     pub(super) fn add_module_read(&mut self, key: &Expr) {
-        let Expr::StringLiteral(literal) = key else {
+        let Some(root) = self.name_of(key) else {
             return;
         };
         self.scopes[0].reads.push(Read {
             owner: self.owner,
-            root: Name::new(literal.value.to_str()),
+            root,
             attributes: Vec::new(),
             reads_object: true,
             called: None,
@@ -263,16 +264,22 @@ impl<'a> Walker<'_, '_> {
         if let Some(dotted) = &dotted
             && ATTRIBUTE_GETTERS.contains(&dotted.as_str())
         {
-            let names = call
+            let names: Vec<_> = call
                 .arguments
                 .args
                 .iter()
-                .filter_map(|argument| match argument {
-                    Expr::StringLiteral(literal) => Some(literal.value.to_str()),
-                    _ => None,
-                });
-            let names: Vec<_> = names
-                .flat_map(|name| name.split('.').map(Name::new))
+                .filter_map(|argument| self.attribute_name_of(argument))
+                .flat_map(|name| {
+                    // The parts of a chain that holds a value are not known.
+                    if name.contains(NAME_GAP) {
+                        return if name.contains('.') {
+                            Vec::new()
+                        } else {
+                            vec![name]
+                        };
+                    }
+                    name.split('.').map(Name::new).collect()
+                })
                 .collect();
             self.add_attributes(names);
         }
@@ -281,14 +288,16 @@ impl<'a> Walker<'_, '_> {
         if let Some(dotted) = &dotted
             && ATTRIBUTE_READERS.contains(&dotted.as_str())
             && call.arguments.keywords.is_empty()
-            && let [value, Expr::StringLiteral(literal), rest @ ..] = &*call.arguments.args
+            && let [value, key, rest @ ..] = &*call.arguments.args
+            && let Some(name) = self.attribute_name_of(key)
         {
             self.visit_expr(&call.func);
+            self.visit_expr(key);
             let (base, mut attributes) = match value {
                 Expr::Attribute(attribute) => attribute_chain(attribute),
                 value => (value, Vec::new()),
             };
-            attributes.push(Name::new(literal.value.to_str()));
+            attributes.push(name);
             attributes.extend(called);
             self.visit_attributes(base, attributes, false);
             for argument in rest {
@@ -339,13 +348,37 @@ impl<'a> Walker<'_, '_> {
     pub(super) fn add_dict_read(&mut self, mapping: &'a Expr, key: &Expr) {
         if let Expr::Attribute(mapping) = mapping
             && mapping.attr.as_str() == "__dict__"
-            && let Expr::StringLiteral(literal) = key
+            && let Some(name) = self.attribute_name_of(key)
         {
             let (base, mut attributes) = attribute_chain(mapping);
             attributes.pop();
-            attributes.push(Name::new(literal.value.to_str()));
+            attributes.push(name);
             self.visit_attributes(base, attributes, false);
         }
+    }
+
+    /// Get the name that a string reads: a string literal, or one built from literal parts and values,
+    /// as `string_name` gives it, or a local variable of the function last assigned one.
+    fn name_of(&mut self, value: &Expr) -> Option<Name> {
+        let name = match value {
+            Expr::StringLiteral(literal) => return Some(Name::new(literal.value.to_str())),
+            Expr::Name(name) => self.scopes[self.binder]
+                .string_names
+                .get(name.id.as_str())
+                .cloned(),
+            value => string_name(value),
+        };
+        self.references.has_name_patterns |= name.is_some();
+        name
+    }
+
+    /// Get the name of an attribute that a string reads, as `name_of` does. A name built with fewer
+    /// than three literal characters, as `f"a{name}"` or `f"{prefix}_{name}"`, would match too many
+    /// attributes, and gives none.
+    fn attribute_name_of(&mut self, value: &Expr) -> Option<Name> {
+        self.name_of(value).filter(|name| {
+            !name.contains(NAME_GAP) || name.chars().filter(|&char| char != NAME_GAP).count() >= 3
+        })
     }
 
     /// Get the class whose base classes a call of `super` reads from: `super()` in a method, or

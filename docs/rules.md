@@ -32,8 +32,16 @@ A base class from outside the project is read from the [environment of the proje
 `getattr(value, "name")`, `hasattr(value, "name")`, `object.__getattribute__(value, "name")`,
 `value.__dict__["name"]` and `value.__dict__.get("name")` read `value.name`.
 `operator.attrgetter("name")` and `operator.methodcaller("name")` read `name` of any object, matched by
-name, and `attrgetter("first.second")` reads `first`, then `second`. A name that is only known when
-the code runs, such as `getattr(value, name)` or `eval("name")`, is not read.
+name, and `attrgetter("first.second")` reads `first`, then `second`.
+
+A name built from literal parts and a value, such as `f"visit_{kind}"`, `"visit_" + kind`,
+`"visit_%s" % kind` or `"visit_{}".format(kind)`, or a local variable assigned one, reads each name that
+matches the literal parts, from the same object: `getattr(self, f"visit_{kind}")` reads the `visit_*`
+methods of the class and related ones. `globals()[f"_{name}"]` reads the matching names of the module.
+These are not read:
+
+- A name with no literal part, such as `getattr(value, name)`, or `eval("name")`.
+- An attribute built with fewer than three literal characters, such as `getattr(value, f"{prefix}_{name}")`.
 
 ### Modules as objects
 
@@ -43,7 +51,7 @@ object:
 | Module                                                                                         | `module.name` reads `name` in                                       |
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
 | `module = import_module("package.module")`, or `__import__` with a `fromlist`                  | `package.module`, as for `import package.module as module`.         |
-| `module = import_module(f"plugins.{name}")`, by `+`, `%`, or relative with `package=__package__` | Each module whose name matches the literal parts: here `plugins.*`. |
+| `module = import_module(f"plugins.{name}")`, by `+`, `%`, `format`, or relative with `package=__package__` | Each module whose name matches the literal parts: here `plugins.*`. |
 | `module = import_module(path)`, by a name that has no literal part                             | Each module of the project.                                         |
 | A module of the project that is passed on: given to a function, assigned, put in a container, or returned | The module, as for an attribute of any object, matched by name. For `import_module(f"plugins.{name}")`, each module that matches, unless its name has no literal part. |
 

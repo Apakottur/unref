@@ -43,6 +43,12 @@ def load_any(path):
     return module  # noqa: RET504
 
 
+def flush_backend(name):
+    # Some module of `backends`, by `str.format`.
+    module = importlib.import_module("backends.{}".format(name))
+    return module.flush()
+
+
 def load_legacy():
     module = __import__("backends.legacy", fromlist=["start"])
     return module.start()
@@ -57,7 +63,7 @@ def describe(mod):
 
 
 # `formatting` is passed on, so a read of an attribute of any object can stand for its names.
-load_plugin, load_backend, load_handler, load_extension, load_any, load_legacy
+load_plugin, load_backend, load_handler, load_extension, load_any, load_legacy, flush_backend
 load_report("daily").summary()
 pick(formatting)
 plugins.load, plugins.load_own
