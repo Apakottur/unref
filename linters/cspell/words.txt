@@ -196,3 +196,8 @@ startswith
 swapcase
 Unpickler
 zfill
+hashers
+kwargs
+listdir
+resultclass
+staticfiles
