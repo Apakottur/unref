@@ -59,7 +59,10 @@ Enabled by default: yes.
 
 Enabled by default: yes.
 
-- In subclasses of `pydantic.BaseModel`: fields and `model_config`.
+- In subclasses of `pydantic.BaseModel`: fields and `model_config`, or `Config` in Pydantic 1.
+- TypedDicts that the fields of a model or a Pydantic dataclass are annotated with, as in
+  `info: Info` or `dict[str, Info]`, or that are given to `TypeAdapter`, as in `TypeAdapter(Info)`, are
+  read whole.
 - Anywhere: methods with Pydantic's validator and serializer decorators and `computed_field`, also
   when applied by hand, as in `_check = field_validator("name")(check)`.
 

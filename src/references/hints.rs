@@ -4,7 +4,7 @@
 
 use ruff_python_ast::{self as ast, Expr};
 
-use crate::definitions::{Unwrap, dotted_name};
+use crate::definitions::{Unwrap, annotation_element_names, annotation_names, dotted_name};
 
 use super::{ConfigObject, ScopeKind, Walker, WholeRead};
 
@@ -18,6 +18,9 @@ const FRAMEWORK_STRING_CALLS: [&str; 2] = ["include", "setdefault"];
 /// A hint for frameworks: the method of Flask's config that reads the uppercase attributes of an
 /// object, which the rules of Flask, in `frameworks/flask.rs`, check the instance of.
 const CONFIG_FROM_OBJECT: &str = "from_object";
+/// A hint for frameworks: the class of Pydantic that validates a type given to it, whose TypedDicts the
+/// rules of Pydantic, in `frameworks/pydantic.rs`, read whole.
+const TYPE_ADAPTER: &str = "TypeAdapter";
 
 impl Walker<'_, '_> {
     /// Add a call of a function or method whose string arguments frameworks read, with its leading
@@ -77,6 +80,28 @@ impl Walker<'_, '_> {
             self.hints
                 .config_objects
                 .insert((self.owner, called, object));
+        }
+    }
+
+    /// Add a call of `TypeAdapter`, such as `TypeAdapter(Movie)`, with the types of its type.
+    pub(super) fn add_type_adapter(&mut self, call: &ast::ExprCall) {
+        let last = match &*call.func {
+            Expr::Name(name) => name.id.as_str(),
+            Expr::Attribute(attribute) => attribute.attr.as_str(),
+            _ => return,
+        };
+        if last != TYPE_ADAPTER {
+            return;
+        }
+        let Some(argument) = call.arguments.find_argument_value("type", 0) else {
+            return;
+        };
+        let mut types = annotation_names(argument);
+        types.extend(annotation_element_names(argument));
+        if let Some(called) = dotted_name(&call.func, Unwrap::Call)
+            && !types.is_empty()
+        {
+            self.hints.type_adapters.insert((self.owner, called, types));
         }
     }
 
