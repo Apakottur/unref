@@ -70,6 +70,12 @@ impl<'a> Walker<'_, '_> {
 
     pub(super) fn visit_function_def(&mut self, function: &'a ast::StmtFunctionDef) {
         let (body_scope, index) = self.define_function(function);
+        if let Some(returns) = &function.returns {
+            let names = annotation_names(returns);
+            if !names.is_empty() {
+                self.references.return_types.insert(index, names);
+            }
+        }
         // The bounds and defaults of the type parameters are read where the function is defined.
         if let Some(type_params) = &function.type_params {
             self.visit_type_params(type_params);

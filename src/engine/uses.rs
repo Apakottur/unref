@@ -1,10 +1,10 @@
 //! What the code of each owner of a project uses: the names, attributes, keys and objects it reads.
 
 use ruff_python_ast::name::Name;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::definitions::property_name;
-use crate::references::{Owner, Receiver};
+use crate::references::{Owner, Receiver, WholeRead};
 use crate::resolver::{Resolver, imported_name, join};
 
 use super::{Classes, CodeId, DefinitionId, Project, is_external, is_external_import};
@@ -104,6 +104,7 @@ pub(super) fn find_uses(
         .map(|(name, _)| name.as_str())
         .collect();
     typed_dict_names.extend(aliases);
+    let returns = Returns::new(project, &typed_dict_names);
     for (file, file_facts) in project.facts.iter().enumerate() {
         let references = &file_facts.references;
         let module = &project.names[file].name;
@@ -235,7 +236,7 @@ pub(super) fn find_uses(
                 .insert(name.clone());
         }
         for read in &references.whole_reads {
-            let fields = whole_read_fields(
+            let mut fields = whole_read_fields(
                 project,
                 classes,
                 &typed_dict_names,
@@ -244,6 +245,17 @@ pub(super) fn find_uses(
                 read.key.as_deref(),
                 read.reader.is_some(),
             );
+            for (function_file, written) in returns.called(project, classes, file, read) {
+                fields.extend(whole_read_fields(
+                    project,
+                    classes,
+                    &typed_dict_names,
+                    function_file,
+                    written,
+                    read.key.as_deref(),
+                    read.reader.is_some(),
+                ));
+            }
             if !fields.is_empty()
                 && read
                     .reader
@@ -305,6 +317,74 @@ pub(super) fn find_uses(
         }
     }
     uses
+}
+
+/// The functions and methods of the project whose return is annotated with a TypedDict, so that a call
+/// of one that is read whole reads it whole.
+struct Returns<'a> {
+    /// The names of the functions.
+    names: FxHashSet<&'a str>,
+    /// The functions by their dotted names, each with its module and the dotted names of the annotation
+    /// of its return as they are written.
+    by_name: FxHashMap<String, (usize, &'a [String])>,
+}
+
+impl<'a> Returns<'a> {
+    fn new(project: &'a Project, typed_dict_names: &FxHashSet<&str>) -> Self {
+        let mut names = FxHashSet::default();
+        let mut by_name = FxHashMap::default();
+        for (file, facts) in project.facts.iter().enumerate() {
+            for (index, written) in &facts.references.return_types {
+                if !written.iter().any(|value| {
+                    typed_dict_names.contains(value.rsplit('.').next().unwrap_or(value))
+                }) {
+                    continue;
+                }
+                let definition = &project.definitions[project.id(file, *index)];
+                names.insert(definition.name.as_str());
+                let dotted = join(&project.names[file].name, &definition.qualified_name);
+                by_name.insert(dotted, (file, written.as_slice()));
+            }
+        }
+        Self { names, by_name }
+    }
+
+    /// Get the functions that a value read whole is the result of calling, each with its module and
+    /// the annotation of its return, for a call of a function by its name, as imported, or of a method
+    /// through its class, `self` or `cls`.
+    fn called(
+        &self,
+        project: &Project,
+        classes: &Classes,
+        file: usize,
+        read: &WholeRead,
+    ) -> Vec<(usize, &'a str)> {
+        let last = read.value.rsplit('.').next().unwrap_or(&read.value);
+        if !self.names.contains(last) {
+            return Vec::new();
+        }
+        let mut value = read.value.clone();
+        if let Some(("self" | "cls", rest)) = read.value.split_once('.') {
+            let Some(class) = read
+                .owner
+                .and_then(|owner| project.class_name(project.id(file, owner)))
+            else {
+                return Vec::new();
+            };
+            value = format!("{class}.{rest}");
+        }
+        classes
+            .hierarchy
+            .resolve(file, &value)
+            .iter()
+            .filter_map(|dotted| self.by_name.get(dotted.as_str()))
+            .flat_map(|&(function_file, written)| {
+                written
+                    .iter()
+                    .map(move |value| (function_file, value.as_str()))
+            })
+            .collect()
+    }
 }
 
 /// Get the fields of the TypedDicts that a value read whole is the result of calling or is annotated
