@@ -17,4 +17,4 @@ class Wrapper:
         return object.__getattribute__(self, "_literal")()
 
 
-print(Wrapper(1).value)
+Wrapper(1).value
