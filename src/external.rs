@@ -98,6 +98,7 @@ impl ExternalModules {
                 name: name.to_string(),
                 is_package,
                 root: None,
+                inner: None,
             },
             &facts.definitions,
             &facts.references,

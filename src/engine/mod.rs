@@ -119,11 +119,8 @@ pub(crate) fn find_unused(
         .collect();
     for (index, root_name) in root_names.iter().enumerate() {
         names[index].root.clone_from(root_name);
-        if let Some(root_name) = root_name {
-            files_by_name
-                .entry(root_name.clone())
-                .or_default()
-                .push(index);
+        for other in root_name.iter().chain(&names[index].inner) {
+            files_by_name.entry(other.clone()).or_default().push(index);
         }
     }
     let mut external = ExternalModules::new(search_path(&files, &names, options.python.as_deref()));
