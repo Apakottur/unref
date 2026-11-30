@@ -42,10 +42,15 @@ Enabled by default: yes.
 - In subclasses of `ast.NodeVisitor`: `visit_*` methods, which `visit` calls by the class of the node.
 - In subclasses of `http.server.BaseHTTPRequestHandler`: `do_` and an uppercase HTTP method, such as
   `do_POST`, which it calls by the method of the request.
+- In subclasses of `cmd.Cmd`: `do_*`, `complete_*` and `help_*` methods, which it calls by the
+  command.
+- In subclasses of `ctypes.Structure` and `ctypes.Union`: `_fields_`, `_anonymous_`, `_pack_`,
+  `_align_` and `_layout_`, which ctypes reads.
 - In subclasses of the finders and loaders of `importlib.abc`: `find_spec` and `exec_module`, which
   the import system calls.
-- In subclasses of the `io` base classes, `dict`, `list` and `set`: the methods that they define, such
-  as `readinto` and `setdefault`, which have no Python source to read.
+- In subclasses of the `io` base classes, `pickle.Pickler`, `pickle.Unpickler`, `dict`, `list`,
+  `set`, `int`, `str` and `tuple`: the methods that they define, such as `readinto` and `find_class`,
+  which have no Python source to read.
 
 ## `pydantic`
 
