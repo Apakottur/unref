@@ -78,9 +78,11 @@ Enabled by default: yes.
 
 Enabled by default: yes.
 
-- In declarative models and their mixins: attributes annotated `Mapped`, or set to `mapped_column`,
-  `Column`, `relationship` and the like.
-- Anywhere: functions with `event.listens_for`, `validates`, `reconstructor` or `declared_attr`.
+- In declarative models (also classes decorated with `registry().mapped`) and their mixins: attributes
+  annotated `Mapped`, or set to `mapped_column`, `Column`, `relationship` and the like.
+- In `TypedColumns` subclasses: attributes annotated `Named`.
+- Anywhere: functions with `event.listens_for`, `validates`, `reconstructor`, `declared_attr` or
+  `compiles`.
 
 ## `alembic`
 

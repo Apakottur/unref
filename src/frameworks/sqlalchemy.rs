@@ -1,10 +1,11 @@
 //! SQLAlchemy maps the attributes of its declarative models: the subclasses of
 //! `sqlalchemy.orm.DeclarativeBase`, `DeclarativeBaseNoMeta` or `MappedAsDataclass`, of a class
-//! that `declarative_base()` makes or that `as_declarative()` decorates, and the classes, such as
-//! mixins, that they inherit from. An attribute is mapped when its annotation is `Mapped`, or its
-//! value is a call of a construct such as `mapped_column`, `Column` or `relationship`. SQLAlchemy
-//! calls the functions that `event.listens_for`, `validates`, `reconstructor` and `declared_attr`
-//! register.
+//! that `declarative_base()` makes or that `as_declarative()` decorates, the classes that the
+//! `mapped` or `mapped_as_dataclass` decorator of a `registry()` maps, and the classes, such as
+//! mixins, that they inherit from. It reads the columns of the subclasses of `TypedColumns` alike.
+//! An attribute is mapped when its annotation is `Mapped` or `Named`, or its value is a call of a
+//! construct such as `mapped_column`, `Column` or `relationship`. SQLAlchemy calls the functions
+//! that `event.listens_for`, `validates`, `reconstructor`, `declared_attr` and `compiles` register.
 
 use rustc_hash::FxHashSet;
 
@@ -14,17 +15,22 @@ use super::{Call, Context, Rules, Settings};
 
 // SQLAlchemy's names are matched anywhere under `sqlalchemy`, by their end from a dot, as it gives most
 // of them out from several modules, such as `sqlalchemy.Column` and `sqlalchemy.schema.Column`.
-/// The base classes of declarative models.
-const SQLALCHEMY_BASES: [&str; 3] = [
+/// The base classes of declarative models, and of classes of typed columns.
+const SQLALCHEMY_BASES: [&str; 4] = [
     ".DeclarativeBase",
     ".DeclarativeBaseNoMeta",
     ".MappedAsDataclass",
+    ".TypedColumns",
 ];
 /// The function that makes a base class of declarative models, and the decorator that makes one.
 const SQLALCHEMY_BASE_FUNCTIONS: [&str; 1] = [".declarative_base"];
 const SQLALCHEMY_BASE_DECORATORS: [&str; 1] = [".as_declarative"];
+/// The class of registries, and the methods of a registry that map the classes they decorate.
+const SQLALCHEMY_REGISTRIES: [&str; 1] = [".registry"];
+const SQLALCHEMY_REGISTRY_DECORATORS: [&str; 2] = ["mapped", "mapped_as_dataclass"];
 /// The annotations and constructs of mapped attributes.
-const SQLALCHEMY_ANNOTATIONS: [&str; 3] = [".Mapped", ".WriteOnlyMapped", ".DynamicMapped"];
+const SQLALCHEMY_ANNOTATIONS: [&str; 4] =
+    [".Mapped", ".WriteOnlyMapped", ".DynamicMapped", ".Named"];
 const SQLALCHEMY_CONSTRUCTS: [&str; 9] = [
     ".Column",
     ".mapped_column",
@@ -37,7 +43,8 @@ const SQLALCHEMY_CONSTRUCTS: [&str; 9] = [
     ".dynamic_loader",
 ];
 /// The decorators that register a function with SQLAlchemy.
-const SQLALCHEMY_DECORATORS: [&str; 6] = [
+const SQLALCHEMY_DECORATORS: [&str; 7] = [
+    ".compiles",
     ".listens_for",
     ".validates",
     ".reconstructor",
@@ -54,6 +61,8 @@ pub(super) struct Sqlalchemy {
     /// The base classes that the project makes with SQLAlchemy's function or decorator, by their
     /// dotted names.
     made: FxHashSet<String>,
+    /// The registries that the project makes, by their dotted names.
+    registries: FxHashSet<String>,
     /// The declarative models, and the classes that they inherit from, such as mixins, by their
     /// dotted names.
     mapped_classes: FxHashSet<String>,
@@ -86,9 +95,27 @@ impl Rules for Sqlalchemy {
             self.made
                 .insert(context.dotted_name(module, &variable.qualified_name));
         }
+        if is_sqlalchemy(call.resolved(context, module), &SQLALCHEMY_REGISTRIES) {
+            self.registries
+                .insert(context.dotted_name(module, &variable.qualified_name));
+        }
     }
 
     fn finish(&mut self, context: &Context) {
+        for (module, name) in &self.classes {
+            let decorators = context.hierarchy.decorators(*module, name);
+            let registered = decorators.iter().any(|decorator| {
+                decorator
+                    .rsplit_once('.')
+                    .is_some_and(|(registry, method)| {
+                        SQLALCHEMY_REGISTRY_DECORATORS.contains(&method)
+                            && self.registries.contains(registry)
+                    })
+            });
+            if registered {
+                self.made.insert(context.dotted_name(*module, name));
+            }
+        }
         self.mapped_classes = mapped_classes(context, &self.classes, &self.made);
     }
 
