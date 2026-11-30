@@ -14,6 +14,11 @@ pub(crate) struct ModuleName {
     pub is_package: bool,
     /// The name that the file is also imported by from the project root, as [`root_name`] gives it.
     pub root: Option<String>,
+    /// The name that the file is also imported by when the innermost directory of its name without an
+    /// `__init__.py`, with a package with one below it, is on the import path: `inner.base` for
+    /// `pkg/corpus/inner/base.py`, whose name is `pkg.corpus.inner.base` when only `corpus` has no
+    /// `__init__.py`, as Ruff names it.
+    pub inner: Option<String>,
 }
 
 impl ModuleName {
@@ -86,21 +91,30 @@ pub(crate) fn module_name(path: &Path, roots: &[PathBuf]) -> ModuleName {
         parts.push(stem(&path));
     }
 
+    let mut inner = None;
+    let mut below_is_package = false;
     let mut directory = path.parent();
     while let Some(current) = directory {
-        if !(current.join(INIT).is_file() || is_namespace_package(current, roots)) {
+        let is_regular_package = current.join(INIT).is_file();
+        if !is_regular_package && below_is_package && inner.is_none() {
+            inner = Some(parts.iter().rev().cloned().collect::<Vec<_>>().join("."));
+        }
+        if !(is_regular_package || is_namespace_package(current, roots)) {
             break;
         }
         let Some(name) = current.file_name() else {
             break;
         };
         parts.push(name.to_string_lossy().into_owned());
+        below_is_package = is_regular_package;
         directory = current.parent();
     }
     parts.reverse();
+    let name = parts.join(".");
 
     ModuleName {
-        name: parts.join("."),
+        inner: inner.filter(|inner| *inner != name),
+        name,
         is_package,
         root: None,
     }
@@ -224,6 +238,7 @@ mod tests {
             name: "package.sub.module".to_string(),
             is_package: false,
             root: None,
+            inner: None,
         };
         assert_eq!(module.resolve(Some("os"), 0).as_deref(), Some("os"));
         assert_eq!(
@@ -238,6 +253,7 @@ mod tests {
             name: "package".to_string(),
             is_package: true,
             root: None,
+            inner: None,
         };
         assert_eq!(
             package.resolve(Some("module"), 1).as_deref(),
@@ -249,6 +265,7 @@ mod tests {
             name: "module".to_string(),
             is_package: false,
             root: Some("directory.sub.module".to_string()),
+            inner: None,
         };
         assert_eq!(
             rooted.resolve(Some("helpers"), 1).as_deref(),
