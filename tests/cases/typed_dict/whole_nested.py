@@ -31,7 +31,7 @@ class Outer(TypedDict):
 # A key of a TypedDict that is read whole reads whole the TypedDict that its field is annotated with.
 class Identity(TypedDict):
     start: int
-    minvalue: int
+    maximum: int
 
 
 class Column(TypedDict):
@@ -70,7 +70,7 @@ def send(payload: Outer) -> str:
 
 def reflect(col: Column) -> None:
     if "identity" in col:
-        print(make(**col["identity"]))
+        make(**col["identity"])
 
 
 def keep(holder: Holder) -> None:
@@ -81,5 +81,5 @@ def keep(holder: Holder) -> None:
 
 
 send(Outer(inner=Inner(kind="x", deeper=[]), described=Described(described=1)))
-reflect({"identity": {"start": 1, "minvalue": 0}, "name": "x"})
+reflect({"identity": {"start": 1, "maximum": 0}, "name": "x"})
 keep(Holder(copied=Copied(copied=1), looped=Looped(looped=1), other=Other(other=1), name="x"))
