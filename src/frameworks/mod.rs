@@ -39,7 +39,7 @@ use crate::classes::ClassHierarchy;
 use crate::definitions::{Definition, Kind};
 use crate::models::Framework;
 use crate::modules::ModuleName;
-use crate::references::{Hints, Index, ModulePattern, References};
+use crate::references::{Hints, Index, ModulePattern, Owner, References};
 use crate::resolver::Names;
 
 /// The HTTP methods, which name methods of FastAPI's applications and routers, of Flask's
@@ -79,7 +79,10 @@ pub(crate) struct Settings<'a> {
     /// The configuration files of Sphinx, as resolved paths, or None to find them by their contents.
     pub sphinx_configuration: Option<&'a FxHashSet<PathBuf>>,
     /// The settings modules of Django that are given, as resolved paths, besides those that are found.
-    pub django_settings: &'a FxHashSet<PathBuf>,
+    pub django_setting_files: &'a FxHashSet<PathBuf>,
+    /// The settings modules of Django that are given by their dotted names, besides those that are
+    /// found, such as by the options of pytest.
+    pub django_setting_modules: &'a [String],
 }
 
 /// The project as the frameworks see it, which they share, with what they ask of it.
@@ -126,6 +129,12 @@ trait Rules {
 
     /// Check whether the framework finds, calls or reads a definition of a module by itself.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool;
+
+    /// Get the TypedDicts that the framework reads whole, as validating or serializing them does, each
+    /// by the module and the function that the read is in, and its dotted name as it is written there.
+    fn typed_dict_reads(&self, _context: &Context) -> Vec<(usize, Owner, String)> {
+        Vec::new()
+    }
 }
 
 /// Make the rules of a framework.
@@ -231,6 +240,14 @@ impl<'a> FrameworkRules<'a> {
         self.rules
             .iter()
             .any(|framework| framework.uses(&self.context, definition, module))
+    }
+
+    /// Get the TypedDicts that the frameworks read whole, as `Rules::typed_dict_reads` gets them.
+    pub(crate) fn typed_dict_reads(&self) -> Vec<(usize, Owner, String)> {
+        self.rules
+            .iter()
+            .flat_map(|framework| framework.typed_dict_reads(&self.context))
+            .collect()
     }
 }
 

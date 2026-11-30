@@ -60,7 +60,10 @@ Enabled by default: yes.
 
 Enabled by default: yes.
 
-- In subclasses of `pydantic.BaseModel`: fields and `model_config`.
+- In subclasses of `pydantic.BaseModel`: fields and `model_config`, or `Config` in Pydantic 1.
+- TypedDicts that the fields of a model or a Pydantic dataclass are annotated with, as in
+  `info: Info` or `dict[str, Info]`, or that are given to `TypeAdapter`, as in `TypeAdapter(Info)`, are
+  read whole.
 - Anywhere: methods with Pydantic's validator and serializer decorators and `computed_field`, also
   when applied by hand, as in `_check = field_validator("name")(check)`.
 
@@ -104,6 +107,7 @@ Enabled by default: yes.
   through another variable, or to what a factory makes, a module-level function that returns one. Also
   of a parameter annotated as one, or of a parameter of a test or fixture named as a pytest fixture
   that returns or yields one.
+- Classes with such a method, which the decorator registers when the class is defined.
 
 ## `flask`
 
@@ -195,7 +199,9 @@ Enabled by default: yes.
   name.
 
 The settings modules are those that `os.environ.setdefault("DJANGO_SETTINGS_MODULE", ...)` names, those
-that `settings` names, and the modules they star import. A table turns the rules on:
+that `settings` names, those that pytest-django's `DJANGO_SETTINGS_MODULE` or `--ds` in `addopts` names in
+`[tool.pytest]` or `[tool.pytest.ini_options]` of the `pyproject.toml`, and the modules they star import.
+A table turns the rules on:
 
 ```toml
 [tool.unref.frameworks.django]
@@ -221,6 +227,7 @@ Enabled by default: yes.
 - Tasks of `shared_task`, and of the `task` decorator of `Celery()`, or an instance of a subclass, set
   at module level or in the same function, of a parameter annotated as one, or of `current_app`.
 - In subclasses of `Task`: `run` and handlers such as `on_failure`.
+- Receivers of the `connect` decorator of a signal of `celery.signals`, such as `task_prerun`.
 
 ## `click`
 

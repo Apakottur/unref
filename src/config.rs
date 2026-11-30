@@ -49,6 +49,9 @@ pub(crate) struct Config {
     pub sphinx_configuration: Option<Vec<PathBuf>>,
     /// The settings modules of Django that are given, besides those that are found.
     pub django_settings: Vec<PathBuf>,
+    /// The settings modules of Django that the options of pytest in the `pyproject.toml` name for
+    /// `pytest-django`, by their dotted names.
+    pub pytest_django_settings: Vec<String>,
     /// How the findings are printed.
     pub output_format: OutputFormat,
     /// Whether the unused definitions that only other unused definitions reach are printed too.
@@ -73,6 +76,7 @@ impl Default for Config {
             frameworks: FxHashMap::default(),
             sphinx_configuration: None,
             django_settings: Vec::new(),
+            pytest_django_settings: Vec::new(),
             output_format: OutputFormat::Concise,
             show_transitive: false,
             root: PathBuf::from("."),
@@ -182,6 +186,7 @@ fn read_config(path: &Path) -> Result<Config, String> {
     })?;
 
     let mut entry_points = Vec::new();
+    let mut pytest_django_settings = Vec::new();
     if path.file_name().is_some_and(|name| name == PYPROJECT) {
         let project = options
             .remove("project")
@@ -190,18 +195,63 @@ fn read_config(path: &Path) -> Result<Config, String> {
         let place = format!("the configuration file {shown}");
         options = match options.remove("tool") {
             None => Table::new(),
-            Some(Value::Table(mut tool)) => match tool.remove("unref") {
-                None => Table::new(),
-                Some(Value::Table(unref)) => unref,
-                Some(_) => return Err(format!("Table 'tool.unref' in {place} must be a table")),
-            },
+            Some(Value::Table(mut tool)) => {
+                pytest_django_settings = parse_pytest_django(&tool);
+                match tool.remove("unref") {
+                    None => Table::new(),
+                    Some(Value::Table(unref)) => unref,
+                    Some(_) => {
+                        return Err(format!("Table 'tool.unref' in {place} must be a table"));
+                    }
+                }
+            }
             Some(_) => return Err(format!("Table 'tool' in {place} must be a table")),
         };
     }
 
     let mut config = parse(&options, path)?;
     config.entry_points = entry_points;
+    config.pytest_django_settings = pytest_django_settings;
     Ok(config)
+}
+
+/// Get the settings modules of Django that the options of pytest name for `pytest-django`, in the
+/// `[tool.pytest]` or `[tool.pytest.ini_options]` table of a `pyproject.toml`: its
+/// `DJANGO_SETTINGS_MODULE` option, and the `--ds` option in `addopts`. They are the options of
+/// another tool, so a value that is not valid is left out rather than an error.
+fn parse_pytest_django(tool: &Table) -> Vec<String> {
+    let Some(Value::Table(pytest)) = tool.get("pytest") else {
+        return Vec::new();
+    };
+    let mut tables = vec![pytest];
+    if let Some(Value::Table(ini_options)) = pytest.get("ini_options") {
+        tables.push(ini_options);
+    }
+    let mut settings = Vec::new();
+    for table in tables {
+        if let Some(Value::String(module)) = table.get("DJANGO_SETTINGS_MODULE") {
+            settings.push(module.clone());
+        }
+        let arguments: Vec<&str> = match table.get("addopts") {
+            Some(Value::String(addopts)) => addopts.split_whitespace().collect(),
+            Some(Value::Array(addopts)) => addopts
+                .iter()
+                .filter_map(Value::as_str)
+                .flat_map(str::split_whitespace)
+                .collect(),
+            _ => Vec::new(),
+        };
+        for (index, argument) in arguments.iter().enumerate() {
+            if let Some(module) = argument.strip_prefix("--ds=") {
+                settings.push(module.to_string());
+            } else if *argument == "--ds"
+                && let Some(module) = arguments.get(index + 1)
+            {
+                settings.push((*module).to_string());
+            }
+        }
+    }
+    settings
 }
 
 /// The message of an error of the operating system, without its number, as Python's `strerror`.

@@ -101,6 +101,7 @@ platlib
 popitem
 posonlyargs
 prek
+prerun
 profdata
 profraw
 purelib

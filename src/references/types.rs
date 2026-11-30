@@ -257,6 +257,11 @@ pub(crate) struct Hints {
     /// those of the options of Django's admin, such as `list_display = ["name"]`, and the `method`
     /// argument of a filter of `django-filter`, such as `name = CharFilter(method="filter_name")`.
     pub class_strings: FxHashSet<(Index, ClassString)>,
+    /// The calls of `TypeAdapter`, each by the function that it is in, the dotted name of what it calls
+    /// as it is written, such as `pydantic.TypeAdapter`, and the dotted names of the types of its type
+    /// and of their elements as they are written, as `annotation_names` and `annotation_element_names`
+    /// get them.
+    pub type_adapters: FxHashSet<(Owner, String, Vec<String>)>,
 }
 
 /// A string of a class body that names a member, with where it is written.

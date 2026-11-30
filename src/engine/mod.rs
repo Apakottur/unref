@@ -166,8 +166,6 @@ pub(crate) fn find_unused(
     timings.end("symbols and class hierarchy");
     let classes = Classes::new(&project, &hierarchy);
     timings.end("TypedDict and enum attributes, classes");
-    let uses = find_uses(&project, &classes);
-    timings.end("uses");
 
     let file_definitions: Vec<ProjectFile> = (0..project.files.len())
         .map(|index| ProjectFile {
@@ -194,10 +192,13 @@ pub(crate) fn find_unused(
         &hierarchy,
         &Settings {
             sphinx_configuration: sphinx_configuration.as_ref(),
-            django_settings: &django_settings,
+            django_setting_files: &django_settings,
+            django_setting_modules: &options.pytest_django_settings,
         },
     );
     timings.end("framework rules");
+    let uses = find_uses(&project, &classes, &rules.typed_dict_reads());
+    timings.end("uses");
     let (kept, ignored) = find_roots(&project, &hierarchy, options, &rules);
     timings.end("roots");
 

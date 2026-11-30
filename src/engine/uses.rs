@@ -4,7 +4,7 @@ use ruff_python_ast::name::Name;
 use rustc_hash::FxHashSet;
 
 use crate::definitions::property_name;
-use crate::references::Receiver;
+use crate::references::{Owner, Receiver};
 use crate::resolver::{Resolver, imported_name, join};
 
 use super::{Classes, CodeId, DefinitionId, Project, is_external, is_external_import};
@@ -77,8 +77,13 @@ impl AllUses {
 /// `super().name`, `Class.name` or `Class().name`, is matched in the classes that it can be in, and
 /// any other attribute of an object by name only. A TypedDict of the project that is read as a whole,
 /// or passed to a function from outside the project, has all its fields used, and those of the
-/// TypedDicts that it inherits from.
-pub(super) fn find_uses(project: &Project, classes: &Classes) -> AllUses {
+/// TypedDicts that it inherits from, as does one that a framework reads whole, as in
+/// `framework_reads`, each by its module, the function that reads it, and its name as it is written.
+pub(super) fn find_uses(
+    project: &Project,
+    classes: &Classes,
+    framework_reads: &[(usize, Owner, String)],
+) -> AllUses {
     let mut uses = AllUses::new(project.files.len() + project.definitions.len());
     let resolver = classes.hierarchy.resolver();
     // The names of the TypedDicts, so that a value that cannot be one is not resolved.
@@ -230,42 +235,15 @@ pub(super) fn find_uses(project: &Project, classes: &Classes) -> AllUses {
                 .insert(name.clone());
         }
         for read in &references.whole_reads {
-            // A TypedDict is called by its name, or by a name that it is imported as.
-            let (root, _) = read.value.split_once('.').unwrap_or((&read.value, ""));
-            let last = read.value.rsplit('.').next().unwrap_or(&read.value);
-            let imported = references
-                .bindings
-                .get(root)
-                .into_iter()
-                .flatten()
-                .filter_map(|binding| binding.name.as_deref());
-            if !typed_dict_names.contains(last)
-                && !imported
-                    .into_iter()
-                    .any(|name| typed_dict_names.contains(name))
-            {
-                continue;
-            }
-            let mut fields: Vec<DefinitionId> = classes
-                .hierarchy
-                .resolve(file, &read.value)
-                .iter()
-                .flat_map(|dotted| classes.fields_of(dotted))
-                .collect();
-            if let Some(key) = &read.key {
-                fields.retain(|&field| project.definitions[field].name == *key);
-                fields = field_type_fields(project, classes, &fields);
-            } else if read.reader.is_some() {
-                // A function that reads a value whole, such as one that serializes it, reads the values
-                // of its fields whole too.
-                let mut seen: FxHashSet<DefinitionId> = fields.iter().copied().collect();
-                let mut next = fields.clone();
-                while !next.is_empty() {
-                    next = field_type_fields(project, classes, &next);
-                    next.retain(|&field| seen.insert(field));
-                    fields.extend(&next);
-                }
-            }
+            let fields = whole_read_fields(
+                project,
+                classes,
+                &typed_dict_names,
+                file,
+                &read.value,
+                read.key.as_deref(),
+                read.reader.is_some(),
+            );
             if !fields.is_empty()
                 && read
                     .reader
@@ -309,7 +287,71 @@ pub(super) fn find_uses(project: &Project, classes: &Classes) -> AllUses {
                 .insert((file, parts));
         }
     }
+    // A framework that validates or serializes a TypedDict reads the values of its fields whole too.
+    for (file, owner, value) in framework_reads {
+        let fields = whole_read_fields(
+            project,
+            classes,
+            &typed_dict_names,
+            *file,
+            value,
+            None,
+            true,
+        );
+        if !fields.is_empty() {
+            uses.entry(project.code(*file, *owner))
+                .definitions
+                .extend(fields);
+        }
+    }
     uses
+}
+
+/// Get the fields of the TypedDicts that a value read whole is the result of calling or is annotated
+/// with, as it is written in a module, or, for a key, those of the TypedDicts that the field of that
+/// name is annotated with. A function that reads a value whole, such as one that serializes it, reads
+/// the values of its fields whole too, as do nested reads.
+fn whole_read_fields(
+    project: &Project,
+    classes: &Classes,
+    typed_dict_names: &FxHashSet<&str>,
+    file: usize,
+    value: &str,
+    key: Option<&str>,
+    nested: bool,
+) -> Vec<DefinitionId> {
+    // A TypedDict is called by its name, or by a name that it is imported as.
+    let (root, _) = value.split_once('.').unwrap_or((value, ""));
+    let last = value.rsplit('.').next().unwrap_or(value);
+    let mut imported = project.facts[file]
+        .references
+        .bindings
+        .get(root)
+        .into_iter()
+        .flatten()
+        .filter_map(|binding| binding.name.as_deref());
+    if !typed_dict_names.contains(last) && !imported.any(|name| typed_dict_names.contains(name)) {
+        return Vec::new();
+    }
+    let mut fields: Vec<DefinitionId> = classes
+        .hierarchy
+        .resolve(file, value)
+        .iter()
+        .flat_map(|dotted| classes.fields_of(dotted))
+        .collect();
+    if let Some(key) = key {
+        fields.retain(|&field| project.definitions[field].name == key);
+        fields = field_type_fields(project, classes, &fields);
+    } else if nested {
+        let mut seen: FxHashSet<DefinitionId> = fields.iter().copied().collect();
+        let mut next = fields.clone();
+        while !next.is_empty() {
+            next = field_type_fields(project, classes, &next);
+            next.retain(|&field| seen.insert(field));
+            fields.extend(&next);
+        }
+    }
+    fields
 }
 
 /// Get the fields of the TypedDicts that some fields of TypedDicts are annotated with.
