@@ -12,6 +12,13 @@ const NODE_VISITORS: [&str; 2] = ["ast.NodeVisitor", "ast.NodeTransformer"];
 /// `http.server.BaseHTTPRequestHandler`, which calls `do_` and the method of the request, such as
 /// `do_POST`.
 const HTTP_HANDLERS: [&str; 1] = ["http.server.BaseHTTPRequestHandler"];
+/// `cmd.Cmd`, which calls `do_`, `complete_` and `help_` and the name of the command.
+const SHELLS: [&str; 1] = ["cmd.Cmd"];
+/// The structures and unions of `ctypes`, which read these attributes of their subclasses when they
+/// make them.
+const STRUCTURES: [&str; 2] = ["ctypes.Structure", "ctypes.Union"];
+const STRUCTURE_ATTRIBUTES: [&str; 5] =
+    ["_align_", "_anonymous_", "_fields_", "_layout_", "_pack_"];
 /// The finders of `importlib.abc`, whose `find_spec` the import system calls.
 const FINDERS: [&str; 2] = [
     "importlib.abc.MetaPathFinder",
@@ -21,8 +28,8 @@ const FINDERS: [&str; 2] = [
 const LOADERS: [&str; 1] = ["importlib.abc.Loader"];
 
 /// The builtin classes that projects subclass, with the public methods that they define. The `io`
-/// classes are those of `_io`, which is builtin.
-const BUILTIN_METHODS: [(&[&str], &[&str]); 7] = [
+/// classes are those of `_io`, which is builtin, and the `pickle` classes those of `_pickle`.
+const BUILTIN_METHODS: [(&[&str], &[&str]); 12] = [
     (
         &["io.IOBase"],
         &[
@@ -98,6 +105,83 @@ const BUILTIN_METHODS: [(&[&str], &[&str]); 7] = [
             "update",
         ],
     ),
+    (
+        &["int", "builtins.int"],
+        &[
+            "as_integer_ratio",
+            "bit_count",
+            "bit_length",
+            "conjugate",
+            "denominator",
+            "from_bytes",
+            "imag",
+            "is_integer",
+            "numerator",
+            "real",
+            "to_bytes",
+        ],
+    ),
+    (
+        &["str", "builtins.str"],
+        &[
+            "capitalize",
+            "casefold",
+            "center",
+            "count",
+            "encode",
+            "endswith",
+            "expandtabs",
+            "find",
+            "format",
+            "format_map",
+            "index",
+            "isalnum",
+            "isalpha",
+            "isascii",
+            "isdecimal",
+            "isdigit",
+            "isidentifier",
+            "islower",
+            "isnumeric",
+            "isprintable",
+            "isspace",
+            "istitle",
+            "isupper",
+            "join",
+            "ljust",
+            "lower",
+            "lstrip",
+            "maketrans",
+            "partition",
+            "removeprefix",
+            "removesuffix",
+            "replace",
+            "rfind",
+            "rindex",
+            "rjust",
+            "rpartition",
+            "rsplit",
+            "rstrip",
+            "split",
+            "splitlines",
+            "startswith",
+            "strip",
+            "swapcase",
+            "title",
+            "translate",
+            "upper",
+            "zfill",
+        ],
+    ),
+    (&["tuple", "builtins.tuple"], &["count", "index"]),
+    (
+        &["pickle.Pickler"],
+        &["clear_memo", "dump", "persistent_id"],
+    ),
+    (
+        &["pickle.Unpickler"],
+        &["find_class", "load", "persistent_load"],
+    ),
 ];
 
 /// The rules of the standard library.
@@ -109,19 +193,31 @@ impl Rules for Stdlib {
     }
 
     /// Check whether a class of the standard library calls a method of a subclass by its name, or
-    /// defines it as a builtin class.
+    /// defines it as a builtin class, or reads an attribute of a subclass.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
-        if definition.kind != Kind::Method {
-            return false;
-        }
         let Some(class) = context.class_name(definition, module) else {
             return false;
         };
         let name = definition.name.as_str();
+        if definition.kind == Kind::Attribute {
+            return STRUCTURE_ATTRIBUTES.contains(&name)
+                && context.inherits(module, class, &STRUCTURES);
+        }
+        if definition.kind != Kind::Method {
+            return false;
+        }
+        if name.strip_prefix("do_").is_some_and(is_http_method)
+            && context.inherits(module, class, &HTTP_HANDLERS)
+        {
+            return true;
+        }
         let bases: &[&str] = if name.starts_with("visit_") {
             &NODE_VISITORS
-        } else if name.strip_prefix("do_").is_some_and(is_http_method) {
-            &HTTP_HANDLERS
+        } else if ["do_", "complete_", "help_"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+        {
+            &SHELLS
         } else if name == "find_spec" {
             &FINDERS
         } else if name == "exec_module" {
