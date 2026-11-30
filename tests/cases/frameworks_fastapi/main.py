@@ -48,8 +48,3 @@ registry = Registry()
 @registry.get("/")
 def not_a_route():  # expect: 5 [unused-function]
     return None
-
-
-
-
-routers.Health
