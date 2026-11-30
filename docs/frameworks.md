@@ -167,7 +167,9 @@ Enabled by default: yes.
   class with its options.
 
 The settings modules are those that `os.environ.setdefault("DJANGO_SETTINGS_MODULE", ...)` names, those
-that `settings` names, and the modules they star import. A table turns the rules on:
+that `settings` names, those that pytest-django's `DJANGO_SETTINGS_MODULE` or `--ds` in `addopts` names in
+`[tool.pytest]` or `[tool.pytest.ini_options]` of the `pyproject.toml`, and the modules they star import.
+A table turns the rules on:
 
 ```toml
 [tool.unref.frameworks.django]

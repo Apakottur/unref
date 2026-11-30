@@ -1,11 +1,11 @@
 //! Django reads the settings of its settings modules: the names at the top level that are all
 //! uppercase, and not the others. Its settings modules are those that `DJANGO_SETTINGS_MODULE` is
 //! set to with `os.environ.setdefault`, as `startproject` writes in `manage.py`, `wsgi.py` and
-//! `asgi.py`, those that the `settings` option of the `frameworks.django` table names, and the
-//! modules that they star import, such as a `base.py` of split settings. It reads `urlpatterns` and
-//! the error handlers, such as `handler404`, from the module that the `ROOT_URLCONF` setting names,
-//! and `urlpatterns` and `app_name` from each module that `include` names by a string. The server
-//! loads the application that `get_wsgi_application()` or `get_asgi_application()` makes, by a
+//! `asgi.py`, those that the `settings` option of the `frameworks.django` table names, those that
+//! `pytest-django` reads from the options of pytest, and the modules that they star import, such as
+//! a `base.py` of split settings. It reads `urlpatterns` and the error handlers, such as
+//! `handler404`, from the module that the `ROOT_URLCONF` setting names, and `urlpatterns` and
+//! `app_name` from each module that `include` names by a string. The server loads the application that `get_wsgi_application()` or `get_asgi_application()` makes, by a
 //! dotted path. Django makes the subclasses of `AppConfig` of the installed applications, reads
 //! their attributes such as `name`, and calls their `ready` method. Its migration commands load the
 //! class named `Migration` of a migration module, a subclass of `Migration`, and read its
@@ -227,7 +227,11 @@ pub(super) struct Django {
 
 impl Rules for Django {
     fn new(context: &Context, settings: &Settings) -> Self {
-        django_modules(context, settings.django_settings)
+        django_modules(
+            context,
+            settings.django_setting_files,
+            settings.django_setting_modules,
+        )
     }
 
     fn variable_call(
@@ -397,8 +401,8 @@ fn is_manager(context: &Context, attribute: &Definition, module: usize) -> bool 
 }
 
 /// Find the modules that Django reads by their names, given the settings modules that are given by
-/// their resolved paths.
-fn django_modules(context: &Context, given: &FxHashSet<PathBuf>) -> Django {
+/// their resolved paths and by their dotted names.
+fn django_modules(context: &Context, given: &FxHashSet<PathBuf>, named: &[String]) -> Django {
     let (files, module_names, hierarchy) = (context.files, context.module_names, context.hierarchy);
     let mut by_name: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
     for (module, name) in module_names.iter().enumerate() {
@@ -406,7 +410,7 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>) -> Django {
     }
     let modules = |name: &str| by_name.get(name).into_iter().flatten().copied();
 
-    let mut pending: Vec<usize> = Vec::new();
+    let mut pending: Vec<usize> = named.iter().flat_map(|name| modules(name)).collect();
     let mut included_urls = FxHashSet::default();
     for (module, file) in files.iter().enumerate() {
         if !given.is_empty() && given.contains(&resolve(file.path)) {

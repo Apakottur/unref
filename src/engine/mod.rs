@@ -194,7 +194,8 @@ pub(crate) fn find_unused(
         &hierarchy,
         &Settings {
             sphinx_configuration: sphinx_configuration.as_ref(),
-            django_settings: &django_settings,
+            django_setting_files: &django_settings,
+            django_setting_modules: &options.pytest_django_settings,
         },
     );
     timings.end("framework rules");
