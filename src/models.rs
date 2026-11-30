@@ -37,6 +37,7 @@ frameworks! {
     Pydantic => "pydantic",
     Dataclasses => "dataclasses",
     Sqlalchemy => "sqlalchemy",
+    Alembic => "alembic",
     Fastapi => "fastapi",
     Flask => "flask",
     FlaskRestful => "flask-restful",

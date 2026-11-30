@@ -2,7 +2,7 @@
 //! reads `conftest.py`. In such a file, it runs the functions that match `python_functions`,
 //! `test*`, and the methods that match it in the classes that match `python_classes`, `Test*`. It
 //! calls the setup and teardown functions of a module, class or method, the hooks of its plugins,
-//! `pytest_*`, and the fixtures, wherever they are.
+//! `pytest_*`, their `pytest_plugins`, and the fixtures, wherever they are.
 
 use std::path::Path;
 
@@ -10,6 +10,7 @@ use rustc_hash::FxHashSet;
 
 use crate::definitions::{Definition, Kind};
 use crate::models::fnmatch;
+use crate::references::Index;
 
 use super::{Context, Rules, Settings, file_name};
 
@@ -41,7 +42,7 @@ const PYTEST_CLASS_METHODS: [&str; 4] = [
 ];
 /// The variables that pytest reads from a test module or `conftest.py`, of which it reads
 /// `pytestmark` from a test class too.
-const PYTEST_MODULE_VARIABLES: [&str; 2] = ["pytestmark", "pytest_plugins"];
+const PYTEST_MODULE_VARIABLES: [&str; 1] = ["pytestmark"];
 /// The variables that pytest reads from `conftest.py` only.
 const PYTEST_CONFTEST_VARIABLES: [&str; 2] = ["collect_ignore", "collect_ignore_glob"];
 
@@ -86,6 +87,9 @@ impl Rules for Pytest {
         }
 
         let Some(class) = context.class_name(definition, module) else {
+            if kind == Kind::Variable && name == "pytest_plugins" {
+                return true;
+            }
             if file_name(path) == PYTEST_CONFTEST {
                 return kind == Kind::Variable
                     && (PYTEST_MODULE_VARIABLES.contains(&name)
@@ -120,4 +124,48 @@ fn is_pytest_file(path: &Path) -> bool {
 /// `Test`, at the top level or in such a class.
 fn is_pytest_class(path: &Path, name: &str) -> bool {
     is_pytest_file(path) && name.split('.').all(|part| part.starts_with("Test"))
+}
+
+/// Find the parameters that pytest passes an instance to: those of a test or a fixture that are named
+/// as a fixture that returns or yields a call that `makes` tells makes one, given the module it is in.
+///
+/// The tests and the fixtures are those that pytest's rules find, whether they apply or not, and
+/// without the base classes of test classes, which pytest finds in the pass over the definitions,
+/// after this.
+pub(super) fn fixture_parameters(
+    context: &Context,
+    makes: impl Fn(usize, &str) -> bool,
+) -> FxHashSet<(usize, Index, String)> {
+    let pytest = Pytest::default();
+    let mut fixtures: FxHashSet<&str> = FxHashSet::default();
+    // The tests and the fixtures, which pytest passes fixtures to, by their module and index.
+    let mut tests_and_fixtures: FxHashSet<(usize, Index)> = FxHashSet::default();
+    for (module, file) in context.files.iter().enumerate() {
+        for (index, definition) in file.definitions.iter().enumerate() {
+            let index = Index::new(index);
+            if definition.kind.is_function() && pytest.uses(context, definition, module) {
+                tests_and_fixtures.insert((module, index));
+            }
+            if definition.kind == Kind::Function
+                && context.is_decorated(definition, module, &PYTEST_FIXTURES)
+                && file
+                    .hints
+                    .returned_calls
+                    .get(&index)
+                    .is_some_and(|calls| calls.iter().any(|call| makes(module, call)))
+            {
+                fixtures.insert(&definition.name);
+            }
+        }
+    }
+    let mut parameters = FxHashSet::default();
+    for (module, file) in context.files.iter().enumerate() {
+        for (function, name) in &file.hints.parameters {
+            if fixtures.contains(name.as_str()) && tests_and_fixtures.contains(&(module, *function))
+            {
+                parameters.insert((module, *function, name.clone()));
+            }
+        }
+    }
+    parameters
 }

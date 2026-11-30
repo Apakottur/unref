@@ -223,6 +223,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
                 }
             }
             Expr::Call(call) => self.visit_call(call, None),
+            Expr::StringLiteral(literal) => self.add_dotted_string(literal),
             Expr::Yield(ast::ExprYield {
                 value: Some(value), ..
             }) => {

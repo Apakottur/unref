@@ -234,6 +234,14 @@ pub(crate) struct Hints {
     /// dotted name of what it calls as it is written, such as `os.environ.setdefault`, and its leading
     /// positional arguments that are string literals.
     pub string_calls: FxHashSet<(String, Vec<String>)>,
+    /// The string literals at the top level of the module, outside its functions, that are dotted
+    /// names, such as `"app.middleware.Timing"`, which a settings module of Django can name an object
+    /// by.
+    pub dotted_strings: FxHashSet<String>,
+    /// The calls that can change the settings of Django, by their keyword arguments, each by the dotted
+    /// name of what it calls as it is written, such as `override_settings`, with the dotted names in
+    /// the string literals of its keyword arguments.
+    pub settings_calls: FxHashSet<(String, Vec<String>)>,
     /// The calls of `config.from_object`, whose argument Flask reads the uppercase attributes of, each
     /// by the function that it is in, the dotted name of what it calls as it is written, such as
     /// `app.config.from_object`, and its argument.

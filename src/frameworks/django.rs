@@ -6,7 +6,10 @@
 //! the error handlers, such as `handler404`, from the module that the `ROOT_URLCONF` setting names,
 //! and `urlpatterns` and `app_name` from each module that `include` names by a string. The server
 //! loads the application that `get_wsgi_application()` or `get_asgi_application()` makes, by a
-//! dotted path. Django makes the subclasses of `AppConfig` of the installed applications, reads
+//! dotted path. Django imports the classes and functions that the strings of a settings module name
+//! by their dotted paths, such as those of `MIDDLEWARE`, `AUTHENTICATION_BACKENDS` and `LOGGING`, and
+//! those that the keyword arguments of `override_settings`, `modify_settings` and `settings.configure`
+//! name. Django makes the subclasses of `AppConfig` of the installed applications, reads
 //! their attributes such as `name`, and calls their `ready` method. Its migration commands load the
 //! class named `Migration` of a migration module, a subclass of `Migration`, and read its
 //! attributes, such as `operations`.
@@ -30,8 +33,8 @@
 //! decorate.
 //!
 //! `manage.py` runs the class named `Command` of a module of a `management/commands` package whose
-//! name does not start with `_`, a subclass of `BaseCommand`, and calls the methods of a command such
-//! as `handle`. Django loads the template libraries of the `templatetags` packages by their
+//! name does not start with `_`, whatever its base, and calls the methods of a command such as
+//! `handle`. Django loads the template libraries of the `templatetags` packages by their
 //! `register` variable, a `Library()`, whose decorators, such as `filter` and `simple_tag`, register
 //! the tags and filters that templates use by their names. A signal calls the receivers that its
 //! `receiver` decorator connects.
@@ -53,6 +56,15 @@ use super::{
 /// which `startproject` sets it with.
 const DJANGO_SETTINGS_VARIABLE: &str = "DJANGO_SETTINGS_MODULE";
 const OS_ENVIRON_SETDEFAULT: [&str; 1] = ["os.environ.setdefault"];
+/// The functions that change the settings of Django by their keyword arguments, as `django.test` gives
+/// them out, where they are defined, and `configure` of the settings.
+const DJANGO_SETTINGS_CALLS: [&str; 5] = [
+    "django.test.override_settings",
+    "django.test.utils.override_settings",
+    "django.test.modify_settings",
+    "django.test.utils.modify_settings",
+    "django.conf.settings.configure",
+];
 /// The setting that names the module of the root URLs.
 const DJANGO_ROOT_URLCONF: &str = "ROOT_URLCONF";
 /// `include`, which names a module of URLs, as `django.urls` gives it out, where it is defined, and as
@@ -282,6 +294,9 @@ pub(super) struct Django {
     /// The names that the options of the classes of the admin name, with each field of a lookup, which
     /// name members of models.
     model_members: FxHashSet<String>,
+    /// The dotted names of the objects that the settings name by strings, through the modules of the
+    /// project.
+    named: FxHashSet<String>,
 }
 
 impl Rules for Django {
@@ -335,6 +350,13 @@ impl Rules for Django {
     /// Check whether Django or a server reads or calls a definition by itself.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
         let name = definition.name.as_str();
+        if !self.named.is_empty()
+            && self
+                .named
+                .contains(&context.dotted_name(module, &definition.qualified_name))
+        {
+            return true;
+        }
         if let Some(class) = context.class_name(definition, module) {
             return uses_member(context, definition, module, class)
                 || self.uses_named_member(context, definition, module, class);
@@ -344,9 +366,7 @@ impl Rules for Django {
                 && (context.inherits(module, name, &DJANGO_APP_CONFIGS)
                     || (name == DJANGO_MIGRATION_CLASS
                         && context.inherits(module, name, &DJANGO_MIGRATIONS))
-                    || (name == DJANGO_COMMAND_CLASS
-                        && is_command_module(context.path(module))
-                        && context.inherits(module, name, &DJANGO_COMMANDS)));
+                    || (name == DJANGO_COMMAND_CLASS && is_command_module(context.path(module))));
         }
         if definition.kind.is_function() {
             return context.is_decorated(definition, module, &DJANGO_RECEIVERS)
@@ -440,8 +460,7 @@ fn uses_member(context: &Context, definition: &Definition, module: usize, class:
             }
             (DJANGO_APP_CONFIG_ATTRIBUTES.contains(&name)
                 && context.inherits(module, class, &DJANGO_APP_CONFIGS))
-                || (DJANGO_COMMAND_ATTRIBUTES.contains(&name)
-                    && context.inherits(module, class, &DJANGO_COMMANDS))
+                || (DJANGO_COMMAND_ATTRIBUTES.contains(&name) && is_command(context, module, class))
                 || (DJANGO_MIGRATION_ATTRIBUTES.contains(&name)
                     && context.inherits(module, class, &DJANGO_MIGRATIONS))
                 || (context.calls_end(definition, module, "django", &DJANGO_FIELDS)
@@ -455,8 +474,7 @@ fn uses_member(context: &Context, definition: &Definition, module: usize, class:
         Kind::Method => {
             (DJANGO_APP_CONFIG_METHODS.contains(&name)
                 && context.inherits(module, class, &DJANGO_APP_CONFIGS))
-                || (DJANGO_COMMAND_METHODS.contains(&name)
-                    && context.inherits(module, class, &DJANGO_COMMANDS))
+                || (DJANGO_COMMAND_METHODS.contains(&name) && is_command(context, module, class))
                 || (DJANGO_MODEL_METHODS.contains(&name)
                     && context.inherits(module, class, &DJANGO_MODELS))
                 || (DJANGO_MANAGER_METHODS.contains(&name)
@@ -467,6 +485,13 @@ fn uses_member(context: &Context, definition: &Definition, module: usize, class:
         }
         _ => false,
     }
+}
+
+/// Check whether a class of a module is a command: a subclass of `BaseCommand`, or the class named
+/// `Command` of a module of commands, whatever its base, such as a built-in command.
+fn is_command(context: &Context, module: usize, class: &str) -> bool {
+    context.inherits(module, class, &DJANGO_COMMANDS)
+        || (class == DJANGO_COMMAND_CLASS && is_command_module(context.path(module)))
 }
 
 /// Check whether a file is a module of commands of `manage.py`: a module of a `management/commands`
@@ -541,7 +566,13 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>) -> Django {
 
     let mut pending: Vec<usize> = Vec::new();
     let mut included_urls = FxHashSet::default();
+    let mut strings: FxHashSet<&str> = FxHashSet::default();
     for (module, file) in files.iter().enumerate() {
+        for (called, names) in &file.hints.settings_calls {
+            if hierarchy.resolves_to(module, called, &DJANGO_SETTINGS_CALLS) {
+                strings.extend(names.iter().map(String::as_str));
+            }
+        }
         if !given.is_empty() && given.contains(&resolve(file.path)) {
             pending.push(module);
         }
@@ -578,6 +609,13 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>) -> Django {
 
     let mut root_urls = FxHashSet::default();
     for &module in &settings {
+        strings.extend(
+            files[module]
+                .hints
+                .dotted_strings
+                .iter()
+                .map(String::as_str),
+        );
         for definition in files[module].definitions {
             if definition.kind == Kind::Variable
                 && is_top_level(definition)
@@ -588,6 +626,11 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>) -> Django {
             }
         }
     }
+    // A string that names nothing in the project, such as a class of Django, matches no definition.
+    let mut named = FxHashSet::default();
+    for string in strings {
+        named.extend(hierarchy.resolver().project_aliases(string).iter().cloned());
+    }
     Django {
         settings,
         root_urls,
@@ -596,5 +639,6 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>) -> Django {
         filter_methods: FxHashMap::default(),
         admin_members: FxHashMap::default(),
         model_members: FxHashSet::default(),
+        named,
     }
 }
