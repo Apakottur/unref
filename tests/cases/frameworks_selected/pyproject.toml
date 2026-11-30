@@ -1,4 +1,5 @@
 [tool.unref.frameworks]
+alembic = false
 dataclasses = false
 pytest = false
 rest-framework = false
