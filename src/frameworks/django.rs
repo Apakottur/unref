@@ -5,11 +5,11 @@
 //! `pytest-django` reads from the options of pytest, and the modules that they star import, such as
 //! a `base.py` of split settings. It reads `urlpatterns` and the error handlers, such as
 //! `handler404`, from the module that the `ROOT_URLCONF` setting names, and `urlpatterns` and
-//! `app_name` from each module that `include` names by a string. The server loads the application that `get_wsgi_application()` or `get_asgi_application()` makes, by a
-//! dotted path. Django makes the subclasses of `AppConfig` of the installed applications, reads
-//! their attributes such as `name`, and calls their `ready` method. Its migration commands load the
-//! class named `Migration` of a migration module, a subclass of `Migration`, and read its
-//! attributes, such as `operations`.
+//! `app_name` from each module that `include` names by a string. The server loads the application
+//! that `get_wsgi_application()` or `get_asgi_application()` makes, by a dotted path. Django makes
+//! the subclasses of `AppConfig` of the installed applications, reads their attributes such as
+//! `name`, and calls their `ready` method. Its migration commands load the class named `Migration`
+//! of a migration module, a subclass of `Migration`, and read its attributes, such as `operations`.
 //!
 //! The metaclass of a model, a subclass of `Model`, reads its fields, the attributes set to an
 //! instance of a field class, and its managers, which Django's ORM, migrations, admin and forms then
