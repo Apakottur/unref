@@ -26,6 +26,8 @@ deadcode
 defaultdict
 delattr
 delenv
+deleter
+deleters
 Deque
 direnv
 docstrings

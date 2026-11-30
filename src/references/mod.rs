@@ -197,6 +197,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
             }
             Expr::Attribute(attribute) => {
                 if attribute.ctx != ExprContext::Load {
+                    self.add_write(attribute);
                     self.visit_expr(&attribute.value);
                     return;
                 }

@@ -6,7 +6,7 @@ use std::cell::OnceCell;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::classes::ClassHierarchy;
-use crate::definitions::Kind;
+use crate::definitions::{Kind, property_name, setter_key};
 use crate::resolver::join;
 
 use super::{DefinitionId, Project};
@@ -154,14 +154,20 @@ impl<'a> Classes<'a> {
                         continue;
                     }
                 }
-                by_member
-                    .entry(definition.name.clone())
-                    .or_default()
-                    .entry(class)
-                    .or_default()
-                    .push(id);
-                if is_loose[class] {
-                    loose.entry(definition.name.clone()).or_default().push(id);
+                let mut names = vec![definition.name.clone()];
+                if definition.is_setter() {
+                    names.push(setter_key(&definition.name).to_string());
+                }
+                for name in names {
+                    if is_loose[class] {
+                        loose.entry(name.clone()).or_default().push(id);
+                    }
+                    by_member
+                        .entry(name)
+                        .or_default()
+                        .entry(class)
+                        .or_default()
+                        .push(id);
                 }
             }
         }
@@ -226,21 +232,26 @@ impl<'a> Classes<'a> {
     /// Find the members of a name in classes and their base classes.
     ///
     /// Returns None if none of them has a member of that name, since the member then comes from
-    /// somewhere unknown, such as a base class outside the project or a class decorator.
+    /// somewhere unknown, such as a base class outside the project or a class decorator. For a
+    /// setter key, a class that has a member of the name of the attribute but no setter of it has
+    /// a plain attribute written, so none is found.
     pub(super) fn members(
         &self,
         classes: impl IntoIterator<Item = ClassId>,
         name: &str,
     ) -> Option<Vec<DefinitionId>> {
         let by_class = self.by_member.get(name)?;
+        let plain = property_name(name).and_then(|plain| self.by_member.get(plain));
         let mut found = Vec::new();
+        let mut has_plain = false;
         for class in classes {
             if let Some(members) = by_class.get(&class) {
                 found.extend(members);
             }
+            has_plain |= plain.is_some_and(|plain| plain.contains_key(&class));
         }
         if found.is_empty() {
-            return None;
+            return has_plain.then(Vec::new);
         }
         found.extend(self.loose.get(name).into_iter().flatten());
         Some(found)
@@ -260,6 +271,10 @@ impl<'a> Classes<'a> {
             .collect();
         if classes.is_empty() {
             return None;
+        }
+        // An assignment to an attribute of a class replaces it rather than calls a setter.
+        if property_name(name).is_some() {
+            return Some(Vec::new());
         }
         self.members(classes, name)
     }
@@ -298,6 +313,27 @@ impl<'a> Classes<'a> {
             lineage.into_iter().collect()
         });
         self.members(lineage.iter().copied(), name)
+    }
+
+    /// Find the attributes of a name that a class defines itself, such as by an assignment to
+    /// `self.name` in a method.
+    pub(super) fn own_attributes(
+        &self,
+        project: &Project,
+        class: DefinitionId,
+        name: &str,
+    ) -> Vec<DefinitionId> {
+        let id = self.ids[class] as usize;
+        let members = self
+            .by_member
+            .get(name)
+            .and_then(|by_class| by_class.get(&id));
+        members
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&member| project.definitions[member].kind == Kind::Attribute)
+            .collect()
     }
 
     /// Find the implementations of each abstract method: the members of its name in the classes that

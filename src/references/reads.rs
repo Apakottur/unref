@@ -4,6 +4,8 @@ use ruff_python_ast::name::Name;
 use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_python_ast::{self as ast, Expr, ExprContext};
 
+use crate::definitions::setter_key;
+
 use super::scopes::ScopeKind;
 use super::type_strings::type_arguments;
 use super::{Index, Read, Receiver, Walker};
@@ -43,6 +45,32 @@ impl<'a> Walker<'_, '_> {
         called: Option<Name>,
         passed: bool,
     ) {
+        let reads_object = !self.in_signature;
+        self.push_read(root, attributes, called, passed, reads_object);
+    }
+
+    /// Add an assignment to an attribute, or a `del` of it, as `value.name = ...` or `del
+    /// value.name`. It reads the setter key of the name from the chain before it, which only a
+    /// setter or deleter of a property is matched by, and does not read the object.
+    pub(super) fn add_write(&mut self, attribute: &'a ast::ExprAttribute) {
+        let (base, mut attributes) = attribute_chain(attribute);
+        if let Some(last) = attributes.last_mut() {
+            *last = setter_key(last);
+        }
+        match base {
+            Expr::Name(name) => self.push_read(&name.id, attributes, None, false, false),
+            _ => self.add_attributes(attributes.pop()),
+        }
+    }
+
+    fn push_read(
+        &mut self,
+        root: &Name,
+        attributes: Vec<Name>,
+        called: Option<Name>,
+        passed: bool,
+        reads_object: bool,
+    ) {
         let scope = &self.scopes[self.scope];
         if scope.kind == ScopeKind::Class
             && scope.bound.contains(root.as_str())
@@ -61,7 +89,7 @@ impl<'a> Walker<'_, '_> {
             owner: self.owner,
             root: root.clone(),
             attributes,
-            reads_object: !self.in_signature,
+            reads_object,
             called,
             passed,
         };
