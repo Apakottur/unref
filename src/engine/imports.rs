@@ -178,6 +178,7 @@ fn import_relative(
     for binding in references
         .bindings
         .values_mut()
+        .flatten()
         .chain(file_facts.lazy.values_mut().flatten())
     {
         if is_sibling(binding.module.as_deref(), binding.level) {

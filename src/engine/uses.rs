@@ -227,9 +227,13 @@ pub(super) fn find_uses(project: &Project, classes: &Classes) -> AllUses {
             let imported = references
                 .bindings
                 .get(root)
-                .and_then(|binding| binding.name.as_deref());
+                .into_iter()
+                .flatten()
+                .filter_map(|binding| binding.name.as_deref());
             if !typed_dict_names.contains(last)
-                && !imported.is_some_and(|name| typed_dict_names.contains(name))
+                && !imported
+                    .into_iter()
+                    .any(|name| typed_dict_names.contains(name))
             {
                 continue;
             }
@@ -297,7 +301,9 @@ fn passed_modules<'a>(project: &'a Project, parts: &[Name]) -> &'a [usize] {
         let rebound = references
             .bindings
             .get(last.as_str())
-            .is_some_and(|binding| {
+            .into_iter()
+            .flatten()
+            .any(|binding| {
                 imported_name(&project.names[file], binding).is_none_or(|name| name != full)
             });
         let defined = project
