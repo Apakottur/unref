@@ -6,8 +6,6 @@ Run with `uv run scripts/benchmark.py COMMAND`. Each command downloads the sourc
 
 - `tools`: the releases of unref and other dead code finders on PyPI, drawn as a bar chart in `assets/benchmark.svg`.
 - `compare BASE HEAD REPORT`: two unref binaries, written as a Markdown report that the CI posts on each PR.
-
-`download DIRECTORY` downloads the source ahead, for `compare --cpython DIRECTORY` to time on.
 """
 
 import contextlib
@@ -45,29 +43,16 @@ _CHART = Path(__file__).parent.parent / "assets" / "benchmark.svg"
 app = typer.Typer(add_completion=False)
 
 
-def _download(directory: Path) -> None:
-    """Download the source of CPython into a directory, which exists only once it holds all of the source."""
+@contextlib.contextmanager
+def _cpython() -> Generator[Path]:
+    """Download the source of CPython into a temporary directory."""
     url = f"https://codeload.github.com/python/cpython/tar.gz/refs/tags/{_CPYTHON_TAG}"
     print(f"Downloading CPython {_CPYTHON_TAG}...")
     response = httpx.get(url, follow_redirects=True, timeout=120)
     response.raise_for_status()
-    with (
-        tempfile.TemporaryDirectory(dir=directory.parent) as partial,
-        tarfile.open(fileobj=io.BytesIO(response.content)) as archive,
-    ):
-        archive.extractall(partial, filter="data")
-        next(Path(partial).iterdir()).rename(directory)
-
-
-@contextlib.contextmanager
-def _cpython(downloaded: Path | None = None) -> Generator[Path]:
-    """The source of CPython: the downloaded directory if it exists, or else a temporary one."""
-    if downloaded is not None and downloaded.is_dir():
-        yield downloaded.resolve()
-        return
-    with tempfile.TemporaryDirectory() as directory:
-        _download(Path(directory) / "cpython")
-        yield Path(directory) / "cpython"
+    with tempfile.TemporaryDirectory() as directory, tarfile.open(fileobj=io.BytesIO(response.content)) as archive:
+        archive.extractall(directory, filter="data")
+        yield next(Path(directory).iterdir())
 
 
 def _install(name: str, requirement: str, environment: Path) -> Path:
@@ -161,28 +146,16 @@ def tools() -> None:
 
 
 @app.command()
-def download(directory: Path) -> None:
-    """Download the source of CPython to DIRECTORY, for `compare --cpython DIRECTORY`."""
-    directory = directory.resolve()
-    directory.parent.mkdir(parents=True, exist_ok=True)
-    _download(directory)
-
-
-@app.command()
-def compare(base: Path, head: Path, report: Path, cpython: Path | None = None) -> None:
-    """
-    Time two unref binaries in turns, write the change from BASE to HEAD to REPORT, and fail if HEAD is too slow.
-
-    The source of CPython is downloaded unless `--cpython` names a directory that `download` wrote.
-    """
+def compare(base: Path, head: Path, report: Path) -> None:
+    """Time two unref binaries in turns, write the change from BASE to HEAD to REPORT, and fail if HEAD is too slow."""
     rows = []
     changed = False
     slowdown = None
-    with _cpython(cpython) as source:
+    with _cpython() as cpython:
         for name, options in {"Single core": ["--jobs", "1"], "Multi core": []}.items():
             print(f"Timing {name.lower()}...")
             commands = [[str(base.resolve()), *options], [str(head.resolve()), *options]]
-            base_median, head_median = _time(commands, source, _COMPARE_RUNS[name])
+            base_median, head_median = _time(commands, cpython, _COMPARE_RUNS[name])
             change = head_median / base_median - 1
             cell = f"{change:+.1%}"
             if abs(change) > _CHANGE_LIMIT:

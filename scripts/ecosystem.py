@@ -2,11 +2,9 @@
 """
 Compare the findings of two unref binaries on open source projects, as mypy_primer does for mypy.
 
-Run with `uv run scripts/ecosystem.py compare BASE HEAD REPORT`. It clones the latest commit of each project, runs
-both binaries on it with its own configuration, if any, and writes the findings that HEAD adds or removes as a
-Markdown report to REPORT. The CI posts this report on each PR.
-
-`clone DIRECTORY` clones the projects ahead, for `compare --projects DIRECTORY` to run on.
+Run with `uv run scripts/ecosystem.py BASE HEAD REPORT`. It clones the latest commit of each project, runs both
+binaries on it with its own configuration, if any, and writes the findings that HEAD adds or removes as a Markdown
+report to REPORT. The CI posts this report on each PR.
 """
 
 import tempfile
@@ -56,18 +54,9 @@ class _Run:
 
 
 def _clone(url: str, destination: Path) -> str:
-    """Clone the latest commit of a project, unless it is already cloned, and return its short SHA."""
-    if not destination.exists():
-        shpyx.run(["git", "clone", "--quiet", "--depth", "1", url, destination])
+    """Clone the latest commit of a project, and return its short SHA."""
+    shpyx.run(["git", "clone", "--quiet", "--depth", "1", url, destination])
     return shpyx.run(["git", "rev-parse", "--short", "HEAD"], exec_dir=destination).stdout.strip()
-
-
-def _clone_all(directory: Path) -> dict[str, str]:
-    """Clone the projects that DIRECTORY does not hold yet, and return the short SHA of each."""
-    print(f"Cloning {len(_PROJECTS)} projects...")
-    with ThreadPoolExecutor() as executor:
-        destinations = [directory / name for name in _PROJECTS]
-        return dict(zip(_PROJECTS, executor.map(_clone, _PROJECTS.values(), destinations), strict=True))
 
 
 def _run(binary: Path, project: Path) -> _Run:
@@ -139,29 +128,18 @@ def _unchanged(rows: list[tuple[str, str, str, _Run]]) -> str:
 
 
 @app.command()
-def clone(directory: Path) -> None:
-    """Clone the projects into DIRECTORY, for `compare --projects DIRECTORY`."""
-    directory.mkdir(parents=True, exist_ok=True)
-    _clone_all(directory.resolve())
-
-
-@app.command()
-def compare(base: Path, head: Path, report: Path, projects: Path | None = None) -> None:
-    """
-    Run two unref binaries on each project, and write the findings that HEAD adds or removes to REPORT.
-
-    The projects are cloned into a temporary directory, or into the one that `--projects` names, which can already
-    hold some of them.
-    """
+def compare(base: Path, head: Path, report: Path) -> None:
+    """Run two unref binaries on each project, and write the findings that HEAD adds or removes to REPORT."""
     base, head = base.resolve(), head.resolve()
-    with tempfile.TemporaryDirectory() as temporary:
-        directory = Path(temporary) if projects is None else projects.resolve()
-        directory.mkdir(parents=True, exist_ok=True)
-        shas = _clone_all(directory)
+    with tempfile.TemporaryDirectory() as directory:
+        projects = {name: Path(directory) / name for name in _PROJECTS}
+        print(f"Cloning {len(_PROJECTS)} projects...")
+        with ThreadPoolExecutor() as executor:
+            shas = dict(zip(_PROJECTS, executor.map(_clone, _PROJECTS.values(), projects.values()), strict=True))
         changed, unchanged = [], []
         for name, url in _PROJECTS.items():
             print(f"Checking {name}...")
-            project = directory / name
+            project = projects[name]
             head_run = _run(head, project)
             row = _row(name, url, shas[name], _run(base, project), head_run)
             if row is None:
