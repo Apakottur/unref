@@ -6,7 +6,7 @@ class Shell(cmd.Cmd):
     def do_greet(self, arg):
         return None
 
-    def complete_greet(self, text, line, begidx, endidx):
+    def complete_greet(self, text, line, begin, end):
         return []
 
     def help_greet(self):
