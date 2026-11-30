@@ -198,25 +198,21 @@ jobs:
           path: binary
           key: binary-${{ github.sha }}
 
-      # Shows the findings that the head adds or removes on open source projects. It never fails the job, not even
-      # when a project cannot be cloned.
-      - name: Compare the findings on open source projects
+      # Counts the instructions of the comparison.
+      - name: Install Valgrind
         if: github.event_name != 'push'
-        continue-on-error: true
-        run: python scripts/ecosystem.py binary/unref target/release/unref ecosystem.md
-
-      # Fails when the head is too slow, after it writes its report, which the next steps then still post.
-      - name: Compare the speed
-        if: github.event_name != 'push'
-        run: python scripts/benchmark.py compare binary/unref target/release/unref benchmark.md
-
-      - name: Write the report and the job summary
-        if: ${{ !cancelled() && github.event_name != 'push' }}
         run: |
-          for file in benchmark.md ecosystem.md; do
-            if [ -f "$file" ]; then cat "$file"; echo; fi
-          done > report.md
-          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends valgrind
+
+      # Fails when the head goes over a limit, after it writes its report, which the next steps then still post.
+      - name: Compare the findings, instructions, memory and time on open source projects
+        if: github.event_name != 'push'
+        run: python scripts/compare.py binary/unref target/release/unref --report report.md
+
+      - name: Write the job summary
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: if [ -f report.md ]; then cat report.md >> "$GITHUB_STEP_SUMMARY"; fi
 
       # This run has a read-only token, also for a pull request from a fork, so Publish Comparison posts the
       # report. The number tells it which pull request the report is for.

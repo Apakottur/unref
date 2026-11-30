@@ -1,11 +1,9 @@
 #!/usr/bin/env python
 """
-Time unref on the CPython codebase.
+Time the releases of unref and other dead code finders on PyPI on the CPython codebase.
 
-Run with `uv run scripts/benchmark.py COMMAND`. Each command downloads the source of CPython and times on it:
-
-- `tools`: the releases of unref and other dead code finders on PyPI, drawn as a bar chart in `assets/benchmark.svg`.
-- `compare BASE HEAD REPORT`: two unref binaries, written as a Markdown report that the CI posts on each PR.
+Run with `uv run scripts/benchmark.py`. It downloads the source of CPython, times each tool on it, and draws the
+times as a bar chart in `assets/benchmark.svg`.
 """
 
 import contextlib
@@ -31,12 +29,7 @@ _TOOLS = {
     "skylos": ("skylos==5.6.0", [".", "--no-upload", "--no-cache"]),
 }
 _RUNS = 5
-_COMPARE_RUNS = 15
 _TIME_LIMIT = 30.0
-# A change above this fraction is shown with a warning, red if slower and green if faster, as a big speedup can
-# mean that unref stopped doing some of its work. A slowdown above it on a single core fails the comparison, as
-# multi core times are too noisy on CI runners to judge.
-_CHANGE_LIMIT = 0.10
 _CHART = Path(__file__).parent.parent / "assets" / "benchmark.svg"
 
 app = typer.Typer(add_completion=False)
@@ -142,52 +135,6 @@ def tools() -> None:
     _CHART.parent.mkdir(exist_ok=True)
     _CHART.write_text(_chart(results))
     print(f"\nWrote {_CHART}")
-
-
-@app.command()
-def compare(base: Path, head: Path, report: Path) -> None:
-    """Time two unref binaries in turns, write the change from BASE to HEAD to REPORT, and fail if HEAD is too slow."""
-    rows = []
-    changed = False
-    slowdown = None
-    with _cpython() as cpython:
-        for name, options in {"Single core": ["--jobs", "1"], "Multi core": []}.items():
-            print(f"Timing {name.lower()}...")
-            commands = [[str(base.resolve()), *options], [str(head.resolve()), *options]]
-            base_median, head_median = _time(commands, cpython, _COMPARE_RUNS)
-            change = head_median / base_median - 1
-            cell = f"{change:+.1%}"
-            if abs(change) > _CHANGE_LIMIT:
-                changed = True
-                # GitHub colors text in Markdown only through its math, in which `%` starts a comment. The Markdown
-                # turns `\\%` into the `\%` that the math needs.
-                escaped = cell.replace("%", r"\\%")
-                color = "red" if change > 0 else "green"
-                cell = rf"⚠️ $\color{{{color}}}{{{escaped}}}$"
-                if options and change > 0:
-                    slowdown = change
-            rows.append(f"| {name} | {_label(base_median)} | {_label(head_median)} | {cell} |")
-
-    lines = ["## Performance", ""]
-    if changed:
-        lines += [f"⚠️ **Performance changed significantly**, by more than {_CHANGE_LIMIT:.0%}.", ""]
-    lines += [
-        f"Time to check CPython {_CPYTHON_TAG}: the median of {_COMPARE_RUNS} runs of each binary, run in turns.",
-        "",
-        "| Cores | Base | Head | Change |",
-        "| --- | --- | --- | --- |",
-        *rows,
-    ]
-    if slowdown is not None:
-        lines += [
-            "",
-            "> [!CAUTION]",
-            f"> unref is {slowdown:.1%} slower on a single core, over the limit of {_CHANGE_LIMIT:.0%}.",
-        ]
-    report.write_text("\n".join(lines) + "\n")
-    print("\n".join(lines))
-    if slowdown is not None:
-        raise typer.Exit(1)
 
 
 if __name__ == "__main__":

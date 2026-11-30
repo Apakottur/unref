@@ -13,6 +13,7 @@ atexit
 attrgetter
 attribs
 autodoc
+cachegrind
 capsys
 chunksize
 clippy
@@ -41,6 +42,7 @@ elif
 elts
 epub
 errorhandler
+execv
 fastapi
 feff
 fieldsets
@@ -79,6 +81,7 @@ manylinux
 marocchino
 maturin
 maxfail
+maxrss
 metaclass
 metaclasses
 metafunc
