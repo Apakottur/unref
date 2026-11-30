@@ -9,6 +9,7 @@ asgi
 asname
 asyncclick
 asyncio
+attrgetter
 attribs
 capsys
 chunksize
@@ -45,6 +46,7 @@ fromkeys
 fromlist
 frozenset
 getattr
+getattribute
 gitdir
 hasattr
 httpx
@@ -70,6 +72,7 @@ maxfail
 metaclass
 metaclasses
 metafunc
+methodcaller
 mimalloc
 mkdocstrings
 modifyitems
