@@ -67,6 +67,7 @@ jemalloc
 jemallocator
 kwarg
 kwonlyargs
+linkcheck
 longpaths
 lucide
 manylinux
