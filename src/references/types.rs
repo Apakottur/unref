@@ -234,6 +234,13 @@ pub(crate) struct Hints {
     /// dotted name of what it calls as it is written, such as `os.environ.setdefault`, and its leading
     /// positional arguments that are string literals.
     pub string_calls: FxHashSet<(String, Vec<String>)>,
+    /// The keyword arguments of the same calls that are string literals, each by the dotted name of
+    /// what the call calls as it is written, the keyword and its value.
+    pub string_keywords: FxHashSet<(String, String, String)>,
+    /// The first arguments of the same calls that are strings with values in them, such as
+    /// `f"{app}.urls"`, each by the dotted name of what the call calls as it is written, as the
+    /// pattern of the modules that they can name.
+    pub pattern_calls: FxHashSet<(String, ModulePattern)>,
     /// The calls of `config.from_object`, whose argument Flask reads the uppercase attributes of, each
     /// by the function that it is in, the dotted name of what it calls as it is written, such as
     /// `app.config.from_object`, and its argument.

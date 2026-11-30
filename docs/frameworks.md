@@ -146,9 +146,10 @@ configuration = ["docs/conf.py"]
 Enabled by default: yes.
 
 - In settings modules: module-level uppercase names, such as `DEBUG`.
-- In the module that `ROOT_URLCONF` names: `urlpatterns` and `handler400`, `handler403`, `handler404`,
-  `handler500`.
-- In modules that `include("...")` names: `urlpatterns` and `app_name`.
+- In the module that `ROOT_URLCONF` names, also in `override_settings(ROOT_URLCONF="...")`:
+  `urlpatterns` and `handler400`, `handler403`, `handler404`, `handler500`.
+- In modules that `include("...")` names, or that match an f-string such as `include(f"{app}.urls")`:
+  `urlpatterns` and `app_name`.
 - Module-level variables set to `get_wsgi_application()` or `get_asgi_application()`.
 - Subclasses of `AppConfig`, with their `ready` method and attributes such as `name`.
 - Subclasses of `Migration` named `Migration`, with their attributes such as `operations` and

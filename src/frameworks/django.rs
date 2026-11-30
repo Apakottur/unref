@@ -4,7 +4,9 @@
 //! `asgi.py`, those that the `settings` option of the `frameworks.django` table names, and the
 //! modules that they star import, such as a `base.py` of split settings. It reads `urlpatterns` and
 //! the error handlers, such as `handler404`, from the module that the `ROOT_URLCONF` setting names,
-//! and `urlpatterns` and `app_name` from each module that `include` names by a string. The server
+//! also in tests with `override_settings`, and `urlpatterns` and `app_name` from each module that
+//! `include` names by a string, or by an f-string, which names the modules that match its literal
+//! parts. The server
 //! loads the application that `get_wsgi_application()` or `get_asgi_application()` makes, by a
 //! dotted path. Django makes the subclasses of `AppConfig` of the installed applications, reads
 //! their attributes such as `name`, and calls their `ready` method. Its migration commands load the
@@ -54,6 +56,12 @@ const DJANGO_INCLUDES: [&str; 3] = [
     "django.urls.include",
     "django.urls.conf.include",
     "django.conf.urls.include",
+];
+/// `override_settings`, as `django.test` gives it out, and where it is defined, which can set
+/// `ROOT_URLCONF` in tests.
+const DJANGO_OVERRIDE_SETTINGS: [&str; 2] = [
+    "django.test.override_settings",
+    "django.test.utils.override_settings",
 ];
 /// The variables that Django reads from a module of URLs, and those that it reads from the module of
 /// the root URLs only, or from an included one only.
@@ -407,6 +415,7 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>) -> Django {
     let modules = |name: &str| by_name.get(name).into_iter().flatten().copied();
 
     let mut pending: Vec<usize> = Vec::new();
+    let mut root_urls = FxHashSet::default();
     let mut included_urls = FxHashSet::default();
     for (module, file) in files.iter().enumerate() {
         if !given.is_empty() && given.contains(&resolve(file.path)) {
@@ -423,6 +432,18 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>) -> Django {
                 }
                 [urls, ..] if resolves_to(&DJANGO_INCLUDES) => included_urls.extend(modules(urls)),
                 _ => {}
+            }
+        }
+        for (called, keyword, urls) in &file.hints.string_keywords {
+            if keyword == DJANGO_ROOT_URLCONF
+                && hierarchy.resolves_to(module, called, &DJANGO_OVERRIDE_SETTINGS)
+            {
+                root_urls.extend(modules(urls));
+            }
+        }
+        for (called, pattern) in &file.hints.pattern_calls {
+            if hierarchy.resolves_to(module, called, &DJANGO_INCLUDES) {
+                included_urls.extend(context.pattern_modules(module, pattern));
             }
         }
     }
@@ -443,7 +464,6 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>) -> Django {
         }
     }
 
-    let mut root_urls = FxHashSet::default();
     for &module in &settings {
         for definition in files[module].definitions {
             if definition.kind == Kind::Variable

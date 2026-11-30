@@ -6,22 +6,25 @@ use ruff_python_ast::{self as ast, Expr};
 
 use crate::definitions::{Unwrap, dotted_name};
 
+use super::dynamic_imports::string_pattern;
 use super::{ConfigObject, ScopeKind, Walker, WholeRead};
 
 /// The methods of a mapping that read every key.
 const WHOLE_METHODS: [&str; 3] = ["items", "keys", "values"];
 /// A hint for frameworks: the last names of the functions and methods whose string arguments a
 /// framework reads, which the walk keeps the calls of. They are Django's `include`, which names a
-/// module of URLs, and `os.environ.setdefault`, which can set `DJANGO_SETTINGS_MODULE`. The rules of
-/// Django, in `frameworks/django.rs`, check what each call resolves to.
-const FRAMEWORK_STRING_CALLS: [&str; 2] = ["include", "setdefault"];
+/// module of URLs, `os.environ.setdefault`, which can set `DJANGO_SETTINGS_MODULE`, and
+/// `override_settings`, which can set `ROOT_URLCONF`. The rules of Django, in
+/// `frameworks/django.rs`, check what each call resolves to.
+const FRAMEWORK_STRING_CALLS: [&str; 3] = ["include", "setdefault", "override_settings"];
 /// A hint for frameworks: the method of Flask's config that reads the uppercase attributes of an
 /// object, which the rules of Flask, in `frameworks/flask.rs`, check the instance of.
 const CONFIG_FROM_OBJECT: &str = "from_object";
 
 impl Walker<'_, '_> {
     /// Add a call of a function or method whose string arguments frameworks read, with its leading
-    /// positional arguments that are string literals.
+    /// positional arguments that are string literals, its keyword arguments that are, and the
+    /// pattern of its first argument if it is a string with values in it, such as an f-string.
     pub(super) fn add_string_call(&mut self, call: &ast::ExprCall) {
         // The last name is checked first, as most calls are of other functions.
         let mut func = &*call.func;
@@ -48,6 +51,15 @@ impl Walker<'_, '_> {
                 _ => None,
             })
             .collect();
+        for keyword in &call.arguments.keywords {
+            if let (Some(name), Expr::StringLiteral(literal)) = (&keyword.arg, &keyword.value) {
+                let value = literal.value.to_str().to_string();
+                (self.hints.string_keywords).insert((called.clone(), name.to_string(), value));
+            }
+        }
+        if let Some(pattern) = call.arguments.args.first().and_then(string_pattern) {
+            self.hints.pattern_calls.insert((called.clone(), pattern));
+        }
         self.hints.string_calls.insert((called, arguments));
     }
 

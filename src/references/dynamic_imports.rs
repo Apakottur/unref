@@ -139,6 +139,25 @@ impl Walker<'_, '_> {
     }
 }
 
+/// Get the pattern of the modules that a string with values in it names, written as an absolute module,
+/// as `f"{app}.urls"` names any module whose name ends with `.urls`. A string with no value in it, or
+/// with no literal part, gives none.
+pub(super) fn string_pattern(value: &Expr) -> Option<ModulePattern> {
+    let mut literals = vec![String::new()];
+    for part in string_parts(value) {
+        match part {
+            Part::Literal(literal) => literals.last_mut()?.push_str(&literal),
+            Part::Value(_) => literals.push(String::new()),
+        }
+    }
+    (literals.len() > 1 && literals.iter().any(|literal| !literal.is_empty())).then_some(
+        ModulePattern {
+            parts: literals,
+            level: 0,
+        },
+    )
+}
+
 /// Split a string into its parts, if it is built by an f-string, `+` or `%`, in order.
 fn string_parts(value: &Expr) -> Vec<Part<'_>> {
     match value {
