@@ -40,51 +40,14 @@ const CELERY_TASK_METHODS: [&str; 6] = [
     "after_return",
 ];
 
-/// The signals of Celery, with the method that connects the function it decorates as a receiver.
-const CELERY_SIGNALS: [&str; 34] = [
-    "celery.signals.before_task_publish",
-    "celery.signals.after_task_publish",
-    "celery.signals.task_received",
-    "celery.signals.task_prerun",
-    "celery.signals.task_postrun",
-    "celery.signals.task_success",
-    "celery.signals.task_retry",
-    "celery.signals.task_failure",
-    "celery.signals.task_internal_error",
-    "celery.signals.task_revoked",
-    "celery.signals.task_rejected",
-    "celery.signals.task_unknown",
-    "celery.signals.task_sent",
-    "celery.signals.celeryd_init",
-    "celery.signals.celeryd_after_setup",
-    "celery.signals.import_modules",
-    "celery.signals.worker_init",
-    "celery.signals.worker_before_create_process",
-    "celery.signals.worker_process_init",
-    "celery.signals.worker_process_shutdown",
-    "celery.signals.worker_ready",
-    "celery.signals.worker_shutdown",
-    "celery.signals.worker_shutting_down",
-    "celery.signals.heartbeat_sent",
-    "celery.signals.setup_logging",
-    "celery.signals.after_setup_logger",
-    "celery.signals.after_setup_task_logger",
-    "celery.signals.beat_init",
-    "celery.signals.beat_embedded_init",
-    "celery.signals.eventlet_pool_started",
-    "celery.signals.eventlet_pool_preshutdown",
-    "celery.signals.eventlet_pool_postshutdown",
-    "celery.signals.eventlet_pool_apply",
-    "celery.signals.user_preload_options",
-];
-const CELERY_SIGNAL_DECORATORS: [&str; 1] = ["connect"];
+/// The module of Celery's signals, each of whose `connect` method connects the function it decorates
+/// as a receiver.
+const CELERY_SIGNALS: &str = "celery.signals";
 
 /// The rules of Celery.
 pub(super) struct Celery {
     /// The applications.
     apps: Instances,
-    /// The signals.
-    signals: Instances,
 }
 
 impl Rules for Celery {
@@ -95,10 +58,6 @@ impl Rules for Celery {
             apps: Instances {
                 variables: CELERY_CURRENT_APP.map(String::from).into_iter().collect(),
                 locals,
-            },
-            signals: Instances {
-                variables: CELERY_SIGNALS.map(String::from).into_iter().collect(),
-                ..Instances::default()
             },
         }
     }
@@ -128,11 +87,24 @@ impl Rules for Celery {
         (definition.kind.is_function()
             && context.is_decorated(definition, module, &CELERY_SHARED_TASKS))
             || context.registers(definition, module, &self.apps, &[&CELERY_TASK_DECORATORS])
-            || context.registers(
-                definition,
-                module,
-                &self.signals,
-                &[&CELERY_SIGNAL_DECORATORS],
-            )
+            || (definition.kind.is_function()
+                && definition
+                    .decorators
+                    .iter()
+                    .any(|decorator| connects_signal(context, module, decorator)))
     }
+}
+
+/// Check whether a decorator is the `connect` method of a signal of Celery, such as
+/// `task_prerun.connect`.
+fn connects_signal(context: &Context, module: usize, decorator: &str) -> bool {
+    context
+        .hierarchy
+        .resolve(module, decorator)
+        .iter()
+        .any(|name| {
+            name.strip_prefix(CELERY_SIGNALS)
+                .and_then(|rest| rest.strip_prefix('.')?.strip_suffix(".connect"))
+                .is_some_and(|signal| !signal.contains('.'))
+        })
 }

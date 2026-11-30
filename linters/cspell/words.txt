@@ -13,7 +13,6 @@ atexit
 attrgetter
 attribs
 capsys
-celeryd
 chunksize
 clippy
 codegen
@@ -40,7 +39,6 @@ dynload
 elif
 elts
 errorhandler
-eventlet
 fastapi
 feff
 filterset
@@ -94,11 +92,8 @@ peekable
 platlib
 popitem
 posonlyargs
-postrun
-postshutdown
 prek
 prerun
-preshutdown
 profdata
 profraw
 purelib
