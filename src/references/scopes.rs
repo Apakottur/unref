@@ -4,7 +4,9 @@
 use ruff_python_ast::Expr;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{Binding, ImportedRead, Index, ModulePattern, Read, Receiver, Walker, WholeRead};
+use super::{
+    Binding, Bindings, ImportedRead, Index, ModulePattern, Read, Receiver, Walker, WholeRead,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ScopeKind {
@@ -26,7 +28,7 @@ pub(super) struct Scope {
     /// The names that the scope declares `nonlocal`.
     pub(super) nonlocal_names: FxHashSet<String>,
     /// The names that the scope imports, each with what it stands for.
-    pub(super) imports: FxHashMap<String, Binding>,
+    pub(super) imports: Bindings,
     /// In a function, the functions and classes that it defines, by their name, each with its index
     /// in the definitions of the module. A scope nested in it passes up those that it defines by a
     /// name that is not local to it, such as one declared `nonlocal`.
@@ -140,7 +142,11 @@ impl Walker<'_, '_> {
         let mut scope = self.scope;
         while scope != 0 {
             let found = &self.scopes[scope];
-            if let Some(binding) = found.imports.get(name) {
+            if let Some(binding) = found
+                .imports
+                .get(name)
+                .and_then(|bindings| bindings.first())
+            {
                 return Some(binding);
             }
             if found.bound.contains(name) {
@@ -258,7 +264,10 @@ impl Walker<'_, '_> {
         for (name, binding) in statement {
             self.bind(&name);
             let binder = self.binder;
-            self.scopes[binder].imports.entry(name).or_insert(binding);
+            let bindings = self.scopes[binder].imports.entry(name).or_default();
+            if !bindings.contains(&binding) {
+                bindings.push(binding);
+            }
         }
     }
 
@@ -313,7 +322,7 @@ impl Walker<'_, '_> {
                         .insert((read.owner, pattern.clone()));
                 }
             }
-            if let Some(binding) = self.scopes[inner].imports.get(root) {
+            if let Some(bindings) = self.scopes[inner].imports.get(root) {
                 // A read of a name that is not local, at the module or declared `global`, is also a
                 // read of the name of the enclosing scope, without reading the object, as another
                 // binding of the name, such as a fallback in an `except ImportError`, can be the one
@@ -336,14 +345,16 @@ impl Walker<'_, '_> {
                         .attributes
                         .extend(names.map(|name| (read.owner, name)));
                 }
-                self.references.imported_reads.insert(ImportedRead {
-                    owner: read.owner,
-                    binding: binding.clone(),
-                    attributes: read.attributes,
-                    reads_object: read.reads_object,
-                    called: read.called,
-                    passed: read.passed,
-                });
+                for binding in bindings {
+                    self.references.imported_reads.insert(ImportedRead {
+                        owner: read.owner,
+                        binding: binding.clone(),
+                        attributes: read.attributes.clone(),
+                        reads_object: read.reads_object,
+                        called: read.called.clone(),
+                        passed: read.passed,
+                    });
+                }
             } else if local_names.contains(read.root.as_str()) {
                 for &index in defined.get(read.root.as_str()).into_iter().flatten() {
                     self.references.local_reads.insert((read.owner, index));

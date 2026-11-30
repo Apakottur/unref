@@ -13,6 +13,10 @@ pub(crate) struct Binding {
     pub name: Option<String>,
 }
 
+/// The names that a scope imports, each with what it stands for. A name is bound to each module or
+/// name that it is imported from, as by an import and its fallback in an `except ImportError`.
+pub(crate) type Bindings = FxHashMap<String, Vec<Binding>>;
+
 /// A definition of a module, by its index in the definitions of the module, in the order of the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Index(pub u32);
@@ -173,10 +177,10 @@ pub(crate) struct References {
     /// Whether the module defines `__all__`.
     pub has_all: bool,
     /// The names that the module imports at its top level, each with what it stands for.
-    pub bindings: FxHashMap<String, Binding>,
+    pub bindings: Bindings,
     /// The names that the functions of the module import, by the index of the function in the
     /// definitions of the module, each with what it stands for.
-    pub local_bindings: FxHashMap<Index, FxHashMap<String, Binding>>,
+    pub local_bindings: FxHashMap<Index, Bindings>,
     /// The variables of the module that are assigned a dotted name at its top level, such as `Base =
     /// logging.Handler`, each with the dotted names that it is assigned as they are written, without
     /// their type arguments.
