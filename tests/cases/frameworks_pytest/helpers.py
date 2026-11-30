@@ -38,3 +38,11 @@ def fixture(function):
 @fixture
 def not_a_fixture():  # expect: 5 [unused-function]
     pass
+
+
+# pytest reads `pytest_plugins` from any module that it loads as a plugin, at the top level only.
+pytest_plugins = ["plugin"]
+
+
+class NotAPlugin:  # expect: 7 [unused-class]
+    pytest_plugins = ["plugin"]  # expect: 5 [unused-attribute] transitive

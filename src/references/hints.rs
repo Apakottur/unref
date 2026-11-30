@@ -15,6 +15,10 @@ const WHOLE_METHODS: [&str; 3] = ["items", "keys", "values"];
 /// module of URLs, and `os.environ.setdefault`, which can set `DJANGO_SETTINGS_MODULE`. The rules of
 /// Django, in `frameworks/django.rs`, check what each call resolves to.
 const FRAMEWORK_STRING_CALLS: [&str; 2] = ["include", "setdefault"];
+/// A hint for frameworks: the last names of the functions and methods that can change the settings of
+/// Django by their keyword arguments, `override_settings`, `modify_settings` and `settings.configure`.
+/// The rules of Django check what each call resolves to.
+const SETTINGS_CALLS: [&str; 3] = ["override_settings", "modify_settings", "configure"];
 /// A hint for frameworks: the method of Flask's config that reads the uppercase attributes of an
 /// object, which the rules of Flask, in `frameworks/flask.rs`, check the instance of.
 const CONFIG_FROM_OBJECT: &str = "from_object";
@@ -52,6 +56,38 @@ impl Walker<'_, '_> {
             })
             .collect();
         self.hints.string_calls.insert((called, arguments));
+    }
+
+    /// Add a string literal that is a dotted name, if it is at the top level of the module.
+    pub(super) fn add_dotted_string(&mut self, literal: &ast::ExprStringLiteral) {
+        if self.owner.is_none() {
+            let value = literal.value.to_str();
+            if is_dotted_name(value) {
+                self.hints.dotted_strings.insert(value.to_string());
+            }
+        }
+    }
+
+    /// Add a call that can change the settings of Django, with the dotted names in the string literals
+    /// of its keyword arguments, in lists and dictionaries among them.
+    pub(super) fn add_settings_call(&mut self, call: &ast::ExprCall) {
+        let last = match &*call.func {
+            Expr::Name(name) => name.id.as_str(),
+            Expr::Attribute(attribute) => attribute.attr.as_str(),
+            _ => return,
+        };
+        if !SETTINGS_CALLS.contains(&last) {
+            return;
+        }
+        let mut strings = Vec::new();
+        for keyword in &call.arguments.keywords {
+            dotted_strings(&keyword.value, &mut strings);
+        }
+        if !strings.is_empty()
+            && let Some(called) = dotted_name(&call.func, Unwrap::Call)
+        {
+            self.hints.settings_calls.insert((called, strings));
+        }
     }
 
     /// Add a call of `config.from_object`, such as `app.config.from_object(Config)`, with its argument.
@@ -273,4 +309,45 @@ fn reader_name(func: &Expr) -> Option<String> {
         return Some(format!("{class}().{}", attribute.attr));
     }
     dotted_name(func, Unwrap::Call)
+}
+
+/// Find the string literals that are dotted names in an expression, and in the elements, keys and
+/// values of the lists, tuples, sets and dictionaries in it.
+fn dotted_strings(expr: &Expr, strings: &mut Vec<String>) {
+    match expr {
+        Expr::StringLiteral(literal) => {
+            let value = literal.value.to_str();
+            if is_dotted_name(value) {
+                strings.push(value.to_string());
+            }
+        }
+        Expr::List(ast::ExprList { elts, .. })
+        | Expr::Tuple(ast::ExprTuple { elts, .. })
+        | Expr::Set(ast::ExprSet { elts, .. }) => {
+            for element in elts {
+                dotted_strings(element, strings);
+            }
+        }
+        Expr::Dict(dict) => {
+            for item in dict {
+                if let Some(key) = &item.key {
+                    dotted_strings(key, strings);
+                }
+                dotted_strings(&item.value, strings);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Check whether a string is a dotted name of two names or more, such as `app.middleware.Timing`.
+fn is_dotted_name(value: &str) -> bool {
+    value.contains('.')
+        && value.split('.').all(|part| {
+            let mut chars = part.chars();
+            chars
+                .next()
+                .is_some_and(|first| first == '_' || first.is_alphabetic())
+                && chars.all(|char| char == '_' || char.is_alphanumeric())
+        })
 }

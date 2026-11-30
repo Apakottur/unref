@@ -6,7 +6,10 @@
 //! the error handlers, such as `handler404`, from the module that the `ROOT_URLCONF` setting names,
 //! and `urlpatterns` and `app_name` from each module that `include` names by a string. The server
 //! loads the application that `get_wsgi_application()` or `get_asgi_application()` makes, by a
-//! dotted path. Django makes the subclasses of `AppConfig` of the installed applications, reads
+//! dotted path. Django imports the classes and functions that the strings of a settings module name
+//! by their dotted paths, such as those of `MIDDLEWARE`, `AUTHENTICATION_BACKENDS` and `LOGGING`, and
+//! those that the keyword arguments of `override_settings`, `modify_settings` and `settings.configure`
+//! name. Django makes the subclasses of `AppConfig` of the installed applications, reads
 //! their attributes such as `name`, and calls their `ready` method. Its migration commands load the
 //! class named `Migration` of a migration module, a subclass of `Migration`, and read its
 //! attributes, such as `operations`.
@@ -23,9 +26,13 @@
 //! request, such as `get`. The `FilterSet` of `django-filter` reads its filters, the attributes set
 //! to an instance of a filter class, and its inner `Meta` class.
 //!
+//! A field class registers the lookups and transforms that its `register_lookup` decorates, by their
+//! `lookup_name`. Django compiles a lookup or an expression with its `as_sql` method, or with the
+//! `as_<vendor>` method of the database, such as `as_postgresql`.
+//!
 //! `manage.py` runs the class named `Command` of a module of a `management/commands` package whose
-//! name does not start with `_`, a subclass of `BaseCommand`, and calls the methods of a command such
-//! as `handle`. Django loads the template libraries of the `templatetags` packages by their
+//! name does not start with `_`, whatever its base, and calls the methods of a command such as
+//! `handle`. Django loads the template libraries of the `templatetags` packages by their
 //! `register` variable, a `Library()`, whose decorators, such as `filter` and `simple_tag`, register
 //! the tags and filters that templates use by their names. A signal calls the receivers that its
 //! `receiver` decorator connects.
@@ -46,6 +53,15 @@ use super::{
 /// which `startproject` sets it with.
 const DJANGO_SETTINGS_VARIABLE: &str = "DJANGO_SETTINGS_MODULE";
 const OS_ENVIRON_SETDEFAULT: [&str; 1] = ["os.environ.setdefault"];
+/// The functions that change the settings of Django by their keyword arguments, as `django.test` gives
+/// them out, where they are defined, and `configure` of the settings.
+const DJANGO_SETTINGS_CALLS: [&str; 5] = [
+    "django.test.override_settings",
+    "django.test.utils.override_settings",
+    "django.test.modify_settings",
+    "django.test.utils.modify_settings",
+    "django.conf.settings.configure",
+];
 /// The setting that names the module of the root URLs.
 const DJANGO_ROOT_URLCONF: &str = "ROOT_URLCONF";
 /// `include`, which names a module of URLs, as `django.urls` gives it out, where it is defined, and as
@@ -165,6 +181,27 @@ const DJANGO_VIEW_ENDS: [&str; 1] = ["View"];
 const DJANGO_FILTER: &str = "django_filters";
 const DJANGO_FILTER_SETS: [&str; 1] = ["FilterSet"];
 const DJANGO_FILTERS: [&str; 1] = ["Filter"];
+/// The decorator of a field class that registers a lookup or a transform.
+const DJANGO_REGISTER_LOOKUP: &str = ".register_lookup";
+/// The ends of the names of Django's lookups and expressions, and the modules that hold the others,
+/// such as `django.db.models.lookups.IContains`, with their attributes and methods that Django reads
+/// and calls.
+const DJANGO_EXPRESSION_ENDS: [&str; 5] =
+    ["Lookup", "Transform", "Func", "Expression", "Aggregate"];
+const DJANGO_EXPRESSION_MODULES: [&str; 4] = [
+    "django.db.models.lookups",
+    "django.db.models.expressions",
+    "django.db.models.functions",
+    "django.db.models.aggregates",
+];
+const DJANGO_EXPRESSION_ATTRIBUTES: [&str; 1] = ["lookup_name"];
+const DJANGO_EXPRESSION_METHODS: [&str; 5] = [
+    "as_sql",
+    "as_postgresql",
+    "as_mysql",
+    "as_sqlite",
+    "as_oracle",
+];
 
 /// `BaseCommand`, as `django.core.management` gives it out, and where it and its subclasses that make
 /// commands of applications and labels are defined, with the attributes and methods of a command that
@@ -223,6 +260,9 @@ pub(super) struct Django {
     included_urls: FxHashSet<usize>,
     /// The template libraries.
     libraries: Instances,
+    /// The dotted names of the objects that the settings name by strings, through the modules of the
+    /// project.
+    named: FxHashSet<String>,
 }
 
 impl Rules for Django {
@@ -246,17 +286,29 @@ impl Rules for Django {
     /// Check whether Django or a server reads or calls a definition by itself.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
         let name = definition.name.as_str();
+        if !self.named.is_empty()
+            && self
+                .named
+                .contains(&context.dotted_name(module, &definition.qualified_name))
+        {
+            return true;
+        }
         if let Some(class) = context.class_name(definition, module) {
             return uses_member(context, definition, module, class);
         }
         if definition.kind == Kind::Class {
+            if definition
+                .decorators
+                .iter()
+                .any(|decorator| decorator.ends_with(DJANGO_REGISTER_LOOKUP))
+            {
+                return true;
+            }
             return definition.owner.is_none()
                 && (context.inherits(module, name, &DJANGO_APP_CONFIGS)
                     || (name == DJANGO_MIGRATION_CLASS
                         && context.inherits(module, name, &DJANGO_MIGRATIONS))
-                    || (name == DJANGO_COMMAND_CLASS
-                        && is_command_module(context.path(module))
-                        && context.inherits(module, name, &DJANGO_COMMANDS)));
+                    || (name == DJANGO_COMMAND_CLASS && is_command_module(context.path(module))));
         }
         if definition.kind.is_function() {
             return context.is_decorated(definition, module, &DJANGO_RECEIVERS)
@@ -307,8 +359,7 @@ fn uses_member(context: &Context, definition: &Definition, module: usize, class:
             }
             (DJANGO_APP_CONFIG_ATTRIBUTES.contains(&name)
                 && context.inherits(module, class, &DJANGO_APP_CONFIGS))
-                || (DJANGO_COMMAND_ATTRIBUTES.contains(&name)
-                    && context.inherits(module, class, &DJANGO_COMMANDS))
+                || (DJANGO_COMMAND_ATTRIBUTES.contains(&name) && is_command(context, module, class))
                 || (DJANGO_MIGRATION_ATTRIBUTES.contains(&name)
                     && context.inherits(module, class, &DJANGO_MIGRATIONS))
                 || (context.calls_end(definition, module, "django", &DJANGO_FIELDS)
@@ -318,12 +369,13 @@ fn uses_member(context: &Context, definition: &Definition, module: usize, class:
                     && is_filter_set(context, module, class))
                 || (context.inherits(module, class, &DJANGO_MODELS)
                     && is_default_manager(context, definition, module))
+                || (DJANGO_EXPRESSION_ATTRIBUTES.contains(&name)
+                    && is_expression(context, module, class))
         }
         Kind::Method => {
             (DJANGO_APP_CONFIG_METHODS.contains(&name)
                 && context.inherits(module, class, &DJANGO_APP_CONFIGS))
-                || (DJANGO_COMMAND_METHODS.contains(&name)
-                    && context.inherits(module, class, &DJANGO_COMMANDS))
+                || (DJANGO_COMMAND_METHODS.contains(&name) && is_command(context, module, class))
                 || (DJANGO_MODEL_METHODS.contains(&name)
                     && context.inherits(module, class, &DJANGO_MODELS))
                 || (DJANGO_MANAGER_METHODS.contains(&name)
@@ -331,9 +383,18 @@ fn uses_member(context: &Context, definition: &Definition, module: usize, class:
                 || (name.starts_with(DJANGO_CLEAN_PREFIX)
                     && context.inherits(module, class, &DJANGO_FORMS))
                 || (HTTP_METHODS.contains(&name) && is_view(context, module, class))
+                || (DJANGO_EXPRESSION_METHODS.contains(&name)
+                    && is_expression(context, module, class))
         }
         _ => false,
     }
+}
+
+/// Check whether a class of a module is a command: a subclass of `BaseCommand`, or the class named
+/// `Command` of a module of commands, whatever its base, such as a built-in command.
+fn is_command(context: &Context, module: usize, class: &str) -> bool {
+    context.inherits(module, class, &DJANGO_COMMANDS)
+        || (class == DJANGO_COMMAND_CLASS && is_command_module(context.path(module)))
 }
 
 /// Check whether a file is a module of commands of `manage.py`: a module of a `management/commands`
@@ -376,6 +437,14 @@ fn is_view(context: &Context, module: usize, class: &str) -> bool {
         || context.inherits_end(module, class, DJANGO_GENERIC_VIEWS, &DJANGO_VIEW_ENDS)
 }
 
+/// Check whether a class of a module is a lookup or an expression of Django.
+fn is_expression(context: &Context, module: usize, class: &str) -> bool {
+    context.inherits_end(module, class, "django", &DJANGO_EXPRESSION_ENDS)
+        || DJANGO_EXPRESSION_MODULES
+            .iter()
+            .any(|package| context.inherits_end(module, class, package, &[""]))
+}
+
 /// Check whether an attribute of a model of a module is its default manager: the first attribute of
 /// the model that is set to a manager.
 fn is_default_manager(context: &Context, attribute: &Definition, module: usize) -> bool {
@@ -408,7 +477,13 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>) -> Django {
 
     let mut pending: Vec<usize> = Vec::new();
     let mut included_urls = FxHashSet::default();
+    let mut strings: FxHashSet<&str> = FxHashSet::default();
     for (module, file) in files.iter().enumerate() {
+        for (called, names) in &file.hints.settings_calls {
+            if hierarchy.resolves_to(module, called, &DJANGO_SETTINGS_CALLS) {
+                strings.extend(names.iter().map(String::as_str));
+            }
+        }
         if !given.is_empty() && given.contains(&resolve(file.path)) {
             pending.push(module);
         }
@@ -445,6 +520,13 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>) -> Django {
 
     let mut root_urls = FxHashSet::default();
     for &module in &settings {
+        strings.extend(
+            files[module]
+                .hints
+                .dotted_strings
+                .iter()
+                .map(String::as_str),
+        );
         for definition in files[module].definitions {
             if definition.kind == Kind::Variable
                 && is_top_level(definition)
@@ -455,10 +537,16 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>) -> Django {
             }
         }
     }
+    // A string that names nothing in the project, such as a class of Django, matches no definition.
+    let mut named = FxHashSet::default();
+    for string in strings {
+        named.extend(hierarchy.resolver().project_aliases(string).iter().cloned());
+    }
     Django {
         settings,
         root_urls,
         included_urls,
         libraries: Instances::default(),
+        named,
     }
 }
