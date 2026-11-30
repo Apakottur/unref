@@ -10,7 +10,7 @@ use crate::definitions::{
     decorator_names, dotted_name,
 };
 
-use super::dynamic_imports::StringImport;
+use super::dynamic_imports::{StringImport, string_name};
 use super::scopes::{Scope, ScopeKind};
 use super::type_strings::typing_name;
 use super::{Binding, Index, Read, Walker};
@@ -175,6 +175,13 @@ impl<'a> Walker<'_, '_> {
                         .insert(target.id.to_string(), pattern);
                 }
                 None => {}
+            }
+            if self.scopes[binder].kind == ScopeKind::Function {
+                let names = &mut self.scopes[binder].string_names;
+                match string_name(value) {
+                    Some(name) => names.insert(target.id.to_string(), name),
+                    None => names.remove(target.id.as_str()),
+                };
             }
         }
         for target in targets {

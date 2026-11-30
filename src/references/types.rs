@@ -38,6 +38,10 @@ impl Index {
 /// runs when the module is imported.
 pub(crate) type Owner = Option<Index>;
 
+/// What stands between the literal parts of a name that is built when the code runs, such as
+/// `visit_` in `getattr(self, f"visit_{kind}")`, which reads each name that holds the parts in order.
+pub(crate) const NAME_GAP: char = '\0';
+
 /// A read of a name, or of a chain of attributes that starts with one (`package.module.name`).
 ///
 /// The names are kept as the syntax tree holds them, which copies a long name without allocating.

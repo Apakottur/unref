@@ -4,6 +4,7 @@ mod class_members;
 mod findings;
 mod graph;
 mod imports;
+mod name_patterns;
 mod roots;
 mod uses;
 
@@ -30,6 +31,7 @@ use class_members::Classes;
 use findings::{findings, transitive_definitions};
 use graph::Graph;
 use imports::{import_siblings, is_external, is_external_import, search_path};
+use name_patterns::expand_name_patterns;
 use roots::find_roots;
 use uses::{AllUses, Uses, find_uses};
 
@@ -136,7 +138,7 @@ pub(crate) fn find_unused(
         definition_files.extend(std::iter::repeat_n(index, file_definitions.len()));
         definitions.extend(file_definitions);
     }
-    let project = Project {
+    let mut project = Project {
         files,
         facts,
         names,
@@ -165,6 +167,9 @@ pub(crate) fn find_unused(
     // whichever of the phases below asks first.
     timings.end("symbols and class hierarchy");
     let classes = Classes::new(&project, &hierarchy);
+    let mut facts = std::mem::take(&mut project.facts);
+    expand_name_patterns(&mut facts, &project, &classes);
+    project.facts = facts;
     timings.end("TypedDict and enum attributes, classes");
 
     let file_definitions: Vec<ProjectFile> = (0..project.files.len())
