@@ -81,6 +81,16 @@ Enabled by default: yes.
   `Column`, `relationship` and the like.
 - Anywhere: functions with `event.listens_for`, `validates`, `reconstructor` or `declared_attr`.
 
+## `alembic`
+
+Enabled by default: yes.
+
+- In migration scripts: `revision`, `down_revision`, `branch_labels`, `depends_on`, and the functions
+  `upgrade`, `downgrade`, `upgrade_<name>` and `downgrade_<name>`.
+
+The migration scripts are the files under the `versions` directory of a script directory: a directory
+with `env.py` and `script.py.mako`, as `alembic init` makes it.
+
 ## `fastapi`
 
 Enabled by default: yes.

@@ -81,6 +81,7 @@ mimalloc
 mkdocstrings
 modifyitems
 monkeypatch
+multidb
 musllinux
 mypy
 mysite
@@ -112,6 +113,7 @@ readall
 readinto
 readlines
 reconstructor
+repr
 restx
 rfind
 Rozantsev

@@ -12,6 +12,7 @@
 //! do not apply is not made, so it does no work. To add a framework, add a module for it here, a
 //! variant with its name to `frameworks!` in `models.rs`, and an arm that makes it to `make`.
 
+mod alembic;
 mod celery;
 mod click;
 mod dataclasses;
@@ -136,6 +137,7 @@ fn make(framework: Framework, context: &Context, settings: &Settings) -> Box<dyn
         Framework::Pydantic => Box::new(pydantic::Pydantic::new(context, settings)),
         Framework::Dataclasses => Box::new(dataclasses::Dataclasses::new(context, settings)),
         Framework::Sqlalchemy => Box::new(sqlalchemy::Sqlalchemy::new(context, settings)),
+        Framework::Alembic => Box::new(alembic::Alembic::new(context, settings)),
         Framework::Fastapi => Box::new(fastapi::Fastapi::new(context, settings)),
         Framework::Flask => Box::new(flask::Flask::new(context, settings)),
         Framework::FlaskRestful => Box::new(flask_restful::FlaskRestful::new(context, settings)),
