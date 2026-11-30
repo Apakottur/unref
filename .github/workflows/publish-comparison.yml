@@ -1,8 +1,8 @@
 name: Publish Comparison
 
-# Posts the report of the comparison with main on its pull request, also on one from a fork, whose CI run has a
-# read-only token. This workflow has write access, so it never checks out or runs code of the pull request, and
-# treats the report and the number of its artifact as untrusted.
+# Writes the report of the comparison with main in the description of its pull request, also of one from a fork,
+# whose CI run has a read-only token. This workflow has write access, so it never checks out or runs code of the
+# pull request, and treats the report and the number of its artifact as untrusted.
 on:
   workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [CI]
@@ -11,8 +11,8 @@ on:
 permissions: {}
 
 jobs:
-  comment:
-    name: Comment on the pull request
+  describe:
+    name: Write the report in the description
     if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-latest
     permissions:
@@ -29,7 +29,7 @@ jobs:
           github-token: ${{ github.token }}
 
       # A run of a fork could name any pull request, so its number must be one whose head is the head of the run.
-      # A newer push to the pull request skips the comment, as the run of that push posts its own.
+      # A newer push to the pull request skips the report, as the run of that push writes its own.
       - name: Check the pull request number
         id: pr
         env:
@@ -50,11 +50,37 @@ jobs:
           fi
           echo "number=$number" >> "$GITHUB_OUTPUT"
 
-      - name: Comment on the pull request
+      # The report replaces the one of an earlier run, which is between the markers, and else goes at the end. The
+      # markers are removed from the report, so that it cannot end its own section early. A description on GitHub
+      # holds at most 65536 characters, so a report that does not fit is replaced with a link to the run.
+      - name: Write the report in the description
         if: steps.pr.outputs.number != ''
-        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
-        with:
-          header: compare
-          number_force: ${{ steps.pr.outputs.number }}
-          path: ${{ runner.temp }}/compare/report.md
-          ignore_empty: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ steps.pr.outputs.number }}
+          REPORT_FILE: ${{ runner.temp }}/compare/report.md
+          BODY_FILE: ${{ runner.temp }}/compare/body.md
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          if [ ! -s "$REPORT_FILE" ]; then
+            echo "The run has no report"
+            exit 0
+          fi
+          gh api "repos/$REPO/pulls/$NUMBER" --jq '.body // ""' > "$BODY_FILE"
+          jq -n --rawfile body "$BODY_FILE" --rawfile report "$REPORT_FILE" --arg url "$RUN_URL" '
+            "<!-- unref-report:start -->" as $start
+            | "<!-- unref-report:end -->" as $end
+            | def trim: sub("^\\s+"; "") | sub("\\s+$"; "");
+            ($body | split($start)) as $parts
+            | (($parts[0] // "") | trim) as $before
+            | ($parts[1:] | join($start) | split($end) | .[1:] | join($end) | sub("\\s+$"; "")) as $after
+            | def described:
+                [$before, "\($start)\n\n\(.)\n\n\($end)"] | map(select(. != "")) | join("\n\n") | . + $after;
+            ($report | split($start) | join("") | split($end) | join("") | trim | described)
+            | if length > 65000 then
+                "## Comparison\n\nThe report does not fit in the description. See the [summary of the run](\($url))."
+                | described
+              end
+            | {body: .}
+          ' | gh api --method PATCH "repos/$REPO/pulls/$NUMBER" --input - --silent

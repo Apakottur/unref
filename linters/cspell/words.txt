@@ -117,6 +117,7 @@ PYTHONPATH
 pytype
 pyvenv
 queryset
+rawfile
 readall
 readinto
 readlines
