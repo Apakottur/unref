@@ -148,8 +148,9 @@ Enabled by default: yes.
 - In Sphinx's configuration files: module-level variables not starting with `_`, and the `setup` and
   `linkcode_resolve` functions.
 
-The configuration files are each `conf.py` that sets `project`, `extensions` or `html_theme`, or those that
-`configuration` names. A table turns the rules on:
+The configuration files are each `conf.py` that sets a common Sphinx setting, such as `project`,
+`extensions` or `exclude_patterns`, or one starting with `html_`, `latex_`, `linkcheck_`, `epub_`, `autodoc_`
+or `intersphinx_`, or those that `configuration` names. A table turns the rules on:
 
 ```toml
 [tool.unref.frameworks.sphinx]
