@@ -146,6 +146,9 @@ configuration = ["docs/conf.py"]
 Enabled by default: yes.
 
 - In settings modules: module-level uppercase names, such as `DEBUG`.
+- Classes and functions that a dotted string names in a settings module, or in the keyword arguments of
+  `override_settings`, `modify_settings` and `settings.configure`, such as
+  `MIDDLEWARE = ["app.middleware.Timing"]`.
 - In the module that `ROOT_URLCONF` names: `urlpatterns` and `handler400`, `handler403`, `handler404`,
   `handler500`.
 - In modules that `include("...")` names: `urlpatterns` and `app_name`.
