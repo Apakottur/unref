@@ -245,6 +245,19 @@ pub(crate) struct Hints {
     /// The variables that are assigned a list display, such as `handlers = []`, by the function that
     /// they are in and their name.
     pub lists: FxHashSet<(Owner, String)>,
+    /// The strings that name members of a class or of its instances, by the class that they are in:
+    /// those of the options of Django's admin, such as `list_display = ["name"]`, and the `method`
+    /// argument of a filter of `django-filter`, such as `name = CharFilter(method="filter_name")`.
+    pub class_strings: FxHashSet<(Index, ClassString)>,
+}
+
+/// A string of a class body that names a member, with where it is written.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ClassString {
+    /// In an option of Django's admin, such as `list_display`.
+    AdminOption(String),
+    /// In the `method` argument of a call, such as `CharFilter(method="filter_name")`.
+    Method(String),
 }
 
 /// What `config.from_object` of Flask is given: a dotted name as it is written, such as `Config` or

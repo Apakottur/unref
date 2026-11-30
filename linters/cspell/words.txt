@@ -41,6 +41,7 @@ elts
 errorhandler
 fastapi
 feff
+fieldsets
 filterset
 fnmatch
 fnmatchcase
@@ -55,6 +56,7 @@ gitdir
 hasattr
 httpx
 ignorelist
+inlines
 isatty
 isdisjoint
 isenabled

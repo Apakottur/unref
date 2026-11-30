@@ -163,8 +163,13 @@ Enabled by default: yes.
 - Template tags and filters of `register.filter`, `register.simple_tag` and the like, of a module-level
   `Library()`, and a module-level `register` variable set to one.
 - Functions with `receiver`.
-- In filter sets of `django-filter`: filters, such as `django_filters.CharFilter(...)`, and the `Meta`
-  class with its options.
+- In filter sets of `django-filter`: filters, such as `django_filters.CharFilter(...)`, the `Meta`
+  class with its options, and the methods that `method="..."` of a filter names, in the filter set or
+  its bases.
+- In the admin's classes, such as `ModelAdmin` and `TabularInline`: options such as `list_display`,
+  methods with `@admin.display` or `@admin.action`, and the methods that the strings of `list_display`,
+  `readonly_fields`, `actions` and the like name. Those strings also name members of models, matched by
+  name.
 
 The settings modules are those that `os.environ.setdefault("DJANGO_SETTINGS_MODULE", ...)` names, those
 that `settings` names, and the modules they star import. A table turns the rules on:

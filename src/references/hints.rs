@@ -6,7 +6,7 @@ use ruff_python_ast::{self as ast, Expr};
 
 use crate::definitions::{Unwrap, dotted_name};
 
-use super::{ConfigObject, ScopeKind, Walker, WholeRead};
+use super::{ClassString, ConfigObject, ScopeKind, Walker, WholeRead};
 
 /// The methods of a mapping that read every key.
 const WHOLE_METHODS: [&str; 3] = ["items", "keys", "values"];
@@ -18,6 +18,22 @@ const FRAMEWORK_STRING_CALLS: [&str; 2] = ["include", "setdefault"];
 /// A hint for frameworks: the method of Flask's config that reads the uppercase attributes of an
 /// object, which the rules of Flask, in `frameworks/flask.rs`, check the instance of.
 const CONFIG_FROM_OBJECT: &str = "from_object";
+/// A hint for frameworks: the options of the classes of Django's admin whose strings name members of
+/// the class or of its model, and the argument of the filters of `django-filter` that names a method
+/// of the filter set, which the rules of Django, in `frameworks/django.rs`, check the class of.
+const ADMIN_OPTIONS: [&str; 10] = [
+    "list_display",
+    "list_display_links",
+    "readonly_fields",
+    "fields",
+    "list_filter",
+    "search_fields",
+    "actions",
+    "prepopulated_fields",
+    "raw_id_fields",
+    "autocomplete_fields",
+];
+const METHOD_ARGUMENT: &str = "method";
 
 impl Walker<'_, '_> {
     /// Add a call of a function or method whose string arguments frameworks read, with its leading
@@ -103,6 +119,33 @@ impl Walker<'_, '_> {
             && self.scopes[self.binder].kind != ScopeKind::Class
         {
             self.hints.lists.insert((self.owner, target.id.to_string()));
+        }
+    }
+
+    /// Add the strings that an assignment in a class body names members by: those of an option of
+    /// Django's admin, in a tuple, list, set or dict, and the `method` argument of a call.
+    pub(super) fn add_class_strings(&mut self, targets: &[Expr], value: Option<&Expr>) {
+        let ([Expr::Name(target)], Some(value)) = (targets, value) else {
+            return;
+        };
+        let scope = &self.scopes[self.binder];
+        let (ScopeKind::Class, Some(class)) = (scope.kind, scope.class) else {
+            return;
+        };
+        if ADMIN_OPTIONS.contains(&target.id.as_str()) {
+            let mut strings = Vec::new();
+            container_strings(value, &mut strings);
+            self.hints.class_strings.extend(
+                strings
+                    .into_iter()
+                    .map(|string| (class, ClassString::AdminOption(string))),
+            );
+        } else if let Expr::Call(call) = value
+            && let Some(keyword) = call.arguments.find_keyword(METHOD_ARGUMENT)
+            && let Expr::StringLiteral(literal) = &keyword.value
+        {
+            let method = ClassString::Method(literal.value.to_str().to_string());
+            self.hints.class_strings.insert((class, method));
         }
     }
 
@@ -235,6 +278,29 @@ impl Walker<'_, '_> {
                 .keys
                 .insert((self.owner, literal.value.to_str().to_string()));
         }
+    }
+}
+
+/// Collect the string literals of a value and of the tuples, lists, sets and dicts in it.
+fn container_strings(value: &Expr, strings: &mut Vec<String>) {
+    match value {
+        Expr::StringLiteral(literal) => strings.push(literal.value.to_str().to_string()),
+        Expr::Tuple(ast::ExprTuple { elts, .. })
+        | Expr::List(ast::ExprList { elts, .. })
+        | Expr::Set(ast::ExprSet { elts, .. }) => {
+            for element in elts {
+                container_strings(element, strings);
+            }
+        }
+        Expr::Dict(dict) => {
+            for item in dict {
+                if let Some(key) = &item.key {
+                    container_strings(key, strings);
+                }
+                container_strings(&item.value, strings);
+            }
+        }
+        _ => {}
     }
 }
 
