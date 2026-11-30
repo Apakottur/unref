@@ -79,7 +79,10 @@ pub(crate) struct Settings<'a> {
     /// The configuration files of Sphinx, as resolved paths, or None to find them by their contents.
     pub sphinx_configuration: Option<&'a FxHashSet<PathBuf>>,
     /// The settings modules of Django that are given, as resolved paths, besides those that are found.
-    pub django_settings: &'a FxHashSet<PathBuf>,
+    pub django_setting_files: &'a FxHashSet<PathBuf>,
+    /// The settings modules of Django that are given by their dotted names, besides those that are
+    /// found, such as by the options of pytest.
+    pub django_setting_modules: &'a [String],
 }
 
 /// The project as the frameworks see it, which they share, with what they ask of it.
