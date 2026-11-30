@@ -23,9 +23,9 @@
 use rustc_hash::FxHashSet;
 
 use crate::definitions::{Definition, Kind};
-use crate::references::{ConfigObject, Index, Owner};
+use crate::references::{ConfigObject, Owner};
 
-use super::pytest::{PYTEST_FIXTURES, Pytest};
+use super::pytest::fixture_parameters;
 use super::{
     Call, Context, HTTP_METHODS, Instances, Rules, Settings, has_any, is_top_level, is_uppercase,
 };
@@ -153,7 +153,7 @@ impl Rules for Flask {
         let mut flask = Self {
             apps: Instances::default(),
             groups: Instances::default(),
-            factories: factories(context),
+            factories: context.factories(&FLASK_APPLICATIONS, Some(&FLASK_FACTORIES)),
             signals: Instances {
                 variables: FLASK_SIGNALS.map(String::from).into_iter().collect(),
                 ..Instances::default()
@@ -170,7 +170,10 @@ impl Rules for Flask {
             .apps
             .variables
             .extend(FLASK_CURRENT_APP.map(String::from));
-        let parameters = flask.fixture_parameters(context);
+        let parameters = fixture_parameters(context, |module, call| {
+            context.resolves_to(module, call, &FLASK_APPS)
+                || flask.is_factory(context, module, call)
+        });
         flask.apps.locals.extend(parameters);
         flask.groups.locals = context.local_instances(&FLASK_GROUPS);
         flask
@@ -266,57 +269,9 @@ impl Rules for Flask {
 }
 
 impl Flask {
-    /// Find the parameters that pytest passes an application of Flask to: those of a test or a fixture
-    /// that are named as a fixture that returns or yields an application, or what a factory makes.
-    ///
-    /// The tests and the fixtures are those that pytest's rules find, whether they apply or not, and
-    /// without the base classes of test classes, which pytest finds in the pass over the definitions,
-    /// after this.
-    fn fixture_parameters(&self, context: &Context) -> FxHashSet<(usize, Index, String)> {
-        let pytest = Pytest::default();
-        let mut fixtures: FxHashSet<&str> = FxHashSet::default();
-        // The tests and the fixtures, which pytest passes fixtures to, by their module and index.
-        let mut tests_and_fixtures: FxHashSet<(usize, Index)> = FxHashSet::default();
-        for (module, file) in context.files.iter().enumerate() {
-            for (index, definition) in file.definitions.iter().enumerate() {
-                let index = Index::new(index);
-                if definition.kind.is_function() && pytest.uses(context, definition, module) {
-                    tests_and_fixtures.insert((module, index));
-                }
-                if definition.kind == Kind::Function
-                    && context.is_decorated(definition, module, &PYTEST_FIXTURES)
-                    && file.hints.returned_calls.get(&index).is_some_and(|calls| {
-                        calls.iter().any(|call| {
-                            context.resolves_to(module, call, &FLASK_APPS)
-                                || self.is_factory(context, module, call)
-                        })
-                    })
-                {
-                    fixtures.insert(&definition.name);
-                }
-            }
-        }
-        let mut parameters = FxHashSet::default();
-        for (module, file) in context.files.iter().enumerate() {
-            for (function, name) in &file.hints.parameters {
-                if fixtures.contains(name.as_str())
-                    && tests_and_fixtures.contains(&(module, *function))
-                {
-                    parameters.insert((module, *function, name.clone()));
-                }
-            }
-        }
-        parameters
-    }
-
     /// Check whether a call of a module calls a factory of Flask's applications.
     fn is_factory(&self, context: &Context, module: usize, call: &str) -> bool {
-        self.factories.contains(&context.dotted_name(module, call))
-            || context
-                .hierarchy
-                .resolve(module, call)
-                .iter()
-                .any(|name| self.factories.contains(name))
+        context.calls_any(module, call, &self.factories)
     }
 
     /// Find the classes and the modules whose uppercase attributes `config.from_object` of an
@@ -380,33 +335,4 @@ impl Flask {
                 || context.registers(definition, module, groups, &[&["group"]])
         })
     }
-}
-
-/// Find the factories of Flask's applications that the Flask CLI finds: the functions at the top level
-/// of a module that are named as one, and set a local variable to an application or return one.
-fn factories(context: &Context) -> FxHashSet<String> {
-    let applications: FxHashSet<(usize, Index)> = context
-        .local_instances(&FLASK_APPLICATIONS)
-        .into_iter()
-        .map(|(module, function, _)| (module, function))
-        .collect();
-    let mut factories = FxHashSet::default();
-    for (module, file) in context.files.iter().enumerate() {
-        for (index, definition) in file.definitions.iter().enumerate() {
-            let index = Index::new(index);
-            if definition.kind == Kind::Function
-                && is_top_level(definition)
-                && FLASK_FACTORIES.contains(&definition.name.as_str())
-                && (applications.contains(&(module, index))
-                    || file.hints.returned_calls.get(&index).is_some_and(|calls| {
-                        calls
-                            .iter()
-                            .any(|call| context.resolves_to(module, call, &FLASK_APPLICATIONS))
-                    }))
-            {
-                factories.insert(context.dotted_name(module, &definition.name));
-            }
-        }
-    }
-    factories
 }
