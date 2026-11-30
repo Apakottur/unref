@@ -148,6 +148,33 @@ impl<'a> Walker<'_, '_> {
             }
     }
 
+    /// Check whether a call is of a builtin with no arguments, by a name that no scope around the call
+    /// binds and the module does not define.
+    fn is_builtin_call(&self, call: &ast::ExprCall, builtin: &str) -> bool {
+        let Expr::Name(func) = &*call.func else {
+            return false;
+        };
+        if func.id.as_str() != builtin || !call.arguments.is_empty() {
+            return false;
+        }
+        let mut scope = Some(self.scope);
+        while let Some(index) = scope {
+            let found = &self.scopes[index];
+            if found.bound.contains(builtin) || found.parameters.contains(builtin) {
+                return false;
+            }
+            scope = found
+                .comprehension_parent
+                .or(found.function_parent)
+                .or(found.outer);
+        }
+        !self.definitions.iter().any(|definition| {
+            definition.name == builtin
+                && definition.class.is_none()
+                && definition.function.is_none()
+        })
+    }
+
     /// Add a read of a name of the module itself, by a string literal that is looked up in its
     /// namespace. The read skips the scopes in between, since the namespace holds no local variable.
     pub(super) fn add_module_read(&mut self, key: &Expr) {
@@ -195,6 +222,11 @@ impl<'a> Walker<'_, '_> {
         // The namespace of the module, other than to look up a key in it, reads every name of it.
         if self.is_module_namespace_call(call) {
             self.references.namespace_reads.insert(self.owner);
+        } else if self.is_builtin_call(call, "locals") {
+            let (scope, owner) = (self.scope, self.owner);
+            if self.scopes[scope].kind == ScopeKind::Function {
+                self.scopes[scope].locals_reader = Some(owner);
+            }
         }
         // A key method of the namespace reads or writes a name by its key.
         let is_namespace_key = matches!(&*call.func, Expr::Attribute(func)
