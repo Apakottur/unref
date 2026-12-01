@@ -62,23 +62,19 @@ _TIMED_PROJECT = "cpython"
 # also when it is a drop, as a big drop can mean that unref stopped doing some of its work.
 #
 # Instructions differ by up to 0.05% between runs of one binary, and the peak memory of a single thread by up to 1%.
-# The time of a single core differs by a few percent on the runners of the CI, and the time of many cores by too much
-# to judge, so it has no limit.
+# The time differs by a few percent on the runners of the CI.
 _INSTRUCTIONS_LIMIT = 0.03
 _MEMORY_LIMIT = 0.05
 _TIME_LIMIT = 0.10
 
 _MEMORY_RUNS = 3
-# The runs that time a single core, which can fail the comparison, and many cores, whose times are only shown.
-_SINGLE_CORE_RUNS = 15
-_MULTI_CORE_RUNS = 5
+_TIME_RUNS = 15
 # A run that takes longer than this many seconds is stopped, and has no time.
 _TIMEOUT = 30.0
 # The changed findings shown for each project. A description on GitHub holds at most 65536 characters.
 _MAX_CHANGES = 30
-# The icons of a check: within its limit, over it, a drop larger than its limit, which is only shown, and without
-# a limit.
-_PASSED, _FAILED, _DROPPED, _NO_LIMIT = "✅", "❌", "⚠️", "⚪"
+# The icons of a check: within its limit, over it, worth a look, which does not fail the comparison, and not measured.
+_PASSED, _FAILED, _WARNED, _SKIPPED = "✅", "❌", "⚠️", "⚪"
 # The exit code of unref when it fails, rather than finding unused code or not.
 _ERROR = 2
 
@@ -143,7 +139,6 @@ class _Time:
     name: str
     base: float
     head: float
-    limit: float | None
 
 
 def _clone(name: str, directory: Path) -> str | None:
@@ -210,7 +205,7 @@ def _timed(command: list[str], cwd: Path) -> float:
     return time.perf_counter() - start
 
 
-def _time(name: str, commands: list[list[str]], cwd: Path, runs: int, limit: float | None) -> _Time:
+def _time(name: str, commands: list[list[str]], cwd: Path) -> _Time:
     """
     Run the two commands in turns and take the median time of each.
 
@@ -218,11 +213,11 @@ def _time(name: str, commands: list[list[str]], cwd: Path, runs: int, limit: flo
     both commands, and the order swaps each turn, as the later run of a turn is otherwise a few percent slower.
     """
     times: list[list[float]] = [[], []]
-    for turn in range(runs + 1):
+    for turn in range(_TIME_RUNS + 1):
         for index in (0, 1) if turn % 2 == 0 else (1, 0):
             times[index].append(_timed(commands[index], cwd))
     base, head = (statistics.median(command_times[1:]) for command_times in times)
-    return _Time(name, base, head, limit)
+    return _Time(name, base, head)
 
 
 def _percent(change: float, limit: float | None, digits: int) -> str:
@@ -233,7 +228,7 @@ def _percent(change: float, limit: float | None, digits: int) -> str:
         cell = cell[1:]
     if limit is None or abs(change) <= limit:
         return cell
-    return f"{_FAILED if change > 0 else _DROPPED} {cell}"
+    return f"{_FAILED if change > 0 else _WARNED} {cell}"
 
 
 def _measure_cells(base: float | None, head: float | None, unit: str, limit: float, digits: int) -> tuple[str, str]:
@@ -320,7 +315,7 @@ def _icon(changes: Iterable[float], limit: float) -> str:
     changes = list(changes)
     if any(change > limit for change in changes):
         return _FAILED
-    return _DROPPED if any(change < -limit for change in changes) else _PASSED
+    return _WARNED if any(change < -limit for change in changes) else _PASSED
 
 
 def _checks(
@@ -329,12 +324,12 @@ def _checks(
     """The checks of the comparison: the icon, the name, what was measured and the limit of each."""
     changed = sum(project.findings_changed for project in projects)
     findings = f"changed on {changed} of" if changed else "none changed on"
-    checks = [(_NO_LIMIT, "Findings", f"{findings} {len(projects)} projects", "none")]
+    checks = [(_WARNED if changed else _PASSED, "Findings", f"{findings} {len(projects)} projects", "none")]
 
     limit = f"+{_INSTRUCTIONS_LIMIT:.0%} for each project"
     instructions = _changes(projects, "instructions")
     if not count_instructions:
-        checks.append((_NO_LIMIT, "Instructions", "not counted, as Valgrind is not installed", limit))
+        checks.append((_SKIPPED, "Instructions", "not counted, as Valgrind is not installed", limit))
     elif instructions:
         counts = [(project.base.instructions, project.head.instructions) for project in projects]
         base_total = sum(base for base, head in counts if base is not None and head is not None)
@@ -349,13 +344,19 @@ def _checks(
 
     for timed in times:
         name = f"Time on {_TIMED_PROJECT}, {timed.name}"
-        limit = "none" if timed.limit is None else f"+{timed.limit:.0%}"
+        limit = f"+{_TIME_LIMIT:.0%}"
         if math.isinf(timed.base) or math.isinf(timed.head):
             checks.append((_FAILED, name, f"a run took more than {_TIMEOUT:.0f}s", limit))
             continue
         change = timed.head / timed.base - 1
-        icon = _NO_LIMIT if timed.limit is None else _icon([change], timed.limit)
-        checks.append((icon, name, f"{timed.base:.2f}s → {timed.head:.2f}s, {_percent(change, None, 1)}", limit))
+        checks.append(
+            (
+                _icon([change], _TIME_LIMIT),
+                name,
+                f"{timed.base:.2f}s → {timed.head:.2f}s, {_percent(change, None, 1)}",
+                limit,
+            )
+        )
     return checks
 
 
@@ -380,7 +381,7 @@ def _report(
     if failed_clones:
         parts.append(f"Not cloned: {', '.join(failed_clones)}.")
     if projects:
-        parts.append(_table(projects, opened=any(icon in (_FAILED, _DROPPED) for icon, _, _, _ in checks)))
+        parts.append(_table(projects, opened=any(icon in (_FAILED, _WARNED) for icon, _, _, _ in checks)))
     if changed := [project for project in projects if project.findings_changed]:
         parts += [
             f"<details open><summary>Changed findings ({len(changed)})</summary>",
@@ -430,13 +431,10 @@ def main(
 
         times = []
         if compared.get(_TIMED_PROJECT) is not None:
-            for name, options, runs, limit in (
-                ("single core", ["--jobs", "1"], _SINGLE_CORE_RUNS, _TIME_LIMIT),
-                ("multi core", [], _MULTI_CORE_RUNS, None),
-            ):
+            for name, options in (("single core", ["--jobs", "1"]), ("multi core", [])):
                 print(f"Timing {name}...")
                 commands = [[str(binary), *options] for binary in (base, head)]
-                times.append(_time(name, commands, directory / _TIMED_PROJECT, runs, limit))
+                times.append(_time(name, commands, directory / _TIMED_PROJECT))
 
     text, failed = _report(projects, times, failed_clones, count_instructions=count_instructions)
     if report is not None:
