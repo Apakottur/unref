@@ -198,6 +198,9 @@ pub(super) fn find_uses(
             }
         }
 
+        for owner in &references.passed_self {
+            uses.entry(project.code(file, *owner)).escaped.insert(file);
+        }
         for (owner, pattern) in &references.passed_patterns {
             let mut parts = pattern.parts.clone();
             if let Some(first) = project.names[file].resolve(Some(&parts[0]), pattern.level) {
