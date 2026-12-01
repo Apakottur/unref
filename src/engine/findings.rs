@@ -93,6 +93,8 @@ pub(super) fn findings(
                     code: definition.kind.code(),
                     name: definition.name.clone(),
                     transitive: is_transitive.contains(&id),
+                    detail: String::new(),
+                    notes: Vec::new(),
                 }
             })
             .collect();
