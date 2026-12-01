@@ -5,6 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::definitions::setter_key;
 
+use super::uses::imported_names;
 use super::{AllUses, Classes, CodeId, DefinitionId, Project, Uses};
 
 /// The definitions of a project and what the code of each module and function uses.
@@ -121,6 +122,16 @@ impl<'a> Graph<'a> {
             let names = module_names.entry(*file).or_default();
             names.extend(ids.iter().map(|&id| (name.clone(), id)));
             module_level.entry(name.clone()).or_default().extend(ids);
+        }
+        // A module read as an object also gives out the names that it imports.
+        let resolver = classes.hierarchy.resolver();
+        for file in 0..project.files.len() {
+            let names = imported_names(project, resolver, file);
+            let found = names.into_iter().flat_map(|(name, origin)| {
+                let ids = by_name.get(&origin).into_iter().flatten();
+                ids.map(move |&id| (name.clone(), id))
+            });
+            module_names.entry(file).or_default().extend(found);
         }
 
         Self {

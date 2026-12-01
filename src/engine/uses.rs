@@ -549,6 +549,25 @@ fn imported_public_names(
         .collect()
 }
 
+/// Find the names that a module imports at its top level, each with the name of a module of the
+/// project that it stands for, by that module.
+pub(super) fn imported_names(
+    project: &Project,
+    resolver: &Resolver,
+    file: usize,
+) -> Vec<(Name, (usize, Name))> {
+    let module = &project.names[file].name;
+    let bindings = project.facts[file].references.bindings.keys();
+    bindings
+        .flat_map(|name| {
+            imported_objects(project, resolver, &join(module, name))
+                .into_iter()
+                .filter(|(_, parts)| parts.len() == 1)
+                .map(move |(origin, mut parts)| (Name::new(name), (origin, parts.remove(0))))
+        })
+        .collect()
+}
+
 /// Find the objects of the modules of the project that a dotted name stands for, through the modules
 /// that import it in turn, star import it or give it out from their `__getattr__`.
 ///
