@@ -23,17 +23,23 @@ impl<'a> Walker<'_, '_> {
             return;
         }
         self.references.has_all = true;
-        // Read in the scope, so that a name that the module imports is a read of the import.
         let scope = self.scope;
         for name in names {
-            self.scopes[scope].reads.push(Read {
+            let read = Read {
                 owner: self.owner,
                 root: name.into(),
                 attributes: Vec::new(),
-                reads_object: false,
+                reads_object: true,
                 called: None,
                 passed: false,
+            };
+            // A name that the module imports is re-exported: the read in the scope is a read of the
+            // import, of the name only, as an import does not read the object.
+            self.scopes[scope].reads.push(Read {
+                reads_object: false,
+                ..read.clone()
             });
+            self.references.reads.insert(read);
         }
     }
 
