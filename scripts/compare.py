@@ -61,10 +61,11 @@ _TIMED_PROJECT = "cpython"
 # The most that HEAD may add to a measure of BASE, as a fraction. A change above its limit is shown with a warning,
 # also when it is a drop, as a big drop can mean that unref stopped doing some of its work.
 #
-# Instructions differ by up to 0.05% between runs of one binary, and the peak memory of a single thread by up to 1%.
+# Instructions differ by up to 0.05% between runs of one binary, and the peak memory of a single thread by up to 2%
+# on an idle machine, and by more than 5% on a small project on the runners of the CI.
 # The time differs by a few percent on the runners of the CI.
 _INSTRUCTIONS_LIMIT = 0.03
-_MEMORY_LIMIT = 0.05
+_MEMORY_LIMIT = 0.10
 _TIME_LIMIT = 0.10
 
 _MEMORY_RUNS = 3
