@@ -1,0 +1,34 @@
+handlers.py:12:9: revealed-usage 'Handler.handle' is used:
+  implements 'Base.handle'
+    <- attribute '.handle' at handlers.py:34:16 in helper
+    <- name 'helper' at handlers.py:29:12 in dispatch_all
+    <- name 'dispatch_all' at main.py:4:1 in module code
+  handlers.py:34:16  attribute '.handle' in helper
+    <- name 'helper' at handlers.py:29:12 in dispatch_all
+    <- name 'dispatch_all' at main.py:4:1 in module code
+handlers.py:16:9: revealed-usage 'Handler.visit_call' is used:
+  handlers.py:13:21  member 'Handler.visit_call' in Handler.handle
+    <- attribute '.handle' at handlers.py:34:16 in helper
+    <- name 'helper' at handlers.py:29:12 in dispatch_all
+    <- name 'dispatch_all' at main.py:4:1 in module code
+  handlers.py:20:30  name pattern 'visit_*' in Handler.dispatch
+    <- attribute '.dispatch' at handlers.py:28:13 in dispatch_all
+    <- name 'dispatch_all' at main.py:4:1 in module code
+handlers.py:23:9: revealed-usage 'Handler.__repr__' is used:
+  root: dunder
+handlers.py:33:5: revealed-usage 'helper' is used:
+  handlers.py:29:12  name 'helper' in dispatch_all
+    <- name 'dispatch_all' at main.py:4:1 in module code
+shapes.py:2:5: revealed-usage 'area' is used:
+  main.py:2:20  star import of 'shapes' in module code
+shapes.py:7:5: revealed-usage 'often' is used, showing 5 of 8:
+  main.py:2:20  star import of 'shapes' in module code
+  shapes.py:3:12  name 'often' in area
+    <- star import of 'shapes' at main.py:2:20 in module code
+  shapes.py:3:26  name 'often' in area
+    <- star import of 'shapes' at main.py:2:20 in module code
+  shapes.py:3:40  name 'often' in area
+    <- star import of 'shapes' at main.py:2:20 in module code
+  shapes.py:11:1  name 'often' in module code
+tests/test_shapes.py:5:5: revealed-usage 'test_often' is used:
+  root: pytest

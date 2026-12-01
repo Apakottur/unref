@@ -1,5 +1,7 @@
 //! What the definitions of a project use, followed from the code of the modules.
 
+use std::collections::VecDeque;
+
 use ruff_python_ast::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -30,13 +32,57 @@ pub(super) struct Graph<'a> {
     /// The implementations of each abstract method, each with the definition of its class. An
     /// implementation is used once both the abstract method and its class are.
     implementations: FxHashMap<DefinitionId, Vec<(DefinitionId, DefinitionId)>>,
-    /// The implementations of used abstract methods, by the class that is not used yet.
-    waiting: FxHashMap<DefinitionId, Vec<DefinitionId>>,
-    /// What is used so far, and the code that is left to follow. A code is left to follow once: a
-    /// module at the start, and a function when it is first used.
+    /// The implementations of used abstract methods, each with its abstract method, by the class that
+    /// is not used yet.
+    waiting: FxHashMap<DefinitionId, Vec<(DefinitionId, DefinitionId)>>,
+    /// What is used so far, and the code that is left to follow, in the order it is found. A code is
+    /// left to follow once: a module at the start, and a function when it is first used.
     used: Vec<bool>,
-    pending: Vec<CodeId>,
+    pending: VecDeque<CodeId>,
     seen: Seen,
+    /// What first made each definition used, kept only to reveal it. The code is followed in the order
+    /// it is found, so the reasons lead back to a root by a shortest chain.
+    reasons: Option<Vec<Option<Reason>>>,
+}
+
+/// What first made a definition used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reason {
+    /// It is a root of the call that used it.
+    Root,
+    /// The code of a module or function reads it.
+    Code(CodeId),
+    /// It implements an abstract method, given by its id, that is used, in a class that is used.
+    Implements(DefinitionId),
+}
+
+/// A read, in the code of a module or function, that can stand for a definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Read {
+    pub(super) kind: ReadKind,
+    /// The name that is read, as the kind shows it.
+    pub(super) text: String,
+}
+
+/// How a code reads a definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadKind {
+    /// A name of a module, by its name or imported.
+    Name,
+    /// An attribute of an object that is not known, matched by its name only.
+    Attribute,
+    /// A member found through its class, such as `self.name`, or a definition read exactly.
+    Member,
+    /// A string key of a mapping, for a field of a TypedDict.
+    Key,
+    /// An enum read as a whole.
+    Object,
+    /// A name read from the modules whose names match a pattern.
+    Pattern,
+    /// A star import of the module.
+    Star,
+    /// The module passed on as an object, whose names are read as attributes.
+    Module,
 }
 
 /// What the uses of the code followed so far read, so that each is looked up once.
@@ -54,7 +100,13 @@ struct Seen {
 }
 
 impl<'a> Graph<'a> {
-    pub(super) fn new(project: &'a Project, uses: &'a AllUses, classes: &Classes) -> Self {
+    /// Make the graph of a project, which keeps what first made each definition used if `track` is set.
+    pub(super) fn new(
+        project: &'a Project,
+        uses: &'a AllUses,
+        classes: &Classes,
+        track: bool,
+    ) -> Self {
         let mut by_name: FxHashMap<(usize, Name), Vec<DefinitionId>> = FxHashMap::default();
         let mut by_attribute: FxHashMap<String, Vec<DefinitionId>> = FxHashMap::default();
         let mut by_key: FxHashMap<String, Vec<DefinitionId>> = FxHashMap::default();
@@ -150,6 +202,7 @@ impl<'a> Graph<'a> {
             // The code of every module runs.
             pending: (0..project.files.len()).collect(),
             seen: Seen::default(),
+            reasons: track.then(|| vec![None; project.definitions.len()]),
         }
     }
 
@@ -163,8 +216,8 @@ impl<'a> Graph<'a> {
         &mut self,
         roots: impl IntoIterator<Item = DefinitionId>,
     ) -> Vec<bool> {
-        self.add(roots);
-        while let Some(code) = self.pending.pop() {
+        self.add(roots, Reason::Root);
+        while let Some(code) = self.pending.pop_front() {
             let Some(uses) = self.uses.get(code) else {
                 continue;
             };
@@ -172,7 +225,7 @@ impl<'a> Graph<'a> {
             let mut found: Vec<DefinitionId> = Vec::new();
             self.look_up(uses, Some(&mut seen), &mut found);
             self.seen = seen;
-            self.add(found);
+            self.add(found, Reason::Code(code));
         }
         self.used.clone()
     }
@@ -311,26 +364,120 @@ impl<'a> Graph<'a> {
         found
     }
 
-    /// Mark definitions as used, with the implementations of abstract methods that they make used, and
-    /// queue the code of the functions among them.
-    fn add(&mut self, definitions: impl IntoIterator<Item = DefinitionId>) {
-        let mut queue: Vec<DefinitionId> = definitions.into_iter().collect();
-        while let Some(id) = queue.pop() {
+    /// Mark definitions as used for a reason, with the implementations of abstract methods that they
+    /// make used, and queue the code of the functions among them.
+    fn add(&mut self, definitions: impl IntoIterator<Item = DefinitionId>, reason: Reason) {
+        let mut queue: Vec<(DefinitionId, Reason)> =
+            definitions.into_iter().map(|id| (id, reason)).collect();
+        while let Some((id, reason)) = queue.pop() {
             if self.used[id] {
                 continue;
             }
             self.used[id] = true;
+            if let Some(reasons) = &mut self.reasons {
+                reasons[id] = Some(reason);
+            }
             if self.project.definitions[id].kind.is_function() {
-                self.pending.push(self.project.function_code(id));
+                self.pending.push_back(self.project.function_code(id));
             }
             for &(class, method) in self.implementations.get(&id).into_iter().flatten() {
                 if self.used[class] {
-                    queue.push(method);
+                    queue.push((method, Reason::Implements(id)));
                 } else {
-                    self.waiting.entry(class).or_default().push(method);
+                    self.waiting.entry(class).or_default().push((method, id));
                 }
             }
-            queue.extend(self.waiting.remove(&id).into_iter().flatten());
+            queue.extend(
+                self.waiting
+                    .remove(&id)
+                    .into_iter()
+                    .flatten()
+                    .map(|(method, abstract_method)| (method, Reason::Implements(abstract_method))),
+            );
         }
+    }
+
+    /// Get the used abstract methods that a method implements in a used class.
+    pub(super) fn implemented(&self, id: DefinitionId, used: &[bool]) -> Vec<DefinitionId> {
+        self.implementations
+            .iter()
+            .filter(|(abstract_method, implementations)| {
+                used[**abstract_method]
+                    && implementations
+                        .iter()
+                        .any(|&(class, method)| method == id && used[class])
+            })
+            .map(|(abstract_method, _)| *abstract_method)
+            .collect()
+    }
+
+    /// Get what first made a definition used, if the graph keeps it and the definition is used.
+    pub(super) fn reason(&self, id: DefinitionId) -> Option<Reason> {
+        self.reasons.as_ref()?[id]
+    }
+
+    /// Find the reads in the code of a module or function that can stand for a definition, as
+    /// `look_up` finds them, once the definitions are used.
+    pub(super) fn reads_of(&self, code: CodeId, id: DefinitionId) -> Vec<Read> {
+        let mut reads = Vec::new();
+        let Some(uses) = self.uses.get(code) else {
+            return reads;
+        };
+        let definition = &self.project.definitions[id];
+        let mut add = |kind: ReadKind, text: &str| {
+            let read = Read {
+                kind,
+                text: text.to_string(),
+            };
+            if !reads.contains(&read) {
+                reads.push(read);
+            }
+        };
+        let holds = |ids: Option<&Vec<DefinitionId>>| ids.is_some_and(|ids| ids.contains(&id));
+        for name in &uses.names {
+            if holds(self.by_name.get(name)) {
+                add(ReadKind::Name, &name.1);
+            }
+        }
+        for attribute in &uses.attributes {
+            if holds(self.by_attribute.get(attribute.as_str()))
+                || holds(self.seen.loose.get(attribute))
+            {
+                add(ReadKind::Attribute, attribute);
+            }
+        }
+        for (parts, name) in &uses.patterns {
+            if self.pattern_read(parts, name).any(|found| found == id) {
+                add(ReadKind::Pattern, name);
+            }
+        }
+        for module in &uses.escaped {
+            let names = self.module_names.get(module).into_iter().flatten();
+            if names
+                .filter(|(name, _)| self.seen.attributes.contains(name))
+                .any(|(_, found)| *found == id)
+            {
+                add(ReadKind::Module, &self.project.names[*module].name);
+            }
+        }
+        for key in &uses.keys {
+            if holds(self.by_key.get(key)) {
+                add(ReadKind::Key, key);
+            }
+        }
+        for (file, parts) in &uses.objects {
+            if self.enums_read(*file, parts).contains(&id) {
+                add(ReadKind::Object, &parts.join("."));
+            }
+        }
+        for module in &uses.stars {
+            if holds(self.public.get(module)) {
+                add(ReadKind::Star, &self.project.names[*module].name);
+            }
+        }
+        if uses.definitions.contains(&id) {
+            add(ReadKind::Member, &definition.qualified_name);
+        }
+        reads
     }
 }

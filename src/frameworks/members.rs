@@ -10,7 +10,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::definitions::{Definition, Kind};
 
-use super::{Context, has_any, has_end};
+use super::{Context, Framework, has_any, has_end};
 
 /// Some classes or functions outside the project, by their dotted names.
 pub(super) enum Dotted {
@@ -104,62 +104,73 @@ impl Names {
 #[derive(Default)]
 pub(super) struct MemberIndex {
     /// The members that are given by their names, by each name.
-    named: FxHashMap<&'static str, Vec<&'static Members>>,
+    named: FxHashMap<&'static str, Vec<(Framework, &'static Members)>>,
     /// The members that are given by a prefix or a function.
-    matched: Vec<&'static Members>,
+    matched: Vec<(Framework, &'static Members)>,
     /// The inner classes, by each name.
-    inner: FxHashMap<&'static str, Vec<&'static Members>>,
+    inner: FxHashMap<&'static str, Vec<(Framework, &'static Members)>>,
 }
 
 impl MemberIndex {
     /// Add the members of a framework.
-    pub(super) fn add(&mut self, members: &'static [Members]) {
+    pub(super) fn add(&mut self, framework: Framework, members: &'static [Members]) {
         for member in members {
             match member.names {
                 Names::Are(names) => {
                     for name in names {
-                        self.named.entry(name).or_default().push(member);
+                        self.named
+                            .entry(name)
+                            .or_default()
+                            .push((framework, member));
                         if member.kind == Kind::Class {
-                            self.inner.entry(name).or_default().push(member);
+                            self.inner
+                                .entry(name)
+                                .or_default()
+                                .push((framework, member));
                         }
                     }
                 }
-                Names::Start(_) | Names::Match(_) => self.matched.push(member),
+                Names::Start(_) | Names::Match(_) => self.matched.push((framework, member)),
             }
         }
     }
 
-    /// Check whether a framework reads or calls a definition of a module, as a member of its class.
-    pub(super) fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
-        let Some(class) = context.class_name(definition, module) else {
-            return false;
-        };
+    /// Get the framework that reads or calls a definition of a module, as a member of its class.
+    pub(super) fn user(
+        &self,
+        context: &Context,
+        definition: &Definition,
+        module: usize,
+    ) -> Option<Framework> {
+        let class = context.class_name(definition, module)?;
         let name = definition.name.as_str();
         let named = self.named.get(name).into_iter().flatten();
         let matched = self
             .matched
             .iter()
-            .filter(|member| member.names.matches(name));
+            .filter(|(_, member)| member.names.matches(name));
         let inherited = |member: &&Members, class: &str| {
             member
                 .bases
                 .iter()
                 .any(|base| base.inherited(context, module, class))
         };
-        if named
+        if let Some((framework, _)) = named
             .chain(matched)
-            .any(|member| member.kind == definition.kind && inherited(member, class))
+            .find(|(_, member)| member.kind == definition.kind && inherited(member, class))
         {
-            return true;
+            return Some(*framework);
         }
         // An attribute of an inner class that the outer class reads, such as an option of `Meta`.
-        definition.kind == Kind::Attribute
-            && class.rsplit_once('.').is_some_and(|(outer, inner)| {
-                self.inner
-                    .get(inner)
-                    .into_iter()
-                    .flatten()
-                    .any(|member| inherited(member, outer))
-            })
+        if definition.kind != Kind::Attribute {
+            return None;
+        }
+        let (outer, inner) = class.rsplit_once('.')?;
+        self.inner
+            .get(inner)
+            .into_iter()
+            .flatten()
+            .find(|(_, member)| inherited(member, outer))
+            .map(|(framework, _)| *framework)
     }
 }

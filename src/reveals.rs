@@ -108,8 +108,8 @@ mod tests {
     #[test]
     fn after_and_before_other_comments() {
         assert_eq!(
-            find("x = 1  # noqa  # unref: reveal  # why\n"),
-            (vec![(1, 16)], vec![])
+            find("x = 1  # type: x  # unref: reveal  # why\n"),
+            (vec![(1, 19)], vec![])
         );
     }
 

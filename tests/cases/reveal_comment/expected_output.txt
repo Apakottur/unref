@@ -1,4 +1,6 @@
-main.py:3:5: revealed-usage 'used' is used
+main.py:3:5: revealed-usage 'used' is used:
+  main.py:20:1  name 'used' in module code
+  main.py:21:9  name 'used' in module code
 main.py:11:5: revealed-usage 'unused' is unused
 main.py:11:5: unused-function 'unused'
 main.py:15:5: revealed-usage 'only_from_unused' is unused, only reached from unused code

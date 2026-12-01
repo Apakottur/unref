@@ -19,4 +19,4 @@ def only_from_unused():  # unref: reveal  # expect: 5 [unused-function] transiti
 # A reveal comment on a line without a definition, and one with more after `reveal`.
 used()  # unref: reveal  # expect: 9 [revealed-usage]
 value = used()  # unref: reveal[x]  # expect: 32 [revealed-usage]
-print(value)
+assert value
