@@ -9,7 +9,8 @@ A definition is unused when no entry point of the project reaches it. The entry 
 - What the [frameworks](frameworks.md) call by themselves, such as pytest's tests.
 - The names in [`used-names`](configuration.md#used-names) and the decorators in
   [`used-decorators`](configuration.md#used-decorators).
-- The names in the `__all__` of a module.
+- The names in the `__all__` of a module, and the names that it re-exports as
+  `from .module import name as name`.
 
 What an entry point uses is used, and so is what that uses, and so on. Anything else is unused, even if
 other unused code references it.
@@ -31,7 +32,8 @@ A large project can have many findings at first, some of them wrong. Some guidel
 ## How do I check a library?
 
 A library is used by code outside the project, so its public API is unused unless the project uses it,
-such as in its tests. List the public API in `__all__`, or in [`used-names`](configuration.md#used-names):
+such as in its tests. List the public API in `__all__`, re-export it as `name as name`, or list it in
+[`used-names`](configuration.md#used-names):
 
 ```python
 __all__ = ["parse", "Parser"]

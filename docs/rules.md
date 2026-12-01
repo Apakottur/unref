@@ -21,8 +21,9 @@ Unused imports and local variables are left to [Ruff](https://docs.astral.sh/ruf
 
 A definition is used when something in the project refers to it:
 
-- **Functions, classes and variables**: read in their module, imported, read as `module.name`, or
-  listed in `__all__`.
+- **Functions, classes and variables**: read in their module, read where they are imported, read as
+  `module.name`, listed in `__all__`, or re-exported as `from .module import name as name`. An import
+  that is never read does not count.
 - **Methods and attributes**: read through their class (`self.name`, `super().name`, `Class.name`),
   or as `value.name` of any other object, matched by name.
 - **Enum members and `TypedDict` fields**: read by name, or when the whole enum or dict is read, such

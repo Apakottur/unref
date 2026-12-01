@@ -1,6 +1,7 @@
 import importlib
 
 import plugins
+from shared import settings
 from tools import formatting, parsing
 from widgets import button
 
@@ -58,6 +59,10 @@ def pick(mod):
     return mod.CONSTANT
 
 
+def settings_limit(mod):
+    return mod.LIMIT
+
+
 def describe(mod):
     return mod.describe()
 
@@ -66,6 +71,7 @@ def describe(mod):
 load_plugin, load_backend, load_handler, load_extension, load_any, load_legacy, flush_backend
 load_report("daily").summary()
 pick(formatting)
+settings_limit(settings)
 plugins.load, plugins.load_own
 # Changing a module, or checking it, does not pass it on. `hasattr` reads the name, as `getattr` does.
 setattr(parsing, "CONSTANT", 2)

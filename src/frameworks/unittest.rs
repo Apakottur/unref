@@ -1,7 +1,8 @@
 //! unittest runs the methods named `test*` of the subclasses of `unittest.TestCase`, with their
 //! setup and teardown methods. Its `discover` command loads the files that match `test*.py`, and
-//! calls their module setup and teardown, and their `load_tests` function. It hides from tracebacks
-//! the frames of the modules that set `__unittest`.
+//! calls their module setup and teardown, and their `load_tests` function, as well as the
+//! `load_tests` function of each package that it finds. These functions can be imported into the
+//! files. It hides from tracebacks the frames of the modules that set `__unittest`.
 
 use rustc_hash::FxHashSet;
 
@@ -11,6 +12,7 @@ use crate::models::fnmatch;
 use super::{Context, Rules, Settings, file_name};
 
 const UNITTEST_FILES: &str = "test*.py";
+const PACKAGE_FILE: &str = "__init__.py";
 /// `unittest.TestCase` as `unittest` gives it out, and where it is defined.
 const UNITTEST_TEST_CASES: [&str; 2] = ["unittest.TestCase", "unittest.case.TestCase"];
 const UNITTEST_MODULE_FUNCTIONS: [&str; 3] = ["setUpModule", "tearDownModule", "load_tests"];
@@ -28,12 +30,37 @@ const UNITTEST_METHODS: [&str; 7] = [
 pub(super) struct Unittest {
     /// The classes that the test cases inherit from, by their dotted names.
     bases: FxHashSet<String>,
+    /// The module functions that the files import, each by the dotted name of its module and its name.
+    imported: FxHashSet<(String, String)>,
 }
 
 impl Rules for Unittest {
     fn new(_context: &Context, _settings: &Settings) -> Self {
         Self {
             bases: FxHashSet::default(),
+            imported: FxHashSet::default(),
+        }
+    }
+
+    fn file(&mut self, context: &Context, module: usize) {
+        let file = file_name(context.path(module));
+        let is_test = fnmatch(file, UNITTEST_FILES);
+        if !is_test && file != PACKAGE_FILE {
+            return;
+        }
+        let module_name = &context.module_names[module];
+        for (bound, bindings) in &context.files[module].references.bindings {
+            if !calls(bound, is_test) {
+                continue;
+            }
+            for binding in bindings {
+                if let Some(name) = &binding.name
+                    && let Some(source) =
+                        module_name.resolve(binding.module.as_deref(), binding.level)
+                {
+                    self.imported.insert((source, name.clone()));
+                }
+            }
         }
     }
 
@@ -55,17 +82,38 @@ impl Rules for Unittest {
         }
         let name = definition.name.as_str();
         let Some(class) = context.class_name(definition, module) else {
-            return definition.owner.is_none()
-                && ((definition.kind == Kind::Function
-                    && UNITTEST_MODULE_FUNCTIONS.contains(&name)
-                    && fnmatch(file_name(context.path(module)), UNITTEST_FILES))
-                    || (definition.kind == Kind::Variable && name == "__unittest"));
+            if definition.owner.is_some() {
+                return false;
+            }
+            if definition.kind == Kind::Variable {
+                return name == "__unittest";
+            }
+            let file = file_name(context.path(module));
+            let is_test = fnmatch(file, UNITTEST_FILES);
+            let is_imported = || {
+                [
+                    Some(&context.module_names[module].name),
+                    context.root_names[module].as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|source| self.imported.contains(&(source.clone(), name.to_string())))
+            };
+            return definition.kind == Kind::Function
+                && UNITTEST_MODULE_FUNCTIONS.contains(&name)
+                && ((calls(name, is_test) && (is_test || file == PACKAGE_FILE)) || is_imported());
         };
         definition.kind == Kind::Method
             && (name.starts_with("test") || UNITTEST_METHODS.contains(&name))
             && (is_test_case(context, module, class)
                 || self.bases.contains(&context.dotted_name(module, class)))
     }
+}
+
+/// Check whether unittest calls a module function of a test file, or of the `__init__.py` of a
+/// package, which only has its `load_tests` called.
+fn calls(name: &str, is_test: bool) -> bool {
+    UNITTEST_MODULE_FUNCTIONS.contains(&name) && (is_test || name == "load_tests")
 }
 
 /// Check whether a class of a module is a subclass of `unittest.TestCase`.

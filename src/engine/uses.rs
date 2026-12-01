@@ -63,6 +63,14 @@ impl AllUses {
         &mut self.uses[*slot as usize]
     }
 
+    /// Get the modules that any code passes on as objects.
+    pub(super) fn escaped_modules(&self) -> FxHashSet<usize> {
+        self.uses
+            .iter()
+            .flat_map(|uses| uses.escaped.iter().copied())
+            .collect()
+    }
+
     /// Get the uses of a code, or None if it uses nothing.
     pub(super) fn get(&self, code: CodeId) -> Option<&Uses> {
         let slot = self.slots[code];
@@ -106,6 +114,7 @@ pub(super) fn find_uses(
     typed_dict_names.extend(aliases);
     let returns = Returns::new(project, &typed_dict_names);
     let mut whole_reads = WholeReads::default();
+    let mut star_imported_names: FxHashMap<usize, Vec<(usize, Name)>> = FxHashMap::default();
     for (file, file_facts) in project.facts.iter().enumerate() {
         let references = &file_facts.references;
         let module = &project.names[file].name;
@@ -140,20 +149,16 @@ pub(super) fn find_uses(
                     .escaped
                     .extend(passed_modules(project, &parts).iter().copied());
             }
-            if read.reads_object || !read.attributes.is_empty() {
-                let objects = imported_objects(project, resolver, &parts.join("."));
-                if !read.attributes.is_empty() {
-                    // An imported module can be reached through a re-export. Its attributes
-                    // are names of the original module, just as they are for a direct import.
-                    owner_uses.names.extend(
-                        objects
-                            .iter()
-                            .map(|(file, parts)| (*file, parts[0].clone())),
-                    );
-                }
-                if read.reads_object {
-                    owner_uses.objects.extend(objects);
-                }
+            // The import alone does not use the name: a read of it does, in each module that it is
+            // imported through.
+            let objects = imported_objects(project, resolver, &parts.join("."));
+            owner_uses.names.extend(
+                objects
+                    .iter()
+                    .map(|(file, parts)| (*file, parts[0].clone())),
+            );
+            if read.reads_object {
+                owner_uses.objects.extend(objects);
             }
             if let Some(called) = &read.called {
                 owner_uses.add_member_of(classes, "", &parts, called);
@@ -185,8 +190,10 @@ pub(super) fn find_uses(
                 let owner_uses = uses.entry(project.code(file, import.owner));
                 if import.name == "*" {
                     owner_uses.stars.insert(imported);
-                } else {
-                    owner_uses.names.insert((imported, Name::new(&import.name)));
+                    let names = star_imported_names
+                        .entry(imported)
+                        .or_insert_with(|| imported_public_names(project, resolver, imported));
+                    owner_uses.names.extend(names.iter().cloned());
                 }
             }
         }
@@ -526,6 +533,47 @@ fn passed_modules<'a>(project: &'a Project, parts: &[Name]) -> &'a [usize] {
         }
     }
     files
+}
+
+/// Find the names that a star import of a module uses through the imports of the module: the public
+/// names that it imports at its top level, in each module that they are imported through. A module
+/// with `__all__` star exports only the names in it, which it reads already.
+fn imported_public_names(
+    project: &Project,
+    resolver: &Resolver,
+    file: usize,
+) -> Vec<(usize, Name)> {
+    let references = &project.facts[file].references;
+    if references.has_all {
+        return Vec::new();
+    }
+    let module = &project.names[file].name;
+    references
+        .bindings
+        .keys()
+        .filter(|name| !name.starts_with('_'))
+        .flat_map(|name| imported_objects(project, resolver, &join(module, name)))
+        .map(|(file, parts)| (file, parts[0].clone()))
+        .collect()
+}
+
+/// Find the names that a module imports at its top level, each with the name of a module of the
+/// project that it stands for, by that module.
+pub(super) fn imported_names(
+    project: &Project,
+    resolver: &Resolver,
+    file: usize,
+) -> Vec<(Name, (usize, Name))> {
+    let module = &project.names[file].name;
+    let bindings = project.facts[file].references.bindings.keys();
+    bindings
+        .flat_map(|name| {
+            imported_objects(project, resolver, &join(module, name))
+                .into_iter()
+                .filter(|(_, parts)| parts.len() == 1)
+                .map(move |(origin, mut parts)| (Name::new(name), (origin, parts.remove(0))))
+        })
+        .collect()
 }
 
 /// Find the objects of the modules of the project that a dotted name stands for, through the modules
