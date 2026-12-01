@@ -14,9 +14,13 @@ this report in the description of each PR. The script fails when HEAD goes over 
 
 The instructions are counted by Valgrind, and are skipped when it is not installed. They are close to the same on
 each run, so `uv run scripts/compare.py count BINARY FILE` counts them once for a binary, which the CI does for main.
+
+The CI counts the instructions in one job and takes the other measures in another, with `compare --results FILE`, so
+that they run at once. `uv run scripts/compare.py report RESULTS BASE_COUNTS HEAD_COUNTS` then writes the report.
 """
 
 import contextlib
+import dataclasses
 import json
 import math
 import os
@@ -28,7 +32,6 @@ import tempfile
 import time
 from collections.abc import Generator, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
@@ -101,7 +104,7 @@ sys.exit(os.waitstatus_to_exitcode(status))
 app = typer.Typer(add_completion=False)
 
 
-@dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True)
 class _Run:
     """What one binary does on one project."""
 
@@ -114,7 +117,7 @@ class _Run:
     instructions: int | None = None
 
 
-@dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True)
 class _Project:
     name: str
     url: str
@@ -139,7 +142,7 @@ class _Project:
         return bool(self.added or self.removed) or self.head.error != self.base.error
 
 
-@dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True)
 class _Time:
     """The median time of each binary on the timed project, in seconds."""
 
@@ -502,47 +505,60 @@ def _valgrind() -> str | None:
     return shpyx.run(["valgrind", "--version"]).stdout.strip()
 
 
-def _read_counts(file: Path | None, valgrind: str | None) -> dict[str, tuple[str, int]]:
-    """The commit and the instructions of each project in a file of `count`, if this Valgrind counted them."""
+def _read_counts(file: Path | None) -> tuple[str | None, dict[str, tuple[str, int]]]:
+    """The version of Valgrind of a file of `count`, if it exists, and the commit and the instructions of each project."""
     if file is None or not file.exists():
-        return {}
+        return None, {}
     counts = json.loads(file.read_text())
-    if counts["valgrind"] != valgrind:
-        print(f"Ignoring {file}, which {counts['valgrind']} counted")
-        return {}
-    return {name: (counted["commit"], counted["instructions"]) for name, counted in counts["projects"].items()}
+    projects = {name: (counted["commit"], counted["instructions"]) for name, counted in counts["projects"].items()}
+    return counts["valgrind"], projects
+
+
+def _finish(text: str, report: Path | None, *, failed: bool) -> None:
+    """Print the report, write it to its file, if any, and fail if a check did."""
+    if report is not None:
+        report.write_text(text)
+    print(text)
+    if failed:
+        raise typer.Exit(1)
 
 
 _Projects = Annotated[list[str] | None, typer.Option(help="A project to run on. Defaults to all.")]
 _Cache = Annotated[Path | None, typer.Option(help="The directory that keeps the clones.")]
+_Report = Annotated[Path | None, typer.Option(help="The file to write the report to.")]
 
 
 @app.command()
 def count(
     binary: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="The binary to count.")],
     output: Annotated[Path, typer.Argument(help="The file to write the counts to.")],
+    commits: Annotated[Path | None, typer.Option(help="A file of `count`, to count on its commits.")] = None,
     project: _Projects = None,
     cache: _Cache = None,
 ) -> None:
-    """Count the instructions of a binary on open source projects, for `compare --base-counts`."""
+    """Count the instructions of a binary on open source projects, for `compare --base-counts` and `report`."""
     valgrind = _valgrind()
     if valgrind is None:
         print("Valgrind is not installed")
         raise typer.Exit(2)
     binary = binary.resolve()
     names = _names(project)
+    _, counts = _read_counts(commits)
 
     with _clones(cache) as directory:
 
         def count_project(name: str) -> dict[str, str | int] | None:
-            commit = _clone(name, directory)
+            commit = _clone(name, directory, counts.get(name, (None, None))[0])
             instructions = None if commit is None else _instructions(binary, directory / name)
             return None if commit is None or instructions is None else {"commit": commit, "instructions": instructions}
 
+        start = time.perf_counter()
         with ThreadPoolExecutor(max_workers=os.cpu_count()) as executor:
             counted = dict(zip(names, executor.map(count_project, names), strict=True))
+        print(f"Counted the projects in {time.perf_counter() - start:.0f}s")
 
     projects = {name: project_count for name, project_count in counted.items() if project_count is not None}
+    output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps({"valgrind": valgrind, "projects": projects}, indent=2) + "\n")
 
 
@@ -553,8 +569,12 @@ def compare(
         typer.Argument(exists=True, dir_okay=False, help="The binary to compare with."),
     ],
     head: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="The binary to compare.")],
-    report: Annotated[Path | None, typer.Option(help="The file to write the report to.")] = None,
+    report: _Report = None,
     base_counts: Annotated[Path | None, typer.Option(help="A file of `count` for BASE, if it exists.")] = None,
+    results: Annotated[
+        Path | None,
+        typer.Option(help="The file to write the results to, for `report`."),
+    ] = None,
     project: _Projects = None,
     cache: _Cache = None,
 ) -> None:
@@ -562,8 +582,10 @@ def compare(
     base, head = base.resolve(), head.resolve()
     names = _names(project)
     valgrind = _valgrind()
-    count_instructions = valgrind is not None
-    counts = _read_counts(base_counts, valgrind)
+    count_instructions = valgrind is not None and results is None
+    counted_by, counts = _read_counts(base_counts)
+    if count_instructions and counts and counted_by != valgrind:
+        print(f"Counting the instructions of BASE, as {counted_by} counted {base_counts}")
 
     with _clones(cache) as directory:
 
@@ -574,14 +596,10 @@ def compare(
                 return None
             start = time.perf_counter()
             path = directory / name
+            # The counts of the base are of its commit of the project, which a cache can hold another one of.
+            counted = counted if counted_by == valgrind and sha == commit else None
             runs = [
-                # The counts of the base are of its commit of the project, which a cache can hold another one of.
-                _measure(
-                    base,
-                    path,
-                    count_instructions=count_instructions,
-                    counted=counted if sha == commit else None,
-                ),
+                _measure(base, path, count_instructions=count_instructions, counted=counted),
                 _measure(head, path, count_instructions=count_instructions),
             ]
             print(f"Checked {name} in {time.perf_counter() - start:.0f}s")
@@ -604,12 +622,58 @@ def compare(
                 times.append(_time(name, commands, directory / _TIMED_PROJECT))
                 print(f"Timed {name} in {time.perf_counter() - start:.0f}s")
 
+    if results is not None:
+        compared_results = {
+            "projects": [dataclasses.asdict(compared_project) for compared_project in projects],
+            "times": [dataclasses.asdict(timed) for timed in times],
+            "failed_clones": failed_clones,
+        }
+        # The findings are a set.
+        results.write_text(json.dumps(compared_results, default=sorted))
+        return
     text, failed = _report(projects, times, failed_clones, count_instructions=count_instructions)
-    if report is not None:
-        report.write_text(text)
-    print(text)
-    if failed:
-        raise typer.Exit(1)
+    _finish(text, report, failed=failed)
+
+
+@app.command(name="report")
+def report_results(
+    results: Annotated[
+        Path,
+        typer.Argument(exists=True, dir_okay=False, help="A file of `compare --results`."),
+    ],
+    base_counts: Annotated[
+        Path,
+        typer.Argument(exists=True, dir_okay=False, help="A file of `count` for BASE."),
+    ],
+    head_counts: Annotated[
+        Path,
+        typer.Argument(exists=True, dir_okay=False, help="A file of `count` for HEAD."),
+    ],
+    report: _Report = None,
+) -> None:
+    """Report a comparison whose instructions were counted apart from the rest, and fail if HEAD goes over a limit."""
+    compared = json.loads(results.read_text())
+    (base_valgrind, base), (head_valgrind, head) = (
+        _read_counts(base_counts),
+        _read_counts(head_counts),
+    )
+    if base_valgrind != head_valgrind:
+        print(f"Leaving out the instructions, as {base_valgrind} counted BASE and {head_valgrind} counted HEAD")
+        base, head = {}, {}
+
+    projects = []
+    for project in compared["projects"]:
+        runs = []
+        for run, counts in ((project["base"], base), (project["head"], head)):
+            commit, counted = counts.get(project["name"], (None, None))
+            # The counts are of a commit of the project, and the results can be of a later one.
+            instructions = counted if commit == project["sha"] and run["error"] is None else None
+            runs.append(_Run(set(run["findings"]), run["error"], run["memory"], instructions))
+        projects.append(_Project(project["name"], project["url"], project["sha"], *runs))
+    times = [_Time(**timed) for timed in compared["times"]]
+
+    text, failed = _report(projects, times, compared["failed_clones"], count_instructions=True)
+    _finish(text, report, failed=failed)
 
 
 if __name__ == "__main__":
