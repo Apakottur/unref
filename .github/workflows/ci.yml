@@ -135,7 +135,8 @@ jobs:
     steps:
       # A pull request is checked out as its merge into the current main, which is the merge's first parent. The
       # base SHA of the event can be an older main, whose later commits would count as changes of the PR. A manual
-      # run compares the branch it runs on with main. A push to main only builds the head, to save its caches.
+      # run compares the branch it runs on with main. A push to main only builds the head and counts its
+      # instructions, to save them and its caches.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -165,8 +166,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Each push to main saves its binary, so that a pull request builds the base only when the run of its main
-      # has not finished.
+      # Each push to main saves its binary and its instructions, so that a pull request builds the base and counts
+      # its instructions only when the run of its main has not finished.
       - name: Restore the base
         id: restore-base
         if: github.event_name != 'push'
@@ -191,24 +192,28 @@ jobs:
           mkdir -p binary
           cp target/release/unref binary/
 
-      - name: Save the binary of main
+      - name: Install Valgrind
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends valgrind
+
+      - name: Count the instructions of main
+        if: github.event_name == 'push'
+        run: ./scripts/compare.py count binary/unref binary/instructions.json
+
+      - name: Save the binary and the instructions of main
         if: github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: binary
           key: binary-${{ github.sha }}
 
-      # Counts the instructions of the comparison.
-      - name: Install Valgrind
-        if: github.event_name != 'push'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends valgrind
-
       # Fails when the head goes over a limit, after it writes its report, which the next steps then still post.
       - name: Compare the findings, instructions, memory and time on open source projects
         if: github.event_name != 'push'
-        run: ./scripts/compare.py binary/unref target/release/unref --report report.md
+        run: >
+          ./scripts/compare.py compare binary/unref target/release/unref
+          --report report.md --base-counts binary/instructions.json
 
       - name: Write the job summary
         if: ${{ !cancelled() && github.event_name != 'push' }}

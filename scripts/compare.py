@@ -3,17 +3,21 @@
 Compare two unref binaries on open source projects: their findings, as mypy_primer does for mypy, and the
 instructions, memory and time that they take, as Ruff does for ty.
 
-Run with `uv run scripts/compare.py BASE HEAD`. It clones the latest commit of each project, runs both binaries on it
-with its own configuration, if any, and prints a Markdown report of what HEAD changes. The CI writes this report in
-the description of each PR. The script fails when HEAD goes over a limit.
+Run with `uv run scripts/compare.py compare BASE HEAD`. It clones the latest commit of each project, runs both
+binaries on it with its own configuration, if any, and prints a Markdown report of what HEAD changes. The CI writes
+this report in the description of each PR. The script fails when HEAD goes over a limit.
 
 - `--report FILE` also writes the report to a file.
 - `--project NAME` compares on that project only, and can be given more than once.
 - `--cache DIRECTORY` keeps the clones in a directory, and uses the ones that it already holds.
+- `--base-counts FILE` takes the instructions of BASE from a file, on the commits of the projects that it names.
 
-The instructions are counted by Valgrind, and are skipped when it is not installed.
+The instructions are counted by Valgrind, and are skipped when it is not installed. They are close to the same on
+each run, so `uv run scripts/compare.py count BINARY FILE` counts them once for a binary, which the CI does for main.
 """
 
+import contextlib
+import json
 import math
 import os
 import re
@@ -22,7 +26,7 @@ import statistics
 import sys
 import tempfile
 import time
-from collections.abc import Iterable
+from collections.abc import Generator, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,7 +43,10 @@ _PROJECTS: dict[str, tuple[str, str | None]] = {
     "fastapi": ("https://github.com/fastapi/fastapi", None),
     "flask": ("https://github.com/pallets/flask", None),
     "freqtrade": ("https://github.com/freqtrade/freqtrade", None),
-    "full-stack-fastapi-template": ("https://github.com/fastapi/full-stack-fastapi-template", None),
+    "full-stack-fastapi-template": (
+        "https://github.com/fastapi/full-stack-fastapi-template",
+        None,
+    ),
     "mealie": ("https://github.com/mealie-recipes/mealie", None),
     "openlibrary": ("https://github.com/internetarchive/openlibrary", None),
     "prefect": ("https://github.com/PrefectHQ/prefect", None),
@@ -117,7 +124,7 @@ class _Project:
 
     @property
     def link(self) -> str:
-        return f"[{self.name}]({self.url}/tree/{self.sha})"
+        return f"[{self.name}]({self.url}/tree/{self.sha[:7]})"
 
     @property
     def added(self) -> set[str]:
@@ -141,15 +148,33 @@ class _Time:
     head: float
 
 
-def _clone(name: str, directory: Path) -> str | None:
-    """Clone a project unless the directory holds it, and return its short SHA, or `None` if it cannot be cloned."""
+def _clone(name: str, directory: Path, commit: str | None = None) -> str | None:
+    """
+    Clone a project unless the directory holds it, and return its SHA, or `None` if it cannot be cloned.
+
+    The clone is of a commit, or else of the tag of the project or its latest commit.
+    """
     url, tag = _PROJECTS[name]
     destination = directory / name
     try:
         if not destination.exists():
-            branch = ["--branch", tag] if tag is not None else []
-            shpyx.run(["git", "clone", "--quiet", "--depth", "1", *branch, url, destination])
-        return shpyx.run(["git", "rev-parse", "--short", "HEAD"], exec_dir=destination).stdout.strip()
+            try:
+                shpyx.run(["git", "init", "--quiet", destination])
+                fetch = [
+                    "git",
+                    "fetch",
+                    "--quiet",
+                    "--depth",
+                    "1",
+                    url,
+                    commit or tag or "HEAD",
+                ]
+                shpyx.run(fetch, exec_dir=destination)
+                shpyx.run(["git", "checkout", "--quiet", "FETCH_HEAD"], exec_dir=destination)
+            except shpyx.ShpyxError:
+                shutil.rmtree(destination, ignore_errors=True)
+                raise
+        return shpyx.run(["git", "rev-parse", "HEAD"], exec_dir=destination).stdout.strip()
     except shpyx.ShpyxError as error:
         print(f"Cannot clone {name}: {error}")
         return None
@@ -159,7 +184,17 @@ def _check(binary: Path, project: Path) -> tuple[shpyx.ShellCmdResult, float]:
     """Run a binary on a project with a single thread, and return the result and its peak memory in MiB."""
     read, write = os.pipe()
     try:
-        command = [sys.executable, "-I", "-S", "-c", _MEMORY_HELPER, str(write), str(binary), "--jobs", "1"]
+        command = [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            _MEMORY_HELPER,
+            str(write),
+            str(binary),
+            "--jobs",
+            "1",
+        ]
         result = shpyx.run(command, exec_dir=project, pass_fds=[write], verify_return_code=False)
         os.close(write)
         return result, int(os.read(read, 32)) / 1024
@@ -169,25 +204,31 @@ def _check(binary: Path, project: Path) -> tuple[shpyx.ShellCmdResult, float]:
 
 def _instructions(binary: Path, project: Path) -> int | None:
     """Count the instructions of a binary on a project with a single thread, which is about 50 times slower."""
-    command = ["valgrind", "--tool=cachegrind", "--cache-sim=no", "--cachegrind-out-file=/dev/null"]
+    command = [
+        "valgrind",
+        "--tool=cachegrind",
+        "--cache-sim=no",
+        "--cachegrind-out-file=/dev/null",
+    ]
+    start = time.perf_counter()
     result = shpyx.run([*command, binary, "--jobs", "1"], exec_dir=project, verify_return_code=False)
+    print(f"Counted the instructions of a binary on {project.name} in {time.perf_counter() - start:.0f}s")
     match = re.search(r"I\s+refs:\s+([\d,]+)", result.stderr)
     return int(match.group(1).replace(",", "")) if match else None
 
 
-def _measure(binary: Path, project: Path, *, count_instructions: bool) -> _Run:
+def _measure(binary: Path, project: Path, *, count_instructions: bool, counted: int | None = None) -> _Run:
+    """Run a binary on a project, and count its instructions unless they are already counted."""
     checks = [_check(binary, project) for _ in range(_MEMORY_RUNS)]
     result = checks[0][0]
     if result.return_code == _ERROR:
         return _Run(set(), error=result.stderr.strip())
-    start = time.perf_counter()
-    instructions = _instructions(binary, project) if count_instructions else None
-    if count_instructions:
-        print(f"Counted the instructions of a binary on {project.name} in {time.perf_counter() - start:.0f}s")
+    if counted is None and count_instructions:
+        counted = _instructions(binary, project)
     return _Run(
         set(result.stdout.splitlines()),
         memory=statistics.median(memory for _, memory in checks),
-        instructions=instructions,
+        instructions=counted,
     )
 
 
@@ -272,9 +313,15 @@ def _position(finding: str) -> tuple[str, int, int]:
 
 def _changed_findings(project: _Project) -> str:
     """The findings that HEAD adds to and removes from a project, folded under its name."""
-    lines = [f"<details><summary>{project.name}: +{len(project.added)} -{len(project.removed)}</summary>", ""]
+    lines = [
+        f"<details><summary>{project.name}: +{len(project.added)} -{len(project.removed)}</summary>",
+        "",
+    ]
     if project.head.error != project.base.error:
-        for label, error in (("Base", project.base.error), ("Head", project.head.error)):
+        for label, error in (
+            ("Base", project.base.error),
+            ("Head", project.head.error),
+        ):
             if error is not None:
                 lines += [f"{label} failed:", "", "```", error, "```", ""]
     changes = sorted(
@@ -282,7 +329,10 @@ def _changed_findings(project: _Project) -> str:
         key=lambda change: _position(change[1]),
     )
     if changes:
-        lines += ["```diff", *(f"{sign} {finding}" for sign, finding in changes[:_MAX_CHANGES])]
+        lines += [
+            "```diff",
+            *(f"{sign} {finding}" for sign, finding in changes[:_MAX_CHANGES]),
+        ]
         if len(changes) > _MAX_CHANGES:
             lines.append(f"... and {len(changes) - _MAX_CHANGES} more")
         lines += ["```", ""]
@@ -302,7 +352,10 @@ def _changes(projects: list[_Project], measure: str) -> dict[str, float]:
 
 def _spread(changes: dict[str, float]) -> str:
     """The smallest and the largest change of a measure, each with its project."""
-    low, high = min(changes, key=changes.__getitem__), max(changes, key=changes.__getitem__)
+    low, high = (
+        min(changes, key=changes.__getitem__),
+        max(changes, key=changes.__getitem__),
+    )
     return f"{_percent(changes[low], None, 2)} on {low} to {_percent(changes[high], None, 2)} on {high}"
 
 
@@ -320,23 +373,51 @@ def _checks(
     """The checks of the comparison: the icon, the name, what was measured and the limit of each."""
     changed = sum(project.findings_changed for project in projects)
     findings = f"changed on {changed} of" if changed else "none changed on"
-    checks = [(_WARNED if changed else _PASSED, "Findings", f"{findings} {len(projects)} projects", "none")]
+    checks = [
+        (
+            _WARNED if changed else _PASSED,
+            "Findings",
+            f"{findings} {len(projects)} projects",
+            "none",
+        )
+    ]
 
     limit = f"+{_INSTRUCTIONS_LIMIT:.0%} for each project"
     instructions = _changes(projects, "instructions")
     if not count_instructions:
-        checks.append((_SKIPPED, "Instructions", "not counted, as Valgrind is not installed", limit))
+        checks.append(
+            (
+                _SKIPPED,
+                "Instructions",
+                "not counted, as Valgrind is not installed",
+                limit,
+            )
+        )
     elif instructions:
         counts = [(project.base.instructions, project.head.instructions) for project in projects]
         base_total = sum(base for base, head in counts if base is not None and head is not None)
         head_total = sum(head for base, head in counts if base is not None and head is not None)
         total = _percent(head_total / base_total - 1, None, 2)
         measured = f"{total} in total, {_spread(instructions)}"
-        checks.append((_icon(instructions.values(), _INSTRUCTIONS_LIMIT), "Instructions", measured, limit))
+        checks.append(
+            (
+                _icon(instructions.values(), _INSTRUCTIONS_LIMIT),
+                "Instructions",
+                measured,
+                limit,
+            )
+        )
 
     if memory := _changes(projects, "memory"):
         limit = f"+{_MEMORY_LIMIT:.0%} for each project"
-        checks.append((_icon(memory.values(), _MEMORY_LIMIT), "Peak memory", _spread(memory), limit))
+        checks.append(
+            (
+                _icon(memory.values(), _MEMORY_LIMIT),
+                "Peak memory",
+                _spread(memory),
+                limit,
+            )
+        )
 
     for timed in times:
         name = f"Time on {_TIMED_PROJECT}, {timed.name}"
@@ -357,7 +438,11 @@ def _checks(
 
 
 def _report(
-    projects: list[_Project], times: list[_Time], failed_clones: list[str], *, count_instructions: bool
+    projects: list[_Project],
+    times: list[_Time],
+    failed_clones: list[str],
+    *,
+    count_instructions: bool,
 ) -> tuple[str, bool]:
     """The report, and whether a check failed."""
     checks = _checks(projects, times, count_instructions=count_instructions)
@@ -377,7 +462,12 @@ def _report(
     if failed_clones:
         parts.append(f"Not cloned: {', '.join(failed_clones)}.")
     if projects:
-        parts.append(_table(projects, opened=any(icon in (_FAILED, _WARNED) for icon, _, _, _ in checks)))
+        parts.append(
+            _table(
+                projects,
+                opened=any(icon in (_FAILED, _WARNED) for icon, _, _, _ in checks),
+            )
+        )
     if changed := [project for project in projects if project.findings_changed]:
         parts += [
             f"<details open><summary>Changed findings ({len(changed)})</summary>",
@@ -387,34 +477,112 @@ def _report(
     return "\n\n".join(parts) + "\n", bool(failed)
 
 
-@app.command()
-def main(
-    base: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="The binary to compare with.")],
-    head: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="The binary to compare.")],
-    report: Annotated[Path | None, typer.Option(help="The file to write the report to.")] = None,
-    project: Annotated[list[str] | None, typer.Option(help="A project to compare on. Defaults to all.")] = None,
-    cache: Annotated[Path | None, typer.Option(help="The directory that keeps the clones.")] = None,
-) -> None:
-    """Compare two unref binaries on open source projects, and fail if HEAD goes over a limit."""
-    base, head = base.resolve(), head.resolve()
+def _names(project: list[str] | None) -> list[str]:
+    """The names of the projects to run on."""
     names = project or list(_PROJECTS)
     if unknown := sorted(set(names) - set(_PROJECTS)):
         print(f"Unknown projects: {', '.join(unknown)}")
         raise typer.Exit(2)
+    return names
 
-    count_instructions = shutil.which("valgrind") is not None
 
+@contextlib.contextmanager
+def _clones(cache: Path | None) -> Generator[Path]:
+    """The directory of the clones, which is removed afterwards unless it is a cache."""
     with tempfile.TemporaryDirectory() as temporary:
         directory = cache.resolve() if cache is not None else Path(temporary)
         directory.mkdir(parents=True, exist_ok=True)
+        yield directory
 
-        def compare(name: str) -> _Project | None:
-            sha = _clone(name, directory)
+
+def _valgrind() -> str | None:
+    """The version of Valgrind, or `None` if it is not installed."""
+    if shutil.which("valgrind") is None:
+        return None
+    return shpyx.run(["valgrind", "--version"]).stdout.strip()
+
+
+def _read_counts(file: Path | None, valgrind: str | None) -> dict[str, tuple[str, int]]:
+    """The commit and the instructions of each project in a file of `count`, if this Valgrind counted them."""
+    if file is None or not file.exists():
+        return {}
+    counts = json.loads(file.read_text())
+    if counts["valgrind"] != valgrind:
+        print(f"Ignoring {file}, which {counts['valgrind']} counted")
+        return {}
+    return {name: (counted["commit"], counted["instructions"]) for name, counted in counts["projects"].items()}
+
+
+_Projects = Annotated[list[str] | None, typer.Option(help="A project to run on. Defaults to all.")]
+_Cache = Annotated[Path | None, typer.Option(help="The directory that keeps the clones.")]
+
+
+@app.command()
+def count(
+    binary: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="The binary to count.")],
+    output: Annotated[Path, typer.Argument(help="The file to write the counts to.")],
+    project: _Projects = None,
+    cache: _Cache = None,
+) -> None:
+    """Count the instructions of a binary on open source projects, for `compare --base-counts`."""
+    valgrind = _valgrind()
+    if valgrind is None:
+        print("Valgrind is not installed")
+        raise typer.Exit(2)
+    binary = binary.resolve()
+    names = _names(project)
+
+    with _clones(cache) as directory:
+
+        def count_project(name: str) -> dict[str, str | int] | None:
+            commit = _clone(name, directory)
+            instructions = None if commit is None else _instructions(binary, directory / name)
+            return None if commit is None or instructions is None else {"commit": commit, "instructions": instructions}
+
+        with ThreadPoolExecutor(max_workers=os.cpu_count()) as executor:
+            counted = dict(zip(names, executor.map(count_project, names), strict=True))
+
+    projects = {name: project_count for name, project_count in counted.items() if project_count is not None}
+    output.write_text(json.dumps({"valgrind": valgrind, "projects": projects}, indent=2) + "\n")
+
+
+@app.command()
+def compare(
+    base: Annotated[
+        Path,
+        typer.Argument(exists=True, dir_okay=False, help="The binary to compare with."),
+    ],
+    head: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="The binary to compare.")],
+    report: Annotated[Path | None, typer.Option(help="The file to write the report to.")] = None,
+    base_counts: Annotated[Path | None, typer.Option(help="A file of `count` for BASE, if it exists.")] = None,
+    project: _Projects = None,
+    cache: _Cache = None,
+) -> None:
+    """Compare two unref binaries on open source projects, and fail if HEAD goes over a limit."""
+    base, head = base.resolve(), head.resolve()
+    names = _names(project)
+    valgrind = _valgrind()
+    count_instructions = valgrind is not None
+    counts = _read_counts(base_counts, valgrind)
+
+    with _clones(cache) as directory:
+
+        def compare_project(name: str) -> _Project | None:
+            commit, counted = counts.get(name, (None, None))
+            sha = _clone(name, directory, commit)
             if sha is None:
                 return None
             start = time.perf_counter()
+            path = directory / name
             runs = [
-                _measure(binary, directory / name, count_instructions=count_instructions) for binary in (base, head)
+                # The counts of the base are of its commit of the project, which a cache can hold another one of.
+                _measure(
+                    base,
+                    path,
+                    count_instructions=count_instructions,
+                    counted=counted if sha == commit else None,
+                ),
+                _measure(head, path, count_instructions=count_instructions),
             ]
             print(f"Checked {name} in {time.perf_counter() - start:.0f}s")
             return _Project(name, _PROJECTS[name][0], sha, *runs)
@@ -423,7 +591,7 @@ def main(
         # memory of a run.
         start = time.perf_counter()
         with ThreadPoolExecutor(max_workers=os.cpu_count()) as executor:
-            compared = dict(zip(names, executor.map(compare, names), strict=True))
+            compared = dict(zip(names, executor.map(compare_project, names), strict=True))
         print(f"Checked the projects in {time.perf_counter() - start:.0f}s")
         projects = [compared_project for compared_project in compared.values() if compared_project is not None]
         failed_clones = [name for name, compared_project in compared.items() if compared_project is None]
