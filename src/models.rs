@@ -189,48 +189,48 @@ pub(crate) struct Override {
 /// Check whether a name matches a pattern of the shell, as Python's `fnmatch.fnmatchcase` does: `*`
 /// matches anything, `?` any one character, `[seq]` any character in `seq` and `[!seq]` any other.
 pub(crate) fn fnmatch(name: &str, pattern: &str) -> bool {
+    // Most names and patterns are ASCII, whose bytes are its characters.
+    if name.is_ascii() && pattern.is_ascii() {
+        return fnmatch_characters(name.as_bytes(), pattern.as_bytes());
+    }
     let name: Vec<char> = name.chars().collect();
     let pattern: Vec<char> = pattern.chars().collect();
-    fnmatch_chars(&name, &pattern)
+    fnmatch_characters(&name, &pattern)
 }
 
-fn fnmatch_chars(name: &[char], pattern: &[char]) -> bool {
+fn fnmatch_characters<T: Copy + PartialOrd + From<u8>>(name: &[T], pattern: &[T]) -> bool {
+    let is = |character: T, ascii: u8| character == T::from(ascii);
     // The position in the pattern after the last `*`, and the position in the name that it matched up to.
     let mut star: Option<(usize, usize)> = None;
     let (mut n, mut p) = (0, 0);
     while n < name.len() {
         if p < pattern.len() {
-            match pattern[p] {
-                '*' => {
-                    star = Some((p + 1, n));
-                    p += 1;
-                    continue;
-                }
-                '?' => {
-                    n += 1;
-                    p += 1;
-                    continue;
-                }
-                '[' => {
-                    if let Some((matched, end)) = match_class(name[n], &pattern[p..]) {
-                        if matched {
-                            n += 1;
-                            p += end;
-                            continue;
-                        }
-                    } else if name[n] == '[' {
-                        // A `[` that does not open a class matches itself.
+            let character = pattern[p];
+            if is(character, b'*') {
+                star = Some((p + 1, n));
+                p += 1;
+                continue;
+            } else if is(character, b'?') {
+                n += 1;
+                p += 1;
+                continue;
+            } else if is(character, b'[') {
+                if let Some((matched, end)) = match_class(name[n], &pattern[p..]) {
+                    if matched {
                         n += 1;
-                        p += 1;
+                        p += end;
                         continue;
                     }
-                }
-                character if character == name[n] => {
+                } else if is(name[n], b'[') {
+                    // A `[` that does not open a class matches itself.
                     n += 1;
                     p += 1;
                     continue;
                 }
-                _ => {}
+            } else if character == name[n] {
+                n += 1;
+                p += 1;
+                continue;
             }
         }
         match star {
@@ -242,21 +242,24 @@ fn fnmatch_chars(name: &[char], pattern: &[char]) -> bool {
             None => return false,
         }
     }
-    pattern[p..].iter().all(|&character| character == '*')
+    pattern[p..].iter().all(|&character| is(character, b'*'))
 }
 
 /// Match a character against a class that starts a pattern, such as `[a-z]`.
 ///
 /// Returns whether it matches and the length of the class, or None if the `[` does not open a class.
-fn match_class(character: char, pattern: &[char]) -> Option<(bool, usize)> {
+fn match_class<T: Copy + PartialOrd + From<u8>>(
+    character: T,
+    pattern: &[T],
+) -> Option<(bool, usize)> {
     let mut index = 1;
-    let negated = matches!(pattern.get(index), Some('!'));
+    let negated = pattern.get(index) == Some(&T::from(b'!'));
     if negated {
         index += 1;
     }
     // A `]` right after the opening is a character of the class.
     let start = index;
-    while index < pattern.len() && (pattern[index] != ']' || index == start) {
+    while index < pattern.len() && (pattern[index] != T::from(b']') || index == start) {
         index += 1;
     }
     if index >= pattern.len() {
@@ -266,7 +269,7 @@ fn match_class(character: char, pattern: &[char]) -> Option<(bool, usize)> {
     let mut matched = false;
     let mut item = 0;
     while item < class.len() {
-        if item + 2 < class.len() && class[item + 1] == '-' {
+        if item + 2 < class.len() && class[item + 1] == T::from(b'-') {
             if class[item] <= character && character <= class[item + 2] {
                 matched = true;
             }
@@ -296,5 +299,10 @@ mod tests {
         assert!(fnmatch("a[b", "a[b"));
         assert!(fnmatch("", "*"));
         assert!(!fnmatch("abc", "a*d"));
+        assert!(fnmatch("naïve", "na?ve"));
+        assert!(fnmatch("naïve", "na[ï]*"));
+        assert!(!fnmatch("naive", "na[!i]ve"));
+        assert!(fnmatch("a]b", "a[]]b"));
+        assert!(fnmatch("a-b", "a[a-c-]b") && fnmatch("abb", "a[a-c-]b"));
     }
 }
