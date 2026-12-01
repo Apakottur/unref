@@ -63,6 +63,14 @@ impl AllUses {
         &mut self.uses[*slot as usize]
     }
 
+    /// Get the modules that any code passes on as objects.
+    pub(super) fn escaped_modules(&self) -> FxHashSet<usize> {
+        self.uses
+            .iter()
+            .flat_map(|uses| uses.escaped.iter().copied())
+            .collect()
+    }
+
     /// Get the uses of a code, or None if it uses nothing.
     pub(super) fn get(&self, code: CodeId) -> Option<&Uses> {
         let slot = self.slots[code];

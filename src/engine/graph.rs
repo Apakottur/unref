@@ -123,9 +123,9 @@ impl<'a> Graph<'a> {
             names.extend(ids.iter().map(|&id| (name.clone(), id)));
             module_level.entry(name.clone()).or_default().extend(ids);
         }
-        // A module read as an object also gives out the names that it imports.
+        // A module passed on as an object also gives out the names that it imports.
         let resolver = classes.hierarchy.resolver();
-        for file in 0..project.files.len() {
+        for file in uses.escaped_modules() {
             let names = imported_names(project, resolver, file);
             let found = names.into_iter().flat_map(|(name, origin)| {
                 let ids = by_name.get(&origin).into_iter().flatten();
