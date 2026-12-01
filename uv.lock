@@ -903,14 +903,14 @@ wheels = [
 
 [[package]]
 name = "shpyx"
-version = "1.0.3"
+version = "1.0.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "psutil" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5b/6d/4bb2e35d1153766bc30490e408359c3133114d02e251c520d9526819bf7f/shpyx-1.0.3.tar.gz", hash = "sha256:d800a49f4f54241914456cb17a4f0524a750dcc987aa137de433a5b96a38d3d3", size = 123082, upload-time = "2026-11-19T23:37:34.122Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e8/87/c6ab72a83f549c71b63112c0b1e9b382a063293cd9a11eba6a0120ce7c7c/shpyx-1.0.4.tar.gz", hash = "sha256:da0111a41997abe99e800e5397dbbe283360faedc407289c21020f9f07a4ae77", size = 125708, upload-time = "2026-12-01T12:56:22.37Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fc/8c/6330d065e9438b2c8501eeee43c903609dc2472b54927933d42f525cf176/shpyx-1.0.3-py3-none-any.whl", hash = "sha256:79003bcd187fe9205c16931f91690ae07594cd4ed1f334a9b0c2e4160c8e9263", size = 12457, upload-time = "2026-11-19T23:37:33.379Z" },
+    { url = "https://files.pythonhosted.org/packages/02/20/182ec6e3d9f654c19ad533fc529a6ba7da0b83ed2e2ce24cc06b52cd3de5/shpyx-1.0.4-py3-none-any.whl", hash = "sha256:b8704e91b9db47c75529a65819bd6fac69dc3b2a8a60f71c2341aadb665f8f3d", size = 12841, upload-time = "2026-12-01T12:56:21.317Z" },
 ]
 
 [[package]]
@@ -1079,7 +1079,7 @@ dev = [
     { name = "prek", marker = "python_full_version >= '3.15'", specifier = "==0.5.11" },
     { name = "pytest", marker = "python_full_version >= '3.15'", specifier = "==9.2.0" },
     { name = "ruff", marker = "python_full_version >= '3.15'", specifier = "==0.17.5" },
-    { name = "shpyx", marker = "python_full_version >= '3.15'", specifier = "==1.0.3" },
+    { name = "shpyx", marker = "python_full_version >= '3.15'", specifier = "==1.0.4" },
     { name = "ty", marker = "python_full_version >= '3.15'", specifier = "==0.0.107" },
     { name = "typer", marker = "python_full_version >= '3.15'", specifier = "==0.29.2" },
 ]
