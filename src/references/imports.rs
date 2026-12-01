@@ -3,6 +3,7 @@
 use ruff_python_ast as ast;
 use rustc_hash::FxHashMap;
 
+use super::scopes::ScopeKind;
 use super::{Binding, Import, Read, Walker};
 
 impl Walker<'_, '_> {
@@ -47,13 +48,14 @@ impl Walker<'_, '_> {
             });
             let bound = alias.asname.as_ref().unwrap_or(&alias.name).to_string();
             // `from module import name as name` at the top level re-exports the name, as `__all__`
-            // does, which is the convention of type checkers.
-            if self.binder == 0
+            // does, which is the convention of type checkers. An import in a class body binds an
+            // attribute of the class, which is not matched to its reads, so it is read by itself.
+            let is_reexport = self.binder == 0
                 && alias
                     .asname
                     .as_ref()
-                    .is_some_and(|asname| asname.as_str() == alias.name.as_str())
-            {
+                    .is_some_and(|asname| asname.as_str() == alias.name.as_str());
+            if is_reexport || self.scopes[self.binder].kind == ScopeKind::Class {
                 let scope = self.scope;
                 self.scopes[scope].reads.push(Read {
                     owner: self.owner,
