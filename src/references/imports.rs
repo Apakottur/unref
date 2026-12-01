@@ -3,7 +3,7 @@
 use ruff_python_ast as ast;
 use rustc_hash::FxHashMap;
 
-use super::{Binding, Import, Walker};
+use super::{Binding, Import, Read, Walker};
 
 impl Walker<'_, '_> {
     /// Bind the names that an `import` statement imports.
@@ -46,6 +46,24 @@ impl Walker<'_, '_> {
                 name: alias.name.to_string(),
             });
             let bound = alias.asname.as_ref().unwrap_or(&alias.name).to_string();
+            // `from module import name as name` at the top level re-exports the name, as `__all__`
+            // does, which is the convention of type checkers.
+            if self.binder == 0
+                && alias
+                    .asname
+                    .as_ref()
+                    .is_some_and(|asname| asname.as_str() == alias.name.as_str())
+            {
+                let scope = self.scope;
+                self.scopes[scope].reads.push(Read {
+                    owner: self.owner,
+                    root: bound.as_str().into(),
+                    attributes: Vec::new(),
+                    reads_object: false,
+                    called: None,
+                    passed: false,
+                });
+            }
             bindings.insert(
                 bound,
                 Binding {

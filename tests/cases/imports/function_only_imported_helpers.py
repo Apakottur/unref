@@ -1,3 +1,3 @@
-# An import counts as a reference. Ruff reports the import if it is unused.
-def function():
+# An import that is never read does not use what it imports.
+def function():  # expect: 5 [unused-function]
     return 1
