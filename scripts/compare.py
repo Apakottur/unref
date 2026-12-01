@@ -180,10 +180,14 @@ def _measure(binary: Path, project: Path, *, count_instructions: bool) -> _Run:
     result = checks[0][0]
     if result.return_code == _ERROR:
         return _Run(set(), error=result.stderr.strip())
+    start = time.perf_counter()
+    instructions = _instructions(binary, project) if count_instructions else None
+    if count_instructions:
+        print(f"Counted the instructions of a binary on {project.name} in {time.perf_counter() - start:.0f}s")
     return _Run(
         set(result.stdout.splitlines()),
         memory=statistics.median(memory for _, memory in checks),
-        instructions=_instructions(binary, project) if count_instructions else None,
+        instructions=instructions,
     )
 
 
@@ -408,25 +412,29 @@ def main(
             sha = _clone(name, directory)
             if sha is None:
                 return None
-            print(f"Checking {name}...")
+            start = time.perf_counter()
             runs = [
                 _measure(binary, directory / name, count_instructions=count_instructions) for binary in (base, head)
             ]
+            print(f"Checked {name} in {time.perf_counter() - start:.0f}s")
             return _Project(name, _PROJECTS[name][0], sha, *runs)
 
         # The projects are checked at once, as the load of the machine changes neither the instructions nor the
         # memory of a run.
+        start = time.perf_counter()
         with ThreadPoolExecutor(max_workers=os.cpu_count()) as executor:
             compared = dict(zip(names, executor.map(compare, names), strict=True))
+        print(f"Checked the projects in {time.perf_counter() - start:.0f}s")
         projects = [compared_project for compared_project in compared.values() if compared_project is not None]
         failed_clones = [name for name, compared_project in compared.items() if compared_project is None]
 
         times = []
         if compared.get(_TIMED_PROJECT) is not None:
             for name, options in (("single core", ["--jobs", "1"]), ("multi core", [])):
-                print(f"Timing {name}...")
+                start = time.perf_counter()
                 commands = [[str(binary), *options] for binary in (base, head)]
                 times.append(_time(name, commands, directory / _TIMED_PROJECT))
+                print(f"Timed {name} in {time.perf_counter() - start:.0f}s")
 
     text, failed = _report(projects, times, failed_clones, count_instructions=count_instructions)
     if report is not None:

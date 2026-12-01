@@ -208,7 +208,7 @@ jobs:
       # Fails when the head goes over a limit, after it writes its report, which the next steps then still post.
       - name: Compare the findings, instructions, memory and time on open source projects
         if: github.event_name != 'push'
-        run: python scripts/compare.py binary/unref target/release/unref --report report.md
+        run: python -u scripts/compare.py binary/unref target/release/unref --report report.md
 
       - name: Write the job summary
         if: ${{ !cancelled() && github.event_name != 'push' }}
