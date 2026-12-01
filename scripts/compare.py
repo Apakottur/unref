@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -75,6 +76,9 @@ _MULTI_CORE_RUNS = 5
 _TIMEOUT = 30.0
 # The changed findings shown for each project. A description on GitHub holds at most 65536 characters.
 _MAX_CHANGES = 30
+# The icons of a check: within its limit, over it, a drop larger than its limit, which is only shown, and without
+# a limit.
+_PASSED, _FAILED, _DROPPED, _NO_LIMIT = "✅", "❌", "⚠️", "⚪"
 # The exit code of unref when it fails, rather than finding unused code or not.
 _ERROR = 2
 
@@ -222,17 +226,14 @@ def _time(name: str, commands: list[list[str]], cwd: Path, runs: int, limit: flo
 
 
 def _percent(change: float, limit: float | None, digits: int) -> str:
-    """A change as a percentage, with a warning if it is over the limit, red if it is a rise and else green."""
+    """A change as a percentage, with the icon of a rise over the limit or of a drop larger than it."""
     cell = f"{change:+.{digits}%}"
     if not cell.strip("+-0.%"):
         # A change that rounds to zero has no sign.
         cell = cell[1:]
     if limit is None or abs(change) <= limit:
         return cell
-    # GitHub colors text in Markdown only through its math, in which `%` starts a comment. The Markdown turns `\\%`
-    # into the `\%` that the math needs.
-    escaped = cell.replace("%", r"\\%")
-    return rf"⚠️ $\color{{{'red' if change > 0 else 'green'}}}{{{escaped}}}$"
+    return f"{_FAILED if change > 0 else _DROPPED} {cell}"
 
 
 def _measure_cells(base: float | None, head: float | None, unit: str, limit: float, digits: int) -> tuple[str, str]:
@@ -308,79 +309,85 @@ def _changes(projects: list[_Project], measure: str) -> dict[str, float]:
     return changes
 
 
-def _range(changes: dict[str, float], limit: float) -> str:
+def _spread(changes: dict[str, float]) -> str:
     """The smallest and the largest change of a measure, each with its project."""
     low, high = min(changes, key=changes.__getitem__), max(changes, key=changes.__getitem__)
-    return (
-        f"from {_percent(changes[low], limit, 2)} on {low} to {_percent(changes[high], limit, 2)} on {high}. "
-        f"The limit of a project is +{limit:.0%}."
-    )
+    return f"{_percent(changes[low], None, 2)} on {low} to {_percent(changes[high], None, 2)} on {high}"
 
 
-def _over(measure: str, changes: dict[str, float], limit: float) -> list[str]:
-    """The projects whose change of a measure is over its limit, as one phrase, if any."""
-    over = {name: change for name, change in changes.items() if change > limit}
-    if not over:
-        return []
-    highest = max(over, key=over.__getitem__)
-    if len(over) == 1:
-        return [f"{measure} on {highest} ({over[highest]:+.2%})"]
-    return [f"{measure} on {len(over)} projects (up to {over[highest]:+.2%} on {highest})"]
+def _icon(changes: Iterable[float], limit: float) -> str:
+    """The icon of a check with a limit: over it, a drop larger than it, or within it."""
+    changes = list(changes)
+    if any(change > limit for change in changes):
+        return _FAILED
+    return _DROPPED if any(change < -limit for change in changes) else _PASSED
 
 
-def _report(projects: list[_Project], times: list[_Time], notes: list[str]) -> tuple[str, list[str]]:
-    """The report, and what in it is over a limit."""
-    over = []
-    summary = []
+def _checks(
+    projects: list[_Project], times: list[_Time], *, count_instructions: bool
+) -> list[tuple[str, str, str, str]]:
+    """The checks of the comparison: the icon, the name, what was measured and the limit of each."""
+    changed = sum(project.findings_changed for project in projects)
+    findings = f"changed on {changed} of" if changed else "none changed on"
+    checks = [(_NO_LIMIT, "Findings", f"{findings} {len(projects)} projects", "none")]
 
-    changed = [project for project in projects if project.findings_changed]
-    summary.append(
-        f"**Findings:** {f'changed on {len(changed)} of' if changed else 'none changed on'} {len(projects)} projects."
-    )
-
+    limit = f"+{_INSTRUCTIONS_LIMIT:.0%} for each project"
     instructions = _changes(projects, "instructions")
-    if instructions:
+    if not count_instructions:
+        checks.append((_NO_LIMIT, "Instructions", "not counted, as Valgrind is not installed", limit))
+    elif instructions:
         counts = [(project.base.instructions, project.head.instructions) for project in projects]
         base_total = sum(base for base, head in counts if base is not None and head is not None)
         head_total = sum(head for base, head in counts if base is not None and head is not None)
         total = _percent(head_total / base_total - 1, None, 2)
-        summary.append(f"**Instructions:** {total} in total, {_range(instructions, _INSTRUCTIONS_LIMIT)}")
-        over += _over("instructions", instructions, _INSTRUCTIONS_LIMIT)
+        measured = f"{total} in total, {_spread(instructions)}"
+        checks.append((_icon(instructions.values(), _INSTRUCTIONS_LIMIT), "Instructions", measured, limit))
 
-    memory = _changes(projects, "memory")
-    if memory:
-        summary.append(f"**Peak memory:** {_range(memory, _MEMORY_LIMIT)}")
-        over += _over("peak memory", memory, _MEMORY_LIMIT)
+    if memory := _changes(projects, "memory"):
+        limit = f"+{_MEMORY_LIMIT:.0%} for each project"
+        checks.append((_icon(memory.values(), _MEMORY_LIMIT), "Peak memory", _spread(memory), limit))
 
     for timed in times:
+        name = f"Time on {_TIMED_PROJECT}, {timed.name}"
+        limit = "none" if timed.limit is None else f"+{timed.limit:.0%}"
         if math.isinf(timed.base) or math.isinf(timed.head):
-            summary.append(f"**Time on {_TIMED_PROJECT}, {timed.name}:** a run took more than {_TIMEOUT:.0f}s.")
-            over.append(f"time on {_TIMED_PROJECT}, {timed.name}")
+            checks.append((_FAILED, name, f"a run took more than {_TIMEOUT:.0f}s", limit))
             continue
         change = timed.head / timed.base - 1
-        limit = "" if timed.limit is None else f" The limit is +{timed.limit:.0%}."
-        summary.append(
-            f"**Time on {_TIMED_PROJECT}, {timed.name}:** {timed.base:.2f}s → {timed.head:.2f}s, "
-            f"{_percent(change, timed.limit, 1)}.{limit}"
-        )
-        if timed.limit is not None and change > timed.limit:
-            over.append(f"time on {_TIMED_PROJECT}, {timed.name} ({change:+.1%})")
+        icon = _NO_LIMIT if timed.limit is None else _icon([change], timed.limit)
+        checks.append((icon, name, f"{timed.base:.2f}s → {timed.head:.2f}s, {_percent(change, None, 1)}", limit))
+    return checks
 
-    if over:
-        verdict = "> [!CAUTION]\n> Over the limit: " + ", ".join(over) + "."
-    else:
-        verdict = "✅ Within all limits."
-    warned = any("⚠️" in line for line in summary)
-    parts = ["## Comparison with main", verdict, "\n".join(f"- {line}" for line in summary + notes)]
+
+def _report(
+    projects: list[_Project], times: list[_Time], failed_clones: list[str], *, count_instructions: bool
+) -> tuple[str, bool]:
+    """The report, and whether a check failed."""
+    checks = _checks(projects, times, count_instructions=count_instructions)
+    failed = [name for icon, name, _, _ in checks if icon == _FAILED]
+    verdict = f"{_FAILED} **Failed:** {', '.join(failed)}." if failed else f"{_PASSED} **Passed**"
+    parts = [
+        "## Comparison with main",
+        verdict,
+        "\n".join(
+            [
+                "| | Check | Measured | Limit |",
+                "| --- | --- | --- | --- |",
+                *("| " + " | ".join(check) + " |" for check in checks),
+            ]
+        ),
+    ]
+    if failed_clones:
+        parts.append(f"Not cloned: {', '.join(failed_clones)}.")
     if projects:
-        parts.append(_table(projects, opened=warned))
-    if changed:
+        parts.append(_table(projects, opened=any(icon in (_FAILED, _DROPPED) for icon, _, _, _ in checks)))
+    if changed := [project for project in projects if project.findings_changed]:
         parts += [
             f"<details open><summary>Changed findings ({len(changed)})</summary>",
             *(_changed_findings(project) for project in changed),
             "</details>",
         ]
-    return "\n\n".join(parts) + "\n", over
+    return "\n\n".join(parts) + "\n", bool(failed)
 
 
 @app.command()
@@ -398,10 +405,7 @@ def main(
         print(f"Unknown projects: {', '.join(unknown)}")
         raise typer.Exit(2)
 
-    notes = []
     count_instructions = shutil.which("valgrind") is not None
-    if not count_instructions:
-        notes.append("**Instructions:** not counted, as Valgrind is not installed.")
 
     with tempfile.TemporaryDirectory() as temporary:
         directory = cache.resolve() if cache is not None else Path(temporary)
@@ -422,8 +426,7 @@ def main(
         with ThreadPoolExecutor(max_workers=os.cpu_count()) as executor:
             compared = dict(zip(names, executor.map(compare, names), strict=True))
         projects = [compared_project for compared_project in compared.values() if compared_project is not None]
-        if failed := [name for name, compared_project in compared.items() if compared_project is None]:
-            notes.append(f"**Not cloned:** {', '.join(failed)}.")
+        failed_clones = [name for name, compared_project in compared.items() if compared_project is None]
 
         times = []
         if compared.get(_TIMED_PROJECT) is not None:
@@ -435,11 +438,11 @@ def main(
                 commands = [[str(binary), *options] for binary in (base, head)]
                 times.append(_time(name, commands, directory / _TIMED_PROJECT, runs, limit))
 
-    text, over = _report(projects, times, notes)
+    text, failed = _report(projects, times, failed_clones, count_instructions=count_instructions)
     if report is not None:
         report.write_text(text)
     print(text)
-    if over:
+    if failed:
         raise typer.Exit(1)
 
 
