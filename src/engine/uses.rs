@@ -105,6 +105,7 @@ pub(super) fn find_uses(
         .collect();
     typed_dict_names.extend(aliases);
     let returns = Returns::new(project, &typed_dict_names);
+    let mut whole_reads = WholeReads::default();
     for (file, file_facts) in project.facts.iter().enumerate() {
         let references = &file_facts.references;
         let module = &project.names[file].name;
@@ -240,6 +241,7 @@ pub(super) fn find_uses(
                 project,
                 classes,
                 &typed_dict_names,
+                &mut whole_reads,
                 file,
                 &read.value,
                 read.key.as_deref(),
@@ -250,6 +252,7 @@ pub(super) fn find_uses(
                     project,
                     classes,
                     &typed_dict_names,
+                    &mut whole_reads,
                     function_file,
                     written,
                     read.key.as_deref(),
@@ -305,6 +308,7 @@ pub(super) fn find_uses(
             project,
             classes,
             &typed_dict_names,
+            &mut whole_reads,
             *file,
             value,
             None,
@@ -387,17 +391,23 @@ impl<'a> Returns<'a> {
     }
 }
 
+/// The fields of each whole read, by its module, its value, its key and whether it is nested.
+type WholeReads<'a> = FxHashMap<(usize, &'a str, Option<&'a str>, bool), Vec<DefinitionId>>;
+
 /// Get the fields of the TypedDicts that a value read whole is the result of calling or is annotated
 /// with, as it is written in a module, or, for a key, those of the TypedDicts that the field of that
 /// name is annotated with. A function that reads a value whole, such as one that serializes it, reads
 /// the values of its fields whole too, as do nested reads.
-fn whole_read_fields(
-    project: &Project,
+///
+/// The fields of each read are kept, as a module reads the same value whole many times.
+fn whole_read_fields<'a>(
+    project: &'a Project,
     classes: &Classes,
     typed_dict_names: &FxHashSet<&str>,
+    found: &mut WholeReads<'a>,
     file: usize,
-    value: &str,
-    key: Option<&str>,
+    value: &'a str,
+    key: Option<&'a str>,
     nested: bool,
 ) -> Vec<DefinitionId> {
     // A TypedDict is called by its name, or by a name that it is imported as.
@@ -413,32 +423,42 @@ fn whole_read_fields(
     if !typed_dict_names.contains(last) && !imported.any(|name| typed_dict_names.contains(name)) {
         return Vec::new();
     }
+    if let Some(fields) = found.get(&(file, value, key, nested)) {
+        return fields.clone();
+    }
     let mut fields: Vec<DefinitionId> = classes
         .hierarchy
         .resolve(file, value)
         .iter()
         .flat_map(|dotted| classes.fields_of(dotted))
         .collect();
+    let mut followed = FxHashSet::default();
     if let Some(key) = key {
         fields.retain(|&field| project.definitions[field].name == key);
-        fields = field_type_fields(project, classes, &fields);
+        fields = field_type_fields(project, classes, &fields, &mut followed);
     } else if nested {
         let mut seen: FxHashSet<DefinitionId> = fields.iter().copied().collect();
         let mut next = fields.clone();
         while !next.is_empty() {
-            next = field_type_fields(project, classes, &next);
+            next = field_type_fields(project, classes, &next, &mut followed);
             next.retain(|&field| seen.insert(field));
             fields.extend(&next);
         }
     }
+    found.insert((file, value, key, nested), fields.clone());
     fields
 }
 
 /// Get the fields of the TypedDicts that some fields of TypedDicts are annotated with.
-fn field_type_fields(
-    project: &Project,
+///
+/// An annotation is followed once, as it is written in its module: many fields are annotated with the
+/// same union of many TypedDicts, as the ones of the schemas of Pydantic are, and each of them would
+/// give all the fields of the union again.
+fn field_type_fields<'a>(
+    project: &'a Project,
     classes: &Classes,
     fields: &[DefinitionId],
+    followed: &mut FxHashSet<(usize, &'a str)>,
 ) -> Vec<DefinitionId> {
     let mut found = Vec::new();
     for &field in fields {
@@ -451,6 +471,9 @@ fn field_type_fields(
             .into_iter()
             .flatten()
         {
+            if !followed.insert((file, written.as_str())) {
+                continue;
+            }
             for dotted in classes.hierarchy.resolve(file, written).iter() {
                 found.extend(classes.fields_of(dotted));
             }
