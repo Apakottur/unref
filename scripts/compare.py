@@ -68,7 +68,9 @@ _MEMORY_LIMIT = 0.05
 _TIME_LIMIT = 0.10
 
 _MEMORY_RUNS = 3
-_TIME_RUNS = 15
+# The runs that time a single core, which can fail the comparison, and many cores, whose times are only shown.
+_SINGLE_CORE_RUNS = 15
+_MULTI_CORE_RUNS = 5
 # A run that takes longer than this many seconds is stopped, and has no time.
 _TIMEOUT = 30.0
 # The changed findings shown for each project. A description on GitHub holds at most 65536 characters.
@@ -204,7 +206,7 @@ def _timed(command: list[str], cwd: Path) -> float:
     return time.perf_counter() - start
 
 
-def _time(name: str, commands: list[list[str]], cwd: Path, limit: float | None) -> _Time:
+def _time(name: str, commands: list[list[str]], cwd: Path, runs: int, limit: float | None) -> _Time:
     """
     Run the two commands in turns and take the median time of each.
 
@@ -212,7 +214,7 @@ def _time(name: str, commands: list[list[str]], cwd: Path, limit: float | None) 
     both commands, and the order swaps each turn, as the later run of a turn is otherwise a few percent slower.
     """
     times: list[list[float]] = [[], []]
-    for turn in range(_TIME_RUNS + 1):
+    for turn in range(runs + 1):
         for index in (0, 1) if turn % 2 == 0 else (1, 0):
             times[index].append(_timed(commands[index], cwd))
     base, head = (statistics.median(command_times[1:]) for command_times in times)
@@ -425,10 +427,13 @@ def main(
 
         times = []
         if compared.get(_TIMED_PROJECT) is not None:
-            for name, options, limit in (("single core", ["--jobs", "1"], _TIME_LIMIT), ("multi core", [], None)):
+            for name, options, runs, limit in (
+                ("single core", ["--jobs", "1"], _SINGLE_CORE_RUNS, _TIME_LIMIT),
+                ("multi core", [], _MULTI_CORE_RUNS, None),
+            ):
                 print(f"Timing {name}...")
                 commands = [[str(binary), *options] for binary in (base, head)]
-                times.append(_time(name, commands, directory / _TIMED_PROJECT, limit))
+                times.append(_time(name, commands, directory / _TIMED_PROJECT, runs, limit))
 
     text, over = _report(projects, times, notes)
     if report is not None:
