@@ -199,7 +199,7 @@ jobs:
 
       - name: Count the instructions of main
         if: github.event_name == 'push'
-        run: python -u scripts/compare.py count binary/unref binary/instructions.json
+        run: ./scripts/compare.py count binary/unref binary/instructions.json
 
       - name: Save the binary and the instructions of main
         if: github.event_name == 'push'
@@ -212,7 +212,7 @@ jobs:
       - name: Compare the findings, instructions, memory and time on open source projects
         if: github.event_name != 'push'
         run: >
-          python -u scripts/compare.py compare binary/unref target/release/unref
+          ./scripts/compare.py compare binary/unref target/release/unref
           --report report.md --base-counts binary/instructions.json
 
       - name: Write the job summary
