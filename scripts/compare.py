@@ -19,7 +19,6 @@ import os
 import re
 import shutil
 import statistics
-import subprocess
 import sys
 import tempfile
 import time
@@ -79,7 +78,7 @@ _PASSED, _FAILED, _WARNED, _SKIPPED = "✅", "❌", "⚠️", "⚪"
 # The exit code of unref when it fails, rather than finding unused code or not.
 _ERROR = 2
 
-# Runs a command and writes its peak memory, in KiB, to a file descriptor. The memory that the system reports for a
+# Runs a command and writes its peak memory, in KiB, to a file. The memory that the system reports for a
 # process is never less than the peak memory of the process that started it, so this script, which holds the output
 # of many runs, cannot measure a run itself. Python without its site packages holds about 5 MiB.
 _MEMORY_HELPER = """
@@ -88,7 +87,7 @@ pid = os.fork()
 if pid == 0:
     os.execv(sys.argv[2], sys.argv[2:])
 _, status, usage = os.wait4(pid, 0)
-os.write(int(sys.argv[1]), str(usage.ru_maxrss).encode())
+open(sys.argv[1], "w").write(str(usage.ru_maxrss))
 sys.exit(os.waitstatus_to_exitcode(status))
 """
 
@@ -156,23 +155,12 @@ def _clone(name: str, directory: Path) -> str | None:
         return None
 
 
-def _check(binary: Path, project: Path) -> tuple[subprocess.CompletedProcess[str], float]:
+def _check(binary: Path, project: Path) -> tuple[shpyx.ShellCmdResult, float]:
     """Run a binary on a project with a single thread, and return the result and its peak memory in MiB."""
-    read, write = os.pipe()
-    try:
-        # shpyx cannot pass a file descriptor to the command.
-        result = subprocess.run(  # noqa: S603
-            [sys.executable, "-I", "-S", "-c", _MEMORY_HELPER, str(write), binary, "--jobs", "1"],
-            cwd=project,
-            pass_fds=[write],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        os.close(write)
-        return result, int(os.read(read, 32)) / 1024
-    finally:
-        os.close(read)
+    with tempfile.NamedTemporaryFile() as memory:
+        command = [sys.executable, "-I", "-S", "-c", _MEMORY_HELPER, memory.name, str(binary), "--jobs", "1"]
+        result = shpyx.run(command, exec_dir=project, verify_return_code=False)
+        return result, int(memory.read()) / 1024
 
 
 def _instructions(binary: Path, project: Path) -> int | None:
@@ -186,7 +174,7 @@ def _instructions(binary: Path, project: Path) -> int | None:
 def _measure(binary: Path, project: Path, *, count_instructions: bool) -> _Run:
     checks = [_check(binary, project) for _ in range(_MEMORY_RUNS)]
     result = checks[0][0]
-    if result.returncode == _ERROR:
+    if result.return_code == _ERROR:
         return _Run(set(), error=result.stderr.strip())
     return _Run(
         set(result.stdout.splitlines()),
