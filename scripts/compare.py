@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/usr/bin/env -S python -u
 """
 Compare two unref binaries on open source projects: their findings, as mypy_primer does for mypy, and the
 instructions, memory and time that they take, as Ruff does for ty.
