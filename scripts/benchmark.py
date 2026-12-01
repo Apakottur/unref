@@ -31,7 +31,8 @@ _TOOLS = {
     "skylos": ("skylos==5.6.0", [".", "--no-upload", "--no-cache"]),
 }
 _RUNS = 5
-_COMPARE_RUNS = 15
+# The runs of `compare` on a single core, which can fail it, and on many cores, whose times are only shown.
+_COMPARE_RUNS = {"Single core": 15, "Multi core": 5}
 _TIME_LIMIT = 30.0
 # A change above this fraction is shown with a warning, red if slower and green if faster, as a big speedup can
 # mean that unref stopped doing some of its work. A slowdown above it on a single core fails the comparison, as
@@ -154,7 +155,7 @@ def compare(base: Path, head: Path, report: Path) -> None:
         for name, options in {"Single core": ["--jobs", "1"], "Multi core": []}.items():
             print(f"Timing {name.lower()}...")
             commands = [[str(base.resolve()), *options], [str(head.resolve()), *options]]
-            base_median, head_median = _time(commands, cpython, _COMPARE_RUNS)
+            base_median, head_median = _time(commands, cpython, _COMPARE_RUNS[name])
             change = head_median / base_median - 1
             cell = f"{change:+.1%}"
             if abs(change) > _CHANGE_LIMIT:
@@ -172,7 +173,8 @@ def compare(base: Path, head: Path, report: Path) -> None:
     if changed:
         lines += [f"⚠️ **Performance changed significantly**, by more than {_CHANGE_LIMIT:.0%}.", ""]
     lines += [
-        f"Time to check CPython {_CPYTHON_TAG}: the median of {_COMPARE_RUNS} runs of each binary, run in turns.",
+        f"Time to check CPython {_CPYTHON_TAG}: the median of {_COMPARE_RUNS['Single core']} runs of each binary on "
+        f"a single core and of {_COMPARE_RUNS['Multi core']} on many, run in turns.",
         "",
         "| Cores | Base | Head | Change |",
         "| --- | --- | --- | --- |",
