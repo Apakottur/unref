@@ -1,0 +1,6 @@
+main.py:3:5: revealed-usage 'used' is used
+main.py:11:5: revealed-usage 'unused' is unused
+main.py:11:5: unused-function 'unused'
+main.py:15:5: revealed-usage 'only_from_unused' is unused, only reached from unused code
+main.py:20:9: revealed-usage 'no definition on this line'
+main.py:21:32: revealed-usage 'invalid reveal comment: expected nothing after `reveal`'

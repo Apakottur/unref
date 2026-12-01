@@ -5,6 +5,7 @@ mod findings;
 mod graph;
 mod imports;
 mod name_patterns;
+mod reveals;
 mod roots;
 mod uses;
 

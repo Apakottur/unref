@@ -29,6 +29,10 @@ which prints them all.
 A case is run through the command, from its directory, so it is configured with a `pyproject.toml` in
 its directory, as a project is, which also gives its entry points. A case without one is run with an
 empty configuration, so that the `pyproject.toml` of this repository, above it, is not found.
+
+A case with an `expected_output.txt` also has its whole output compared with it in the default run, for
+findings whose text matters, such as those of `# unref: reveal` comments. Their indented lines under
+a finding are not findings themselves.
 """
 
 import re
@@ -42,8 +46,8 @@ from tests._unref import run
 _CASES_DIR = Path(__file__).parent / "cases"
 _EXPECT_PREFIX = "# expect:"
 _EXPECTED = re.compile(r"\s*(?P<column>\d+) \[(?P<code>[a-z-]+)\](?P<transitive> transitive)?\s*")
-# A finding as the command prints it: `path:line:column: code 'name'`.
-_FINDING = re.compile(r"(?P<path>.+):(?P<line>\d+):(?P<column>\d+): (?P<code>[a-z-]+) '.*'")
+# A finding as the command prints it: `path:line:column: code 'name'`, maybe followed by a detail.
+_FINDING = re.compile(r"(?P<path>.+):(?P<line>\d+):(?P<column>\d+): (?P<code>[a-z-]+) '.*?'(?: .*)?")
 
 
 # A finding as compared by the tests: file path relative to the case, line, column and code.
@@ -94,12 +98,17 @@ def _actual_findings(
 
     findings: list[_Finding] = []
     for line in result.stdout.splitlines():
+        if line.startswith("  "):
+            continue
         match = _FINDING.fullmatch(line)
         assert match, f"invalid finding {line!r}"
         findings.append((match["path"], int(match["line"]), int(match["column"]), match["code"]))
     # The exit code does not depend on which findings are shown: a transitive finding is reached from
     # another unused definition, so there are findings that are shown exactly when there are findings.
     assert result.exit_code == (1 if findings else 0), result.output
+    expected_output = case / "expected_output.txt"
+    if expected_output.is_file() and not show_transitive:
+        assert result.stdout == expected_output.read_text()
     return sorted(findings)
 
 

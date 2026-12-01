@@ -9,6 +9,7 @@ use crate::ignores::apply_ignore_comments;
 use crate::models::Finding;
 use crate::transitive::transitive;
 
+use super::reveals::reveal_findings;
 use super::{DefinitionId, Graph, Project};
 
 /// Find the unused definitions that only other unused definitions reach.
@@ -115,7 +116,10 @@ pub(super) fn findings(
             &file_facts.ignore_findings,
             &ignored,
         ));
-        file_findings.sort_by_key(|finding| (finding.line, finding.column));
+        // An ignore comment cannot ignore a revealed definition, which is reported so that the reveal
+        // comment is not left in the code.
+        file_findings.extend(reveal_findings(project, path, file, used, is_transitive));
+        file_findings.sort_by_key(|finding| (finding.line, finding.column, finding.code.name()));
         all.extend(file_findings);
     }
     all
