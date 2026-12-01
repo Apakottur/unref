@@ -160,6 +160,7 @@ def _check(binary: Path, project: Path) -> tuple[subprocess.CompletedProcess[str
     """Run a binary on a project with a single thread, and return the result and its peak memory in MiB."""
     read, write = os.pipe()
     try:
+        # shpyx cannot pass a file descriptor to the command.
         result = subprocess.run(  # noqa: S603
             [sys.executable, "-I", "-S", "-c", _MEMORY_HELPER, str(write), binary, "--jobs", "1"],
             cwd=project,
@@ -177,9 +178,7 @@ def _check(binary: Path, project: Path) -> tuple[subprocess.CompletedProcess[str
 def _instructions(binary: Path, project: Path) -> int | None:
     """Count the instructions of a binary on a project with a single thread, which is about 50 times slower."""
     command = ["valgrind", "--tool=cachegrind", "--cache-sim=no", "--cachegrind-out-file=/dev/null"]
-    result = subprocess.run(  # noqa: S603
-        [*command, binary, "--jobs", "1"], cwd=project, capture_output=True, text=True, check=False
-    )
+    result = shpyx.run([*command, binary, "--jobs", "1"], exec_dir=project, verify_return_code=False)
     match = re.search(r"I\s+refs:\s+([\d,]+)", result.stderr)
     return int(match.group(1).replace(",", "")) if match else None
 
