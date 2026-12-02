@@ -419,7 +419,12 @@ impl<'a> Walker<'_, '_> {
     ) -> Definition {
         let (line, column) = self.positions.line_column(position);
         let qualified = |outer: Index, separator| {
-            [self.definitions[outer.get()].qualified_name.as_str(), separator, name].concat()
+            [
+                self.definitions[outer.get()].qualified_name.as_str(),
+                separator,
+                name,
+            ]
+            .concat()
         };
         let qualified_name = match (class, function) {
             (Some(class), _) => qualified(class, "."),
