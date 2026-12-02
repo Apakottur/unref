@@ -474,7 +474,7 @@ impl<'a> Context<'a> {
     /// class.
     #[inline]
     fn dotted_name(&self, module: usize, name: &str) -> String {
-        format!("{}.{name}", self.module_names[module].name)
+        [self.module_names[module].name.as_str(), ".", name].concat()
     }
 
     /// Check whether an attribute of a module is annotated, and not as a class variable.

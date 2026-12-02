@@ -154,7 +154,7 @@ impl Resolver {
 
         let mut functions = scope;
         while let Some((function, _)) = functions.rsplit_once(LOCALS) {
-            let local = format!("{function}{LOCALS}{first}");
+            let local = [function, LOCALS, first].concat();
             if symbols.bases.contains_key(&local) {
                 // A class or function of a function that the scope is in.
                 self.trace(join(&symbols.name.name, &join(&local, rest)), trace);
@@ -175,7 +175,7 @@ impl Resolver {
         }
         if symbols.bases.contains_key(first) || symbols.aliases.contains_key(first) {
             // A class or function of the module itself, or a variable of it that is assigned one.
-            self.trace(format!("{}.{written}", symbols.name.name), trace);
+            self.trace([symbols.name.name.as_str(), ".", written].concat(), trace);
         } else if let Some(bindings) = symbols.bindings.get(first) {
             // A name that the module imports.
             for binding in bindings {
@@ -437,7 +437,7 @@ impl Resolver {
 fn star_modules<'a>(module: &'a ModuleSymbols, first: &str) -> &'a [String] {
     if module
         .stars
-        .binary_search(&format!("{}.{first}", module.name.name))
+        .binary_search(&[module.name.name.as_str(), ".", first].concat())
         .is_ok()
     {
         return &[];
@@ -462,6 +462,6 @@ pub(crate) fn join(first: &str, second: &str) -> String {
     match (first.is_empty(), second.is_empty()) {
         (_, true) => first.to_string(),
         (true, false) => second.to_string(),
-        (false, false) => format!("{first}.{second}"),
+        (false, false) => [first, ".", second].concat(),
     }
 }
