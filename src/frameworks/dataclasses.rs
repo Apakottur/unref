@@ -72,6 +72,10 @@ impl Rules for Dataclasses {
         if definition.kind != Kind::Attribute {
             return false;
         }
+        // Neither kind of field below, which is cheaper to tell than the kind of the class.
+        if definition.annotation.is_none() && definition.call.is_none() {
+            return false;
+        }
         let decorators = context.hierarchy.decorators(module, class);
         if !has_any(&decorators, &DATACLASS_DECORATORS)
             && !context.inherits(module, class, &NAMED_TUPLES)
