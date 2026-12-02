@@ -157,11 +157,23 @@ jobs:
           git -C base log -1 --format='Base: %h %s'
           echo "sha=$(git -C base rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+      # A pull request that changes neither the binary nor the comparison has nothing to compare.
+      - name: Check whether the binary or the comparison changed
+        id: changes
+        if: github.event_name == 'pull_request'
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- src Cargo.toml Cargo.lock rust-toolchain.toml scripts/compare.py; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            printf '## Comparison with main\n\n✅ **Skipped:** no change to the binary or the comparison.\n' > report.md
+          fi
+
       - uses: ./.github/workflows/util/setup_python
+        if: steps.changes.outputs.skip != 'true'
         with:
           install-project: "false"
 
       - name: Rust cache
+        if: steps.changes.outputs.skip != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -170,17 +182,20 @@ jobs:
       # its instructions only when the run of its main has not finished.
       - name: Restore the base
         id: restore-base
-        if: github.event_name != 'push'
+        if: steps.changes.outputs.skip != 'true' && github.event_name != 'push'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: binary
           key: binary-${{ steps.base.outputs.sha }}
 
       - name: Build the head
+        if: steps.changes.outputs.skip != 'true'
         run: cargo build --release --locked
 
       - name: Build the base
-        if: github.event_name != 'push' && steps.restore-base.outputs.cache-hit != 'true'
+        if: >-
+          steps.changes.outputs.skip != 'true' && github.event_name != 'push'
+          && steps.restore-base.outputs.cache-hit != 'true'
         run: |
           cargo build --release --locked --manifest-path base/Cargo.toml
           mkdir -p binary
@@ -193,6 +208,7 @@ jobs:
           cp target/release/unref binary/
 
       - name: Install Valgrind
+        if: steps.changes.outputs.skip != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends valgrind
@@ -210,7 +226,7 @@ jobs:
 
       # Fails when the head goes over a limit, after it writes its report, which the next steps then still post.
       - name: Compare the findings, instructions, memory and time on open source projects
-        if: github.event_name != 'push'
+        if: steps.changes.outputs.skip != 'true' && github.event_name != 'push'
         run: >
           ./scripts/compare.py compare binary/unref target/release/unref
           --report report.md --base-counts binary/instructions.json
