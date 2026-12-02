@@ -95,3 +95,15 @@ class FromStar(reexport.Handler):
 
 
 FromStar
+
+
+# A base class whose own base class is star imported in its module.
+class FromStarBase(reexport.StarHandler):
+    def emit(self, record):
+        return record
+
+    def own_method(self):  # expect: 9 [unused-method]
+        return self
+
+
+FromStarBase, reexport.make_handler

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use ruff_python_stdlib::builtins::is_python_builtin;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::definitions::LOCALS;
@@ -183,7 +184,7 @@ impl Resolver {
             }
         } else if scope.contains(LOCALS) {
             // A builtin, or a name that the module does not define at its top level.
-            trace.names.insert(written.to_string());
+            self.trace_unbound(&symbols, written, trace);
         } else {
             // A name that is not written in a function of the module, or that is written where it is
             // not known, is each class or function of that name that a function of the module defines,
@@ -205,9 +206,20 @@ impl Resolver {
             }
             if !found {
                 // A builtin, or a name that the module does not define.
-                trace.names.insert(written.to_string());
+                self.trace_unbound(&symbols, written, trace);
             }
         }
+    }
+
+    /// Add a name that a module neither defines nor imports to a trace, such as a builtin, with what it
+    /// stands for if the module may star import it. A builtin is not looked for in the star imports,
+    /// as a star import of a compiled module, such as `from _codecs import *`, may give out any name.
+    fn trace_unbound(&self, symbols: &ModuleSymbols, written: &str, trace: &mut Trace) {
+        let first = written.split_once('.').map_or(written, |(first, _)| first);
+        if !symbols.stars.is_empty() && !is_python_builtin(first, u8::MAX, false) {
+            self.trace(join(&symbols.name.name, written), trace);
+        }
+        trace.names.insert(written.to_string());
     }
 
     /// Follow what an imported name stands for, with the attributes read from it, and add it to a
