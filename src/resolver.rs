@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use ruff_python_stdlib::builtins::is_python_builtin;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::definitions::LOCALS;
@@ -211,9 +212,11 @@ impl Resolver {
     }
 
     /// Add a name that a module neither defines nor imports to a trace, such as a builtin, with what it
-    /// stands for if the module may star import it.
+    /// stands for if the module may star import it. A builtin is not looked for in the star imports,
+    /// as a star import of a compiled module, such as `from _codecs import *`, may give out any name.
     fn trace_unbound(&self, symbols: &ModuleSymbols, written: &str, trace: &mut Trace) {
-        if !symbols.stars.is_empty() {
+        let first = written.split_once('.').map_or(written, |(first, _)| first);
+        if !symbols.stars.is_empty() && !is_python_builtin(first, u8::MAX, false) {
             self.trace(join(&symbols.name.name, written), trace);
         }
         trace.names.insert(written.to_string());
