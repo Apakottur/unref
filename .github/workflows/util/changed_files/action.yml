@@ -1,0 +1,31 @@
+name: Changed files
+description: Whether HEAD changed any of the given paths since HEAD^. The caller must check out with fetch-depth 2.
+
+inputs:
+  paths:
+    description: Whitespace-separated git path patterns.
+    required: true
+
+outputs:
+  any_changed:
+    description: "'true' if a file in the paths changed, otherwise 'false'."
+    value: ${{ steps.diff.outputs.any_changed }}
+
+runs:
+  using: composite
+  steps:
+    - name: Diff the paths
+      id: diff
+      shell: bash
+      env:
+        PATHS: ${{ inputs.paths }}
+      run: |
+        # A pull request is checked out as its merge into main, so HEAD^ is main.
+        read -r -d '' -a paths <<< "$PATHS" || true
+        status=0
+        git diff --quiet HEAD^ HEAD -- "${paths[@]}" || status=$?
+        if [ "$status" -gt 1 ]; then
+          echo "::error::git diff failed (status $status)"
+          exit "$status"
+        fi
+        echo "any_changed=$([ "$status" -eq 1 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
