@@ -282,10 +282,15 @@ def _findings_cell(project: _Project) -> str:
     return f"{counts[0]} → {counts[1]} (+{len(project.added)} -{len(project.removed)})"
 
 
-def _table(projects: list[_Project], *, opened: bool) -> str:
+def _section(title: str, body: list[str], *, opened: bool) -> str:
+    """A section of the report under a heading that folds it."""
+    return "\n\n".join(
+        [f"<details{' open' if opened else ''}><summary><h3>{title}</h3></summary>", *body, "</details>"]
+    )
+
+
+def _table(projects: list[_Project]) -> str:
     lines = [
-        f"<details{' open' if opened else ''}><summary>Projects ({len(projects)})</summary>",
-        "",
         "| Project | Findings | Instructions | Change | Peak memory | Change |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
@@ -301,7 +306,6 @@ def _table(projects: list[_Project], *, opened: bool) -> str:
             *_measure_cells(base.memory, head.memory, "MiB", _MEMORY_LIMIT, 1),
         )
         lines.append("| " + " | ".join(cells) + " |")
-    lines += ["", "</details>"]
     return "\n".join(lines)
 
 
@@ -448,8 +452,7 @@ def _report(
     checks = _checks(projects, times, count_instructions=count_instructions)
     failed = [name for icon, name, _, _ in checks if icon == _FAILED]
     verdict = f"{_FAILED} **Failed:** {', '.join(failed)}." if failed else f"{_PASSED} **Passed**"
-    parts = [
-        "## Comparison with main",
+    summary = [
         verdict,
         "\n".join(
             [
@@ -460,20 +463,18 @@ def _report(
         ),
     ]
     if failed_clones:
-        parts.append(f"Not cloned: {', '.join(failed_clones)}.")
+        summary.append(f"Not cloned: {', '.join(failed_clones)}.")
+    parts = ["## Comparison with main", _section("Summary", summary, opened=True)]
     if projects:
+        parts.append(_section(f"Projects ({len(projects)})", [_table(projects)], opened=False))
+    if changed := [project for project in projects if project.findings_changed]:
         parts.append(
-            _table(
-                projects,
-                opened=any(icon in (_FAILED, _WARNED) for icon, _, _, _ in checks),
+            _section(
+                f"Findings ({len(changed)})",
+                [_changed_findings(project) for project in changed],
+                opened=True,
             )
         )
-    if changed := [project for project in projects if project.findings_changed]:
-        parts += [
-            f"<details open><summary>Changed findings ({len(changed)})</summary>",
-            *(_changed_findings(project) for project in changed),
-            "</details>",
-        ]
     return "\n\n".join(parts) + "\n", bool(failed)
 
 
