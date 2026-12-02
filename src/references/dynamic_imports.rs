@@ -134,7 +134,7 @@ impl Walker<'_, '_> {
 
     /// Get what a name stands for if it is imported, in the function that the walker is in, one
     /// around it, or the module.
-    fn import_of(&self, name: &str) -> Option<&Binding> {
+    pub(super) fn import_of(&self, name: &str) -> Option<&Binding> {
         self.local_import(name)
             .or_else(|| self.scopes[0].imports.get(name)?.first())
     }

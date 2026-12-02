@@ -5,6 +5,7 @@ use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_python_ast::{self as ast, Expr, ExprContext};
 
 use crate::definitions::{Unwrap, dotted_name, setter_key};
+use crate::resolver::join;
 
 use super::dynamic_imports::string_name;
 use super::scopes::ScopeKind;
@@ -211,8 +212,34 @@ impl<'a> Walker<'_, '_> {
                 let (base, attributes) = attribute_chain(attribute);
                 self.visit_attributes(base, attributes, true);
             }
-            _ => self.visit_expr(value),
+            _ => {
+                if self.is_own_module(value) {
+                    self.references.passed_self.insert(self.owner);
+                }
+                self.visit_expr(value);
+            }
         }
+    }
+
+    /// Check whether an expression is the module itself, as `sys.modules[__name__]`.
+    fn is_own_module(&self, value: &Expr) -> bool {
+        let Expr::Subscript(subscript) = value else {
+            return false;
+        };
+        let is_name =
+            matches!(&*subscript.slice, Expr::Name(name) if name.id.as_str() == "__name__");
+        is_name
+            && dotted_name(&subscript.value, Unwrap::Call)
+                .and_then(|written| {
+                    let (module, rest) = written.split_once('.').unwrap_or((&written, ""));
+                    let binding = self.import_of(module)?;
+                    let source = match &binding.name {
+                        Some(name) => join(binding.module.as_deref()?, name),
+                        None => binding.module.clone()?,
+                    };
+                    Some(join(&source, rest) == "sys.modules")
+                })
+                .unwrap_or(false)
     }
 
     /// Add the names that are read as attributes of an object whose class is not known.
