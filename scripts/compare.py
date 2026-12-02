@@ -613,4 +613,6 @@ def compare(
 
 
 if __name__ == "__main__":
+    # unref reads the packages of the active environment, which is the one of this script.
+    os.environ.pop("VIRTUAL_ENV", None)
     app()
