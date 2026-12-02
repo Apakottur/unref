@@ -64,8 +64,8 @@ _PROJECTS: dict[str, tuple[str, str | None]] = {
 # The project that the binaries are timed on.
 _TIMED_PROJECT = "cpython"
 
-# The most that HEAD may add to a measure of BASE, as a fraction. A change above its limit is shown with a warning,
-# also when it is a drop, as a big drop can mean that unref stopped doing some of its work.
+# The most that HEAD may add to a measure of BASE, as a fraction. A rise above its limit fails, and a drop larger than
+# it is shown as an improvement: a drop from unref doing less of its work changes the findings, which are compared.
 #
 # Instructions differ by up to 0.05% between runs of one binary, and the peak memory of a single thread by up to 2%
 # on an idle machine, and by more than 5% on a small project on the runners of the CI.
@@ -81,7 +81,7 @@ _TIMEOUT = 30.0
 # The changed findings shown for each project. A description on GitHub holds at most 65536 characters.
 _MAX_CHANGES = 30
 # The icons of a check: within its limit, over it, worth a look, which does not fail the comparison, and not measured.
-_PASSED, _FAILED, _WARNED, _SKIPPED = "✅", "❌", "⚠️", "⚪"
+_PASSED, _FAILED, _WARNED, _IMPROVED, _SKIPPED = "✅", "❌", "⚠️", "🚀", "⚪"
 # The exit code of unref when it fails, rather than finding unused code or not.
 _ERROR = 2
 
@@ -265,7 +265,7 @@ def _percent(change: float, limit: float | None, digits: int) -> str:
         cell = cell[1:]
     if limit is None or abs(change) <= limit:
         return cell
-    return f"{_FAILED if change > 0 else _WARNED} {cell}"
+    return f"{_FAILED if change > 0 else _IMPROVED} {cell}"
 
 
 def _measure_cells(base: float | None, head: float | None, unit: str, limit: float, digits: int) -> tuple[str, str]:
@@ -368,7 +368,7 @@ def _icon(changes: Iterable[float], limit: float) -> str:
     changes = list(changes)
     if any(change > limit for change in changes):
         return _FAILED
-    return _WARNED if any(change < -limit for change in changes) else _PASSED
+    return _IMPROVED if any(change < -limit for change in changes) else _PASSED
 
 
 def _checks(

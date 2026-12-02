@@ -295,8 +295,20 @@ pub(crate) fn dotted_name(expression: &Expr, unwrap: Unwrap) -> Option<String> {
         (Expr::Subscript(subscript), Unwrap::Subscript) => &*subscript.value,
         _ => expression,
     };
-    let mut name = String::new();
-    push_dotted_name(expression, &mut name).then_some(name)
+    let mut name = String::with_capacity(dotted_name_length(expression)?);
+    push_dotted_name(expression, &mut name);
+    Some(name)
+}
+
+/// The length of the dotted name of an expression, to allocate it once, or None if it is not one.
+fn dotted_name_length(expression: &Expr) -> Option<usize> {
+    match expression {
+        Expr::Name(root) => Some(root.id.len()),
+        Expr::Attribute(attribute) => {
+            Some(dotted_name_length(&attribute.value)? + 1 + attribute.attr.len())
+        }
+        _ => None,
+    }
 }
 
 /// Add the dotted name of an expression to the end of a string, which is built in place since many

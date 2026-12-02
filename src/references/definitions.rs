@@ -418,14 +418,17 @@ impl<'a> Walker<'_, '_> {
         function: Option<Index>,
     ) -> Definition {
         let (line, column) = self.positions.line_column(position);
+        let qualified = |outer: Index, separator| {
+            [
+                self.definitions[outer.get()].qualified_name.as_str(),
+                separator,
+                name,
+            ]
+            .concat()
+        };
         let qualified_name = match (class, function) {
-            (Some(class), _) => format!("{}.{name}", self.definitions[class.get()].qualified_name),
-            (None, Some(function)) => {
-                format!(
-                    "{}{LOCALS}{name}",
-                    self.definitions[function.get()].qualified_name
-                )
-            }
+            (Some(class), _) => qualified(class, "."),
+            (None, Some(function)) => qualified(function, LOCALS),
             (None, None) => name.to_string(),
         };
         Definition {
