@@ -3,8 +3,8 @@
   extends: ["config:recommended"],
   // No Dependency Dashboard issue. The pull requests and the Mend web portal show the updates.
   dependencyDashboard: { enabled: false },
-  // Once a week, as ruff's.
-  schedule: ["before 4am on Wednesday"],
+  // Once a week. The whole day, as the Mend app can queue a job for hours, and checks the schedule when it starts.
+  schedule: ["on Monday"],
   // A release that is a few days old has had time to be yanked or reported as malicious.
   minimumReleaseAge: "7 days",
   enabledManagers: ["cargo", "pep621", "github-actions", "custom.regex"],
