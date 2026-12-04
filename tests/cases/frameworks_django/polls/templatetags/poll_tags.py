@@ -25,6 +25,17 @@ def show_results(poll):
     return {}
 
 
+# A library made in a function.
+def make_library():
+    library = template.Library()
+
+    @library.filter
+    def local_filter(value):
+        return value
+
+    return library
+
+
 def unused_function():  # expect: 5 [unused-function]
     return None
 
@@ -41,3 +52,6 @@ other = Registry()
 @other.filter
 def not_a_filter(value):  # expect: 5 [unused-function]
     return value
+
+
+make_library

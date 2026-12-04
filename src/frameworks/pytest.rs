@@ -126,46 +126,83 @@ fn is_pytest_class(path: &Path, name: &str) -> bool {
     is_pytest_file(path) && name.split('.').all(|part| part.starts_with("Test"))
 }
 
-/// Find the parameters that pytest passes an instance to: those of a test or a fixture that are named
-/// as a fixture that returns or yields a call that `makes` tells makes one, given the module it is in.
+/// The fixtures of the project and the parameters that pytest passes them to, which the frameworks
+/// look through for the fixtures that return or yield an instance of their classes.
 ///
 /// The tests and the fixtures are those that pytest's rules find, whether they apply or not, and
 /// without the base classes of test classes, which pytest finds in the pass over the definitions,
 /// after this.
+pub(super) struct Fixtures {
+    /// The fixtures, each by its module and its index.
+    fixtures: Vec<(usize, Index)>,
+    /// The parameters of the tests and the fixtures that are named as a fixture, each by its module,
+    /// its function, and its name.
+    parameters: Vec<(usize, Index, String)>,
+}
+
+impl Fixtures {
+    pub(super) fn new(context: &Context) -> Self {
+        let pytest = Pytest::default();
+        let mut fixtures = Vec::new();
+        let mut names: FxHashSet<&str> = FxHashSet::default();
+        // The tests and the fixtures, which pytest passes fixtures to, by their module and index.
+        let mut tests_and_fixtures: FxHashSet<(usize, Index)> = FxHashSet::default();
+        for (module, file) in context.files.iter().enumerate() {
+            for (index, definition) in file.definitions.iter().enumerate() {
+                let index = Index::new(index);
+                if definition.kind.is_function() && pytest.uses(context, definition, module) {
+                    tests_and_fixtures.insert((module, index));
+                }
+                if definition.kind == Kind::Function
+                    && context.is_decorated(definition, module, &PYTEST_FIXTURES)
+                {
+                    fixtures.push((module, index));
+                    names.insert(&definition.name);
+                }
+            }
+        }
+        let mut parameters = Vec::new();
+        for (module, file) in context.files.iter().enumerate() {
+            for (function, name) in &file.hints.parameters {
+                if names.contains(name.as_str())
+                    && tests_and_fixtures.contains(&(module, *function))
+                {
+                    parameters.push((module, *function, name.clone()));
+                }
+            }
+        }
+        Self {
+            fixtures,
+            parameters,
+        }
+    }
+}
+
+/// Find the parameters that pytest passes an instance to: those of a test or a fixture that are named
+/// as a fixture that returns or yields a call that `makes` tells makes one, given the module it is in.
 pub(super) fn fixture_parameters(
     context: &Context,
     makes: impl Fn(usize, &str) -> bool,
 ) -> FxHashSet<(usize, Index, String)> {
-    let pytest = Pytest::default();
-    let mut fixtures: FxHashSet<&str> = FxHashSet::default();
-    // The tests and the fixtures, which pytest passes fixtures to, by their module and index.
-    let mut tests_and_fixtures: FxHashSet<(usize, Index)> = FxHashSet::default();
-    for (module, file) in context.files.iter().enumerate() {
-        for (index, definition) in file.definitions.iter().enumerate() {
-            let index = Index::new(index);
-            if definition.kind.is_function() && pytest.uses(context, definition, module) {
-                tests_and_fixtures.insert((module, index));
-            }
-            if definition.kind == Kind::Function
-                && context.is_decorated(definition, module, &PYTEST_FIXTURES)
-                && file
-                    .hints
-                    .returned_calls
-                    .get(&index)
-                    .is_some_and(|calls| calls.iter().any(|call| makes(module, call)))
-            {
-                fixtures.insert(&definition.name);
-            }
-        }
-    }
-    let mut parameters = FxHashSet::default();
-    for (module, file) in context.files.iter().enumerate() {
-        for (function, name) in &file.hints.parameters {
-            if fixtures.contains(name.as_str()) && tests_and_fixtures.contains(&(module, *function))
-            {
-                parameters.insert((module, *function, name.clone()));
-            }
+    let Fixtures {
+        fixtures,
+        parameters,
+    } = context.fixtures();
+    let mut names: FxHashSet<&str> = FxHashSet::default();
+    for &(module, index) in fixtures {
+        let file = &context.files[module];
+        if file
+            .hints
+            .returned_calls
+            .get(&index)
+            .is_some_and(|calls| calls.iter().any(|call| makes(module, call)))
+        {
+            names.insert(&file.definitions[index.get()].name);
         }
     }
     parameters
+        .iter()
+        .filter(|(_, _, name)| names.contains(name.as_str()))
+        .cloned()
+        .collect()
 }

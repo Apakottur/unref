@@ -45,6 +45,25 @@ def build():
     return local
 
 
+# An application that a function is given, or that a factory makes.
+def add_commands(parameter: typer.Typer):
+    @parameter.command()
+    def parameter_command():
+        return None
+
+
+def make_app():
+    return typer.Typer()
+
+
+made = make_app()
+
+
+@made.command()
+def made_command():
+    return None
+
+
 # `typer.run` refers to the function it runs.
 def single(name: str):
     return name
@@ -80,7 +99,7 @@ def unused():  # expect: 5 [unused-function]
     return None
 
 
-build, run_single, custom
+build, run_single, custom, add_commands
 
 if __name__ == "__main__":
     app()

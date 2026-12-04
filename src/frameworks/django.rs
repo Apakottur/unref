@@ -55,9 +55,8 @@ use crate::definitions::{Definition, Kind};
 use crate::modules::resolve;
 use crate::references::ClassString;
 
-use super::{
-    Call, Context, HTTP_METHODS, Instances, Rules, Settings, has_any, is_top_level, is_uppercase,
-};
+use super::registries::Registry;
+use super::{Call, Context, HTTP_METHODS, Rules, Settings, is_top_level, is_uppercase};
 
 /// The environment variable that names the settings module of Django, and `os.environ.setdefault`,
 /// which `startproject` sets it with.
@@ -420,7 +419,7 @@ pub(super) struct Django {
     /// The modules of URLs that `include` names.
     included_urls: FxHashSet<usize>,
     /// The template libraries.
-    libraries: Instances,
+    libraries: Registry,
     /// The methods that the filters of filter sets name, each with the filter sets, by their modules
     /// and their names in them.
     filter_methods: FxHashMap<String, Vec<(usize, String)>>,
@@ -444,6 +443,7 @@ impl Rules for Django {
             context,
             settings.django_setting_files,
             settings.django_setting_modules,
+            Registry::new(context, &DJANGO_LIBRARIES, &[]),
         )
     }
 
@@ -484,10 +484,8 @@ impl Rules for Django {
         variable: &Definition,
         call: &Call,
     ) {
-        if is_top_level(variable) && has_any(call.resolved(context, module), &DJANGO_LIBRARIES) {
-            let library = context.dotted_name(module, &variable.qualified_name);
-            self.libraries.variables.insert(library);
-        }
+        self.libraries
+            .variable_call(context, module, variable, call);
     }
 
     /// Check whether Django or a server reads or calls a definition by itself.
@@ -520,10 +518,10 @@ impl Rules for Django {
         }
         if definition.kind.is_function() {
             return context.is_decorated(definition, module, &DJANGO_RECEIVERS)
-                || context.registers(
+                || self.libraries.registers(
+                    context,
                     definition,
                     module,
-                    &self.libraries,
                     &[&DJANGO_LIBRARY_METHODS],
                 );
         }
@@ -539,6 +537,7 @@ impl Rules for Django {
             || (name == DJANGO_LIBRARY_VARIABLE
                 && self
                     .libraries
+                    .instances
                     .variables
                     .contains(&context.dotted_name(module, name)))
             || definition
@@ -720,7 +719,12 @@ fn is_manager(context: &Context, attribute: &Definition, module: usize) -> bool 
 
 /// Find the modules that Django reads by their names, given the settings modules that are given by
 /// their resolved paths and by their dotted names.
-fn django_modules(context: &Context, given: &FxHashSet<PathBuf>, named: &[String]) -> Django {
+fn django_modules(
+    context: &Context,
+    given: &FxHashSet<PathBuf>,
+    named: &[String],
+    libraries: Registry,
+) -> Django {
     let (files, module_names, hierarchy) = (context.files, context.module_names, context.hierarchy);
     let mut by_name: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
     for (module, name) in module_names.iter().enumerate() {
@@ -836,7 +840,7 @@ fn django_modules(context: &Context, given: &FxHashSet<PathBuf>, named: &[String
         settings,
         root_urls,
         included_urls,
-        libraries: Instances::default(),
+        libraries,
         filter_methods: FxHashMap::default(),
         admin_members: FxHashMap::default(),
         model_members: FxHashSet::default(),
