@@ -55,6 +55,7 @@ use crate::definitions::{Definition, Kind};
 use crate::modules::resolve;
 use crate::references::ClassString;
 
+use super::members::{Base, Members, Names};
 use super::registries::Registry;
 use super::{Call, Context, HTTP_METHODS, Rules, Settings, is_top_level, is_uppercase};
 
@@ -171,8 +172,6 @@ const DJANGO_FORMS: [&str; 6] = [
     "django.forms.models.ModelForm",
 ];
 const DJANGO_MODEL_FORMS: [&str; 2] = ["django.forms.ModelForm", "django.forms.models.ModelForm"];
-/// The prefix of the methods of a form that clean a field.
-const DJANGO_CLEAN_PREFIX: &str = "clean_";
 /// The classes besides forms that read their `Media` class: widgets and the classes of the admin.
 const DJANGO_MEDIA_CLASSES: [&str; 8] = [
     "django.forms.Widget",
@@ -410,6 +409,65 @@ const DJANGO_STORAGE_MEMBERS: &[&str] = &[
     "hashed_name",
 ];
 
+/// The lookups and expressions of Django.
+const DJANGO_EXPRESSIONS: &[Base] = &[
+    Base::Ends("django", &DJANGO_EXPRESSION_ENDS),
+    Base::Ends(DJANGO_EXPRESSION_MODULES[0], &[""]),
+    Base::Ends(DJANGO_EXPRESSION_MODULES[1], &[""]),
+    Base::Ends(DJANGO_EXPRESSION_MODULES[2], &[""]),
+    Base::Ends(DJANGO_EXPRESSION_MODULES[3], &[""]),
+];
+
+/// The members of the subclasses of Django's classes that it reads and calls, with the
+/// `clean_<field>` methods of a form.
+const DJANGO_MEMBERS: &[Members] = &[
+    Members::attributes(
+        Names::Are(&DJANGO_APP_CONFIG_ATTRIBUTES),
+        &[Base::Is(&DJANGO_APP_CONFIGS)],
+    ),
+    Members::methods(
+        Names::Are(&DJANGO_APP_CONFIG_METHODS),
+        &[Base::Is(&DJANGO_APP_CONFIGS)],
+    ),
+    Members::attributes(
+        Names::Are(&DJANGO_COMMAND_ATTRIBUTES),
+        &[Base::Is(&DJANGO_COMMANDS)],
+    ),
+    Members::methods(
+        Names::Are(&DJANGO_COMMAND_METHODS),
+        &[Base::Is(&DJANGO_COMMANDS)],
+    ),
+    Members::attributes(
+        Names::Are(&DJANGO_MIGRATION_ATTRIBUTES),
+        &[Base::Is(&DJANGO_MIGRATIONS)],
+    ),
+    Members::methods(
+        Names::Are(&DJANGO_MODEL_METHODS),
+        &[Base::Is(&DJANGO_MODELS)],
+    ),
+    Members::methods(
+        Names::Are(&DJANGO_MANAGER_METHODS),
+        &[Base::Is(&DJANGO_MANAGERS)],
+    ),
+    Members::methods(Names::Start(&["clean_"]), &[Base::Is(&DJANGO_FORMS)]),
+    Members::methods(
+        Names::Are(&HTTP_METHODS),
+        &[
+            Base::Is(&DJANGO_VIEWS),
+            Base::Ends(DJANGO_GENERIC_VIEWS, &DJANGO_VIEW_ENDS),
+        ],
+    ),
+    Members::attributes(
+        Names::Are(&DJANGO_EXPRESSION_ATTRIBUTES),
+        DJANGO_EXPRESSIONS,
+    ),
+    Members::methods(Names::Are(&DJANGO_EXPRESSION_METHODS), DJANGO_EXPRESSIONS),
+    Members::attributes(
+        Names::Are(&DJANGO_ADMIN_ATTRIBUTES),
+        &[Base::Is(&DJANGO_ADMINS)],
+    ),
+];
+
 /// The rules of Django, with the modules that it reads by their names, by their indices.
 pub(super) struct Django {
     /// The settings modules.
@@ -438,6 +496,10 @@ pub(super) struct Django {
 }
 
 impl Rules for Django {
+    fn members(&self) -> &'static [Members] {
+        DJANGO_MEMBERS
+    }
+
     fn new(context: &Context, settings: &Settings) -> Self {
         django_modules(
             context,
@@ -581,8 +643,6 @@ impl Django {
             }
             Kind::Attribute => {
                 named_in(&self.setting_members)
-                    || (DJANGO_ADMIN_ATTRIBUTES.contains(&name)
-                        && context.inherits(module, class, &DJANGO_ADMINS))
                     || named_in(&self.admin_members)
                     || (self.model_members.contains(name)
                         && context.inherits(module, class, &DJANGO_MODELS))
@@ -609,11 +669,7 @@ fn uses_member(context: &Context, definition: &Definition, module: usize, class:
             {
                 return true;
             }
-            (DJANGO_APP_CONFIG_ATTRIBUTES.contains(&name)
-                && context.inherits(module, class, &DJANGO_APP_CONFIGS))
-                || (DJANGO_COMMAND_ATTRIBUTES.contains(&name) && is_command(context, module, class))
-                || (DJANGO_MIGRATION_ATTRIBUTES.contains(&name)
-                    && context.inherits(module, class, &DJANGO_MIGRATIONS))
+            (DJANGO_COMMAND_ATTRIBUTES.contains(&name) && is_command_class(context, module, class))
                 || (context.calls_end(definition, module, "django", &DJANGO_FIELDS)
                     && (context.inherits(module, class, &DJANGO_MODELS)
                         || context.inherits(module, class, &DJANGO_FORMS)))
@@ -621,32 +677,18 @@ fn uses_member(context: &Context, definition: &Definition, module: usize, class:
                     && is_filter_set(context, module, class))
                 || (context.inherits(module, class, &DJANGO_MODELS)
                     && is_default_manager(context, definition, module))
-                || (DJANGO_EXPRESSION_ATTRIBUTES.contains(&name)
-                    && is_expression(context, module, class))
         }
         Kind::Method => {
-            (DJANGO_APP_CONFIG_METHODS.contains(&name)
-                && context.inherits(module, class, &DJANGO_APP_CONFIGS))
-                || (DJANGO_COMMAND_METHODS.contains(&name) && is_command(context, module, class))
-                || (DJANGO_MODEL_METHODS.contains(&name)
-                    && context.inherits(module, class, &DJANGO_MODELS))
-                || (DJANGO_MANAGER_METHODS.contains(&name)
-                    && context.inherits(module, class, &DJANGO_MANAGERS))
-                || (name.starts_with(DJANGO_CLEAN_PREFIX)
-                    && context.inherits(module, class, &DJANGO_FORMS))
-                || (HTTP_METHODS.contains(&name) && is_view(context, module, class))
-                || (DJANGO_EXPRESSION_METHODS.contains(&name)
-                    && is_expression(context, module, class))
+            DJANGO_COMMAND_METHODS.contains(&name) && is_command_class(context, module, class)
         }
         _ => false,
     }
 }
 
-/// Check whether a class of a module is a command: a subclass of `BaseCommand`, or the class named
-/// `Command` of a module of commands, whatever its base, such as a built-in command.
-fn is_command(context: &Context, module: usize, class: &str) -> bool {
-    context.inherits(module, class, &DJANGO_COMMANDS)
-        || (class == DJANGO_COMMAND_CLASS && is_command_module(context.path(module)))
+/// Check whether a class of a module is the class named `Command` of a module of commands, which
+/// `manage.py` runs whatever its base, such as a built-in command.
+fn is_command_class(context: &Context, module: usize, class: &str) -> bool {
+    class == DJANGO_COMMAND_CLASS && is_command_module(context.path(module))
 }
 
 /// Check whether a file is a module of commands of `manage.py`: a module of a `management/commands`
@@ -681,20 +723,6 @@ fn reads_media(context: &Context, module: usize, class: &str) -> bool {
 /// Check whether a class of a module is a filter set of `django-filter`.
 fn is_filter_set(context: &Context, module: usize, class: &str) -> bool {
     context.inherits_end(module, class, DJANGO_FILTER, &DJANGO_FILTER_SETS)
-}
-
-/// Check whether a class of a module is a class-based view.
-fn is_view(context: &Context, module: usize, class: &str) -> bool {
-    context.inherits(module, class, &DJANGO_VIEWS)
-        || context.inherits_end(module, class, DJANGO_GENERIC_VIEWS, &DJANGO_VIEW_ENDS)
-}
-
-/// Check whether a class of a module is a lookup or an expression of Django.
-fn is_expression(context: &Context, module: usize, class: &str) -> bool {
-    context.inherits_end(module, class, "django", &DJANGO_EXPRESSION_ENDS)
-        || DJANGO_EXPRESSION_MODULES
-            .iter()
-            .any(|package| context.inherits_end(module, class, package, &[""]))
 }
 
 /// Check whether an attribute of a model of a module is its default manager: the first attribute of

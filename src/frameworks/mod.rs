@@ -20,6 +20,7 @@ mod django;
 mod fastapi;
 mod flask;
 mod flask_restful;
+mod members;
 mod pydantic;
 mod pytest;
 mod registries;
@@ -42,6 +43,8 @@ use crate::models::Framework;
 use crate::modules::ModuleName;
 use crate::references::{Hints, Index, ModulePattern, Owner, References};
 use crate::resolver::Names;
+
+use members::{MemberIndex, Members};
 
 /// The HTTP methods, which name methods of FastAPI's applications and routers, of Flask's
 /// `MethodView`, and of the resources of Flask-RESTful and Flask-RESTX.
@@ -133,7 +136,14 @@ trait Rules {
     /// Learn what needs every definition of the project to have been seen.
     fn finish(&mut self, _context: &Context) {}
 
-    /// Check whether the framework finds, calls or reads a definition of a module by itself.
+    /// Get the members of the subclasses of some classes that the framework reads or calls by their
+    /// names.
+    fn members(&self) -> &'static [Members] {
+        &[]
+    }
+
+    /// Check whether the framework finds, calls or reads a definition of a module by itself, besides
+    /// the members that `members` gives.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool;
 
     /// Get the TypedDicts that the framework reads whole, as validating or serializing them does, each
@@ -186,6 +196,8 @@ pub(crate) struct FrameworkRules<'a> {
     context: Context<'a>,
     /// The rules of each framework that applies, in the order of `Framework::ALL`.
     rules: Vec<Box<dyn Rules>>,
+    /// The members that the frameworks that apply read or call by their names.
+    members: MemberIndex,
 }
 
 impl<'a> FrameworkRules<'a> {
@@ -240,14 +252,24 @@ impl<'a> FrameworkRules<'a> {
                 framework.finish(&context);
             }
         }
-        Self { context, rules }
+        let mut members = MemberIndex::default();
+        for framework in &rules {
+            members.add(framework.members());
+        }
+        Self {
+            context,
+            rules,
+            members,
+        }
     }
 
     /// Check whether a framework finds, calls or reads a definition of a module by itself.
     pub(crate) fn uses(&self, definition: &Definition, module: usize) -> bool {
-        self.rules
-            .iter()
-            .any(|framework| framework.uses(&self.context, definition, module))
+        self.members.uses(&self.context, definition, module)
+            || self
+                .rules
+                .iter()
+                .any(|framework| framework.uses(&self.context, definition, module))
     }
 
     /// Get the TypedDicts that the frameworks read whole, as `Rules::typed_dict_reads` gets them.

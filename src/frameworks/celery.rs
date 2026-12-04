@@ -4,8 +4,9 @@
 //! handlers, such as `on_failure`, of the subclasses of `Task`, and the receivers that the `connect`
 //! decorator of its signals, such as `task_prerun`, connects.
 
-use crate::definitions::{Definition, Kind};
+use crate::definitions::Definition;
 
+use super::members::{Base, Members, Names};
 use super::registries::Registry;
 use super::{Call, Context, Rules, Settings};
 
@@ -37,6 +38,11 @@ const CELERY_TASK_METHODS: [&str; 6] = [
     "on_retry",
     "after_return",
 ];
+/// The members of Celery's tasks that it calls.
+const CELERY_MEMBERS: &[Members] = &[Members::methods(
+    Names::Are(&CELERY_TASK_METHODS),
+    &[Base::Is(&CELERY_TASKS)],
+)];
 
 /// The module of Celery's signals, each of whose `connect` method connects the function it decorates
 /// as a receiver.
@@ -65,15 +71,12 @@ impl Rules for Celery {
         self.apps.variable_call(context, module, variable, call);
     }
 
+    fn members(&self) -> &'static [Members] {
+        CELERY_MEMBERS
+    }
+
     /// Check whether Celery runs or calls a definition by itself.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
-        if definition.kind == Kind::Method
-            && let Some(class) = context.class_name(definition, module)
-            && CELERY_TASK_METHODS.contains(&definition.name.as_str())
-            && context.inherits(module, class, &CELERY_TASKS)
-        {
-            return true;
-        }
         (definition.kind.is_function()
             && context.is_decorated(definition, module, &CELERY_SHARED_TASKS))
             || self

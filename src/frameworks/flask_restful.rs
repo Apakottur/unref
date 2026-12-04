@@ -14,6 +14,7 @@
 use crate::definitions::{Definition, Kind};
 
 use super::flask::FLASK_VIEW_ATTRIBUTES;
+use super::members::{Base, Members, Names};
 use super::registries::Registry;
 use super::{Call, Context, HTTP_METHODS, Rules, Settings};
 
@@ -24,8 +25,19 @@ const RESTFUL_RESOURCES: [&str; 3] = [
     "flask_restx.Resource",
     "flask_restx.resource.Resource",
 ];
-/// The class attribute of a resource that its `dispatch_request` reads.
-const RESTFUL_METHOD_DECORATORS: &str = "method_decorators";
+/// The members of a resource that it calls and reads: its methods named after HTTP methods, its
+/// `method_decorators`, which its `dispatch_request` reads, and the attributes of a view of Flask.
+const RESTFUL_MEMBERS: &[Members] = &[
+    Members::methods(Names::Are(&HTTP_METHODS), &[Base::Is(&RESTFUL_RESOURCES)]),
+    Members::attributes(
+        Names::Are(&["method_decorators"]),
+        &[Base::Is(&RESTFUL_RESOURCES)],
+    ),
+    Members::attributes(
+        Names::Are(&FLASK_VIEW_ATTRIBUTES),
+        &[Base::Is(&RESTFUL_RESOURCES)],
+    ),
+];
 /// The classes of the APIs and their namespaces, as `flask_restful` and `flask_restx` give them out,
 /// and where they are defined.
 const RESTFUL_APIS: [&str; 5] = [
@@ -89,34 +101,19 @@ impl Rules for FlaskRestful {
         }
     }
 
+    fn members(&self) -> &'static [Members] {
+        RESTFUL_MEMBERS
+    }
+
     /// Check whether Flask-RESTful or Flask-RESTX calls or adds a definition by itself.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
-        match definition.kind {
-            Kind::Method => {
-                if let Some(class) = context.class_name(definition, module)
-                    && HTTP_METHODS.contains(&definition.name.as_str())
-                    && context.inherits(module, class, &RESTFUL_RESOURCES)
-                {
-                    return true;
-                }
-            }
-            Kind::Attribute => {
-                let name = definition.name.as_str();
-                return (name == RESTFUL_METHOD_DECORATORS
-                    || FLASK_VIEW_ATTRIBUTES.contains(&name))
-                    && context
-                        .class_name(definition, module)
-                        .is_some_and(|class| context.inherits(module, class, &RESTFUL_RESOURCES));
-            }
-            Kind::Class => {
-                return self.apis.decorated_by(
-                    context,
-                    definition,
-                    module,
-                    &[&RESTFUL_CLASS_DECORATORS],
-                );
-            }
-            _ => {}
+        if definition.kind == Kind::Class {
+            return self.apis.decorated_by(
+                context,
+                definition,
+                module,
+                &[&RESTFUL_CLASS_DECORATORS],
+            );
         }
         self.apis
             .registers(context, definition, module, &[&RESTFUL_DECORATORS])
