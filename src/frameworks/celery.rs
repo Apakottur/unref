@@ -6,7 +6,7 @@
 
 use crate::definitions::Definition;
 
-use super::members::{Base, Members, Names};
+use super::members::{Dotted, Members, Names};
 use super::registries::Registry;
 use super::{Call, Context, Rules, Settings};
 
@@ -41,7 +41,7 @@ const CELERY_TASK_METHODS: [&str; 6] = [
 /// The members of Celery's tasks that it calls.
 const CELERY_MEMBERS: &[Members] = &[Members::methods(
     Names::Are(&CELERY_TASK_METHODS),
-    &[Base::Is(&CELERY_TASKS)],
+    &[Dotted::Is(&CELERY_TASKS)],
 )];
 
 /// The module of Celery's signals, each of whose `connect` method connects the function it decorates

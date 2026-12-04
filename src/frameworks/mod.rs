@@ -59,14 +59,14 @@ fn has_any(names: &FxHashSet<String>, wanted: &[&str]) -> bool {
     wanted.iter().any(|name| names.contains(*name))
 }
 
-/// Check whether a set of dotted names has a name in a package whose last part ends with one of the
-/// given ends, such as `rest_framework.fields.CharField` in `rest_framework` for `Field`.
+/// Check whether a set of dotted names has a name in a package that ends with one of the given ends,
+/// such as `rest_framework.fields.CharField` in `rest_framework` for `Field`. An end that starts with
+/// a dot ends the name at a dot, such as `.Column` for `sqlalchemy.schema.Column`.
 fn has_end(names: &FxHashSet<String>, package: &str, ends: &[&str]) -> bool {
     names.iter().any(|name| {
         name.strip_prefix(package)
-            .and_then(|rest| rest.strip_prefix('.'))
-            .and_then(|rest| rest.rsplit('.').next())
-            .is_some_and(|last| ends.iter().any(|end| last.ends_with(end)))
+            .filter(|rest| rest.starts_with('.'))
+            .is_some_and(|rest| ends.iter().any(|end| rest.ends_with(end)))
     })
 }
 

@@ -5,7 +5,7 @@
 
 use crate::definitions::{Definition, Kind};
 
-use super::members::{Base, Members, Names};
+use super::members::{Dotted, Members, Names};
 use super::{Context, Rules, Settings, has_any};
 
 /// `ast.NodeVisitor`, whose `visit` calls `visit_` and the name of the class of the node, and
@@ -33,15 +33,18 @@ const LOADERS: [&str; 1] = ["importlib.abc.Loader"];
 /// classes that projects subclass, with the public methods that they define. The `io` classes are
 /// those of `_io`, which is builtin, and the `pickle` classes those of `_pickle`.
 const STDLIB_MEMBERS: &[Members] = &[
-    Members::methods(Names::Start(&["visit_"]), &[Base::Is(&NODE_VISITORS)]),
-    Members::methods(Names::Match(is_http_handler), &[Base::Is(&HTTP_HANDLERS)]),
+    Members::methods(Names::Start(&["visit_"]), &[Dotted::Is(&NODE_VISITORS)]),
+    Members::methods(Names::Match(is_http_handler), &[Dotted::Is(&HTTP_HANDLERS)]),
     Members::methods(
         Names::Start(&["do_", "complete_", "help_"]),
-        &[Base::Is(&SHELLS)],
+        &[Dotted::Is(&SHELLS)],
     ),
-    Members::attributes(Names::Are(&STRUCTURE_ATTRIBUTES), &[Base::Is(&STRUCTURES)]),
-    Members::methods(Names::Are(&["find_spec"]), &[Base::Is(&FINDERS)]),
-    Members::methods(Names::Are(&["exec_module"]), &[Base::Is(&LOADERS)]),
+    Members::attributes(
+        Names::Are(&STRUCTURE_ATTRIBUTES),
+        &[Dotted::Is(&STRUCTURES)],
+    ),
+    Members::methods(Names::Are(&["find_spec"]), &[Dotted::Is(&FINDERS)]),
+    Members::methods(Names::Are(&["exec_module"]), &[Dotted::Is(&LOADERS)]),
     Members::methods(
         Names::Are(&[
             "close",
@@ -59,21 +62,21 @@ const STDLIB_MEMBERS: &[Members] = &[
             "writable",
             "writelines",
         ]),
-        &[Base::Is(&["io.IOBase"])],
+        &[Dotted::Is(&["io.IOBase"])],
     ),
     Members::methods(
         Names::Are(&["read", "readall", "readinto", "write"]),
-        &[Base::Is(&["io.RawIOBase"])],
+        &[Dotted::Is(&["io.RawIOBase"])],
     ),
     Members::methods(
         Names::Are(&["detach", "read", "read1", "readinto", "readinto1", "write"]),
-        &[Base::Is(&["io.BufferedIOBase"])],
+        &[Dotted::Is(&["io.BufferedIOBase"])],
     ),
     Members::methods(
         Names::Are(&[
             "detach", "encoding", "errors", "newlines", "read", "readline", "write",
         ]),
-        &[Base::Is(&["io.TextIOBase"])],
+        &[Dotted::Is(&["io.TextIOBase"])],
     ),
     Members::methods(
         Names::Are(&[
@@ -89,14 +92,14 @@ const STDLIB_MEMBERS: &[Members] = &[
             "update",
             "values",
         ]),
-        &[Base::Is(&["dict", "builtins.dict"])],
+        &[Dotted::Is(&["dict", "builtins.dict"])],
     ),
     Members::methods(
         Names::Are(&[
             "append", "clear", "copy", "count", "extend", "index", "insert", "pop", "remove",
             "reverse", "sort",
         ]),
-        &[Base::Is(&["list", "builtins.list"])],
+        &[Dotted::Is(&["list", "builtins.list"])],
     ),
     Members::methods(
         Names::Are(&[
@@ -118,7 +121,7 @@ const STDLIB_MEMBERS: &[Members] = &[
             "union",
             "update",
         ]),
-        &[Base::Is(&["set", "builtins.set"])],
+        &[Dotted::Is(&["set", "builtins.set"])],
     ),
     Members::methods(
         Names::Are(&[
@@ -134,7 +137,7 @@ const STDLIB_MEMBERS: &[Members] = &[
             "real",
             "to_bytes",
         ]),
-        &[Base::Is(&["int", "builtins.int"])],
+        &[Dotted::Is(&["int", "builtins.int"])],
     ),
     Members::methods(
         Names::Are(&[
@@ -186,19 +189,19 @@ const STDLIB_MEMBERS: &[Members] = &[
             "upper",
             "zfill",
         ]),
-        &[Base::Is(&["str", "builtins.str"])],
+        &[Dotted::Is(&["str", "builtins.str"])],
     ),
     Members::methods(
         Names::Are(&["count", "index"]),
-        &[Base::Is(&["tuple", "builtins.tuple"])],
+        &[Dotted::Is(&["tuple", "builtins.tuple"])],
     ),
     Members::methods(
         Names::Are(&["clear_memo", "dump", "persistent_id"]),
-        &[Base::Is(&["pickle.Pickler"])],
+        &[Dotted::Is(&["pickle.Pickler"])],
     ),
     Members::methods(
         Names::Are(&["find_class", "load", "persistent_load"]),
-        &[Base::Is(&["pickle.Unpickler"])],
+        &[Dotted::Is(&["pickle.Unpickler"])],
     ),
 ];
 
