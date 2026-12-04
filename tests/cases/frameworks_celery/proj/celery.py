@@ -13,3 +13,16 @@ app.autodiscover_tasks()
 @app.task(bind=True, ignore_result=True)
 def debug_task(self):
     self.request
+
+
+# An application that a factory makes.
+def make_celery():
+    return Celery("made")
+
+
+made = make_celery()
+
+
+@made.task
+def made_task():
+    return None

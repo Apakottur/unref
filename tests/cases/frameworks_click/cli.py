@@ -99,6 +99,13 @@ def standalone():  # expect: 5 [unused-function]
     return None
 
 
+# A group that a function is given.
+def add_commands(parameter: click.Group):
+    @parameter.command()
+    def parameter_command():
+        return None
+
+
 # Not a group: a decorator with the same name is not a command.
 class Registry:
     def command(self):
@@ -128,4 +135,4 @@ cli.add_command(commands.remote)
 if __name__ == "__main__":
     cli()
 
-register, make_command
+register, make_command, add_commands
