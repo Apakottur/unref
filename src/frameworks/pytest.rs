@@ -155,12 +155,14 @@ impl Fixtures {
         for (module, file) in context.files.iter().enumerate() {
             for (index, definition) in file.definitions.iter().enumerate() {
                 let index = Index::new(index);
-                if definition.kind.is_function() && pytest.uses(context, definition, module) {
+                if !definition.kind.is_function() {
+                    continue;
+                }
+                let is_fixture = context.is_decorated(definition, module, &PYTEST_FIXTURES);
+                if is_fixture || pytest.uses(context, definition, module) {
                     tests_and_fixtures.insert((module, index));
                 }
-                if definition.kind == Kind::Function
-                    && context.is_decorated(definition, module, &PYTEST_FIXTURES)
-                {
+                if is_fixture && definition.kind == Kind::Function {
                     fixtures.push((module, index));
                     names.insert(&definition.name);
                 }

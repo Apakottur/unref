@@ -34,6 +34,17 @@ def test_factory(factory_app):
         return "ok"
 
 
+class TestRoutes:
+    # pytest passes fixtures to a fixture too, such as one of a class.
+    @pytest.fixture
+    def routed_app(self, app):
+        @app.route("/routed")
+        def routed():
+            return "ok"
+
+        return app
+
+
 def test_other(other):
     @other.route("/")
     def index():  # expect: 9 [unused-function]
