@@ -16,6 +16,7 @@ mod alembic;
 mod celery;
 mod click;
 mod dataclasses;
+mod decorators;
 mod django;
 mod fastapi;
 mod flask;
@@ -44,6 +45,7 @@ use crate::modules::ModuleName;
 use crate::references::{Hints, Index, ModulePattern, Owner, References};
 use crate::resolver::Names;
 
+use decorators::{DecoratorIndex, Decorators};
 use members::{MemberIndex, Members};
 
 /// The HTTP methods, which name methods of FastAPI's applications and routers, of Flask's
@@ -142,8 +144,13 @@ trait Rules {
         &[]
     }
 
+    /// Get the decorators that register what they decorate with the framework.
+    fn decorators(&self) -> &'static [Decorators] {
+        &[]
+    }
+
     /// Check whether the framework finds, calls or reads a definition of a module by itself, besides
-    /// the members that `members` gives.
+    /// the members that `members` gives and what the decorators that `decorators` gives register.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool;
 
     /// Get the TypedDicts that the framework reads whole, as validating or serializing them does, each
@@ -198,6 +205,8 @@ pub(crate) struct FrameworkRules<'a> {
     rules: Vec<Box<dyn Rules>>,
     /// The members that the frameworks that apply read or call by their names.
     members: MemberIndex,
+    /// The decorators that register what they decorate with the frameworks that apply.
+    decorators: DecoratorIndex,
 }
 
 impl<'a> FrameworkRules<'a> {
@@ -253,19 +262,23 @@ impl<'a> FrameworkRules<'a> {
             }
         }
         let mut members = MemberIndex::default();
+        let mut decorators = DecoratorIndex::default();
         for framework in &rules {
             members.add(framework.members());
+            decorators.add(framework.decorators());
         }
         Self {
             context,
             rules,
             members,
+            decorators,
         }
     }
 
     /// Check whether a framework finds, calls or reads a definition of a module by itself.
     pub(crate) fn uses(&self, definition: &Definition, module: usize) -> bool {
         self.members.uses(&self.context, definition, module)
+            || self.decorators.uses(&self.context, definition, module)
             || self
                 .rules
                 .iter()

@@ -24,6 +24,14 @@ def refresh_cache() -> None:
     pass
 
 
+# A task made by applying `shared_task` by hand.
+def archive() -> None:
+    pass
+
+
+archive_task = shared_task(name="archive")(archive)
+
+
 # Celery calls the `run` method and the handlers of a task class.
 class BaseTask(Task):
     def on_failure(self, exc, task_id, args, kwargs, exception_info):

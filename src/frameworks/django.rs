@@ -55,6 +55,7 @@ use crate::definitions::{Definition, Kind};
 use crate::modules::resolve;
 use crate::references::ClassString;
 
+use super::decorators::Decorators;
 use super::members::{Dotted, Members, Names};
 use super::registries::Registry;
 use super::{Call, Context, HTTP_METHODS, Rules, Settings, is_top_level, is_uppercase};
@@ -479,6 +480,12 @@ const DJANGO_MEMBERS: &[Members] = &[
     ),
 ];
 
+/// The decorators that register a function, `receiver`, and a method of the admin.
+const DJANGO_DECORATORS: &[Decorators] = &[
+    Decorators::functions(Dotted::Is(&DJANGO_RECEIVERS)),
+    Decorators::methods(Dotted::Is(&DJANGO_ADMIN_DECORATORS)),
+];
+
 /// The rules of Django, with the modules that it reads by their names, by their indices.
 pub(super) struct Django {
     /// The settings modules.
@@ -509,6 +516,10 @@ pub(super) struct Django {
 impl Rules for Django {
     fn members(&self) -> &'static [Members] {
         DJANGO_MEMBERS
+    }
+
+    fn decorators(&self) -> &'static [Decorators] {
+        DJANGO_DECORATORS
     }
 
     fn new(context: &Context, settings: &Settings) -> Self {
@@ -590,13 +601,12 @@ impl Rules for Django {
                     || (name == DJANGO_COMMAND_CLASS && is_command_module(context.path(module))));
         }
         if definition.kind.is_function() {
-            return context.is_decorated(definition, module, &DJANGO_RECEIVERS)
-                || self.libraries.registers(
-                    context,
-                    definition,
-                    module,
-                    &[&DJANGO_LIBRARY_METHODS],
-                );
+            return self.libraries.registers(
+                context,
+                definition,
+                module,
+                &[&DJANGO_LIBRARY_METHODS],
+            );
         }
         if definition.kind != Kind::Variable || definition.owner.is_some() {
             return false;
@@ -648,7 +658,6 @@ impl Django {
                 named_in(&self.setting_members)
                     || named_in(&self.filter_methods)
                     || named_in(&self.admin_members)
-                    || context.is_decorated(definition, module, &DJANGO_ADMIN_DECORATORS)
                     || (self.model_members.contains(name)
                         && context.inherits(module, class, &DJANGO_MODELS))
             }
