@@ -58,6 +58,7 @@ _PROJECTS: dict[str, tuple[str, str | None]] = {
     "sqlalchemy": ("https://github.com/sqlalchemy/sqlalchemy", None),
     "starlette": ("https://github.com/Kludex/starlette", None),
     "strawberry": ("https://github.com/strawberry-graphql/strawberry", None),
+    "twisted": ("https://github.com/twisted/twisted", None),
     "werkzeug": ("https://github.com/pallets/werkzeug", None),
     "zulip": ("https://github.com/zulip/zulip", None),
 }

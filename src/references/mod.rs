@@ -29,7 +29,7 @@ use reads::attribute_chain;
 use scopes::{Scope, ScopeKind, Target};
 
 pub(crate) use types::{
-    Binding, Bindings, ClassString, ConfigObject, Hints, Import, ImportedRead, Index,
+    Binding, Bindings, ClassString, ConfigObject, Hints, Implementer, Import, ImportedRead, Index,
     ModulePattern, NAME_GAP, Owner, Read, Receiver, References, WholeRead,
 };
 

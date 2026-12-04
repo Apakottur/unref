@@ -114,3 +114,9 @@ Covers click, rich-click and asyncclick.
 ## `strawberry`
 
 - Fields and resolvers of Strawberry types, and members of Strawberry enums.
+
+## `zope-interface`
+
+- Members named in an interface from outside the project, in classes that implement or provide it with
+  `@implementer`, `@implementer_only`, `@provider` or `classImplements`, and in their subclasses.
+- Invariants of interfaces.

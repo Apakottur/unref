@@ -337,6 +337,7 @@ impl<'a> Walker<'_, '_> {
         self.add_type_adapter(call);
         self.add_settings_call(call);
         self.add_config_object(call);
+        self.add_interface_call(call);
         let (base, attributes) = match &*call.func {
             Expr::Attribute(func) => attribute_chain(func),
             func => (func, Vec::new()),
