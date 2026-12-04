@@ -55,7 +55,7 @@ use crate::definitions::{Definition, Kind};
 use crate::modules::resolve;
 use crate::references::ClassString;
 
-use super::members::{Base, Members, Names};
+use super::members::{Dotted, Members, Names};
 use super::registries::Registry;
 use super::{Call, Context, HTTP_METHODS, Rules, Settings, is_top_level, is_uppercase};
 
@@ -183,9 +183,6 @@ const DJANGO_MEDIA_CLASSES: [&str; 8] = [
     "django.contrib.admin.options.InlineModelAdmin",
     "django.contrib.admin.options.ModelAdmin",
 ];
-/// The inner classes that Django reads.
-const DJANGO_META: &str = "Meta";
-const DJANGO_MEDIA: &str = "Media";
 /// `View`, as `django.views` gives it out, and where it is defined, the package of its generic
 /// views, and the HTTP methods that it dispatches to.
 const DJANGO_VIEWS: [&str; 2] = ["django.views.View", "django.views.generic.base.View"];
@@ -410,12 +407,12 @@ const DJANGO_STORAGE_MEMBERS: &[&str] = &[
 ];
 
 /// The lookups and expressions of Django.
-const DJANGO_EXPRESSIONS: &[Base] = &[
-    Base::Ends("django", &DJANGO_EXPRESSION_ENDS),
-    Base::Ends(DJANGO_EXPRESSION_MODULES[0], &[""]),
-    Base::Ends(DJANGO_EXPRESSION_MODULES[1], &[""]),
-    Base::Ends(DJANGO_EXPRESSION_MODULES[2], &[""]),
-    Base::Ends(DJANGO_EXPRESSION_MODULES[3], &[""]),
+const DJANGO_EXPRESSIONS: &[Dotted] = &[
+    Dotted::Ends("django", &DJANGO_EXPRESSION_ENDS),
+    Dotted::Ends(DJANGO_EXPRESSION_MODULES[0], &[""]),
+    Dotted::Ends(DJANGO_EXPRESSION_MODULES[1], &[""]),
+    Dotted::Ends(DJANGO_EXPRESSION_MODULES[2], &[""]),
+    Dotted::Ends(DJANGO_EXPRESSION_MODULES[3], &[""]),
 ];
 
 /// The members of the subclasses of Django's classes that it reads and calls, with the
@@ -423,38 +420,38 @@ const DJANGO_EXPRESSIONS: &[Base] = &[
 const DJANGO_MEMBERS: &[Members] = &[
     Members::attributes(
         Names::Are(&DJANGO_APP_CONFIG_ATTRIBUTES),
-        &[Base::Is(&DJANGO_APP_CONFIGS)],
+        &[Dotted::Is(&DJANGO_APP_CONFIGS)],
     ),
     Members::methods(
         Names::Are(&DJANGO_APP_CONFIG_METHODS),
-        &[Base::Is(&DJANGO_APP_CONFIGS)],
+        &[Dotted::Is(&DJANGO_APP_CONFIGS)],
     ),
     Members::attributes(
         Names::Are(&DJANGO_COMMAND_ATTRIBUTES),
-        &[Base::Is(&DJANGO_COMMANDS)],
+        &[Dotted::Is(&DJANGO_COMMANDS)],
     ),
     Members::methods(
         Names::Are(&DJANGO_COMMAND_METHODS),
-        &[Base::Is(&DJANGO_COMMANDS)],
+        &[Dotted::Is(&DJANGO_COMMANDS)],
     ),
     Members::attributes(
         Names::Are(&DJANGO_MIGRATION_ATTRIBUTES),
-        &[Base::Is(&DJANGO_MIGRATIONS)],
+        &[Dotted::Is(&DJANGO_MIGRATIONS)],
     ),
     Members::methods(
         Names::Are(&DJANGO_MODEL_METHODS),
-        &[Base::Is(&DJANGO_MODELS)],
+        &[Dotted::Is(&DJANGO_MODELS)],
     ),
     Members::methods(
         Names::Are(&DJANGO_MANAGER_METHODS),
-        &[Base::Is(&DJANGO_MANAGERS)],
+        &[Dotted::Is(&DJANGO_MANAGERS)],
     ),
-    Members::methods(Names::Start(&["clean_"]), &[Base::Is(&DJANGO_FORMS)]),
+    Members::methods(Names::Start(&["clean_"]), &[Dotted::Is(&DJANGO_FORMS)]),
     Members::methods(
         Names::Are(&HTTP_METHODS),
         &[
-            Base::Is(&DJANGO_VIEWS),
-            Base::Ends(DJANGO_GENERIC_VIEWS, &DJANGO_VIEW_ENDS),
+            Dotted::Is(&DJANGO_VIEWS),
+            Dotted::Ends(DJANGO_GENERIC_VIEWS, &DJANGO_VIEW_ENDS),
         ],
     ),
     Members::attributes(
@@ -464,7 +461,21 @@ const DJANGO_MEMBERS: &[Members] = &[
     Members::methods(Names::Are(&DJANGO_EXPRESSION_METHODS), DJANGO_EXPRESSIONS),
     Members::attributes(
         Names::Are(&DJANGO_ADMIN_ATTRIBUTES),
-        &[Base::Is(&DJANGO_ADMINS)],
+        &[Dotted::Is(&DJANGO_ADMINS)],
+    ),
+    // The `Meta` class of a model, a model form or a filter set, and the `Media` class of a form, a
+    // widget or a class of the admin.
+    Members::inner(
+        &["Meta"],
+        &[
+            Dotted::Is(&DJANGO_MODELS),
+            Dotted::Is(&DJANGO_MODEL_FORMS),
+            Dotted::Ends(DJANGO_FILTER, &DJANGO_FILTER_SETS),
+        ],
+    ),
+    Members::inner(
+        &["Media"],
+        &[Dotted::Is(&DJANGO_FORMS), Dotted::Is(&DJANGO_MEDIA_CLASSES)],
     ),
 ];
 
@@ -657,18 +668,7 @@ impl Django {
 fn uses_member(context: &Context, definition: &Definition, module: usize, class: &str) -> bool {
     let name = definition.name.as_str();
     match definition.kind {
-        Kind::Class => {
-            (name == DJANGO_META && reads_meta(context, module, class))
-                || (name == DJANGO_MEDIA && reads_media(context, module, class))
-        }
         Kind::Attribute => {
-            // An option of an inner `Meta` or `Media` class.
-            if let Some((outer, inner)) = class.rsplit_once('.')
-                && ((inner == DJANGO_META && reads_meta(context, module, outer))
-                    || (inner == DJANGO_MEDIA && reads_media(context, module, outer)))
-            {
-                return true;
-            }
             (DJANGO_COMMAND_ATTRIBUTES.contains(&name) && is_command_class(context, module, class))
                 || (context.calls_end(definition, module, "django", &DJANGO_FIELDS)
                     && (context.inherits(module, class, &DJANGO_MODELS)
@@ -703,21 +703,6 @@ fn is_command_module(path: &Path) -> bool {
             .into_iter()
             .rev()
             .eq(DJANGO_COMMANDS_PACKAGES.map(|package| Some(OsStr::new(package))))
-}
-
-/// Check whether Django or `django-filter` reads the inner `Meta` class of a class of a module: that
-/// of a model, a model form or a filter set.
-fn reads_meta(context: &Context, module: usize, class: &str) -> bool {
-    context.inherits(module, class, &DJANGO_MODELS)
-        || context.inherits(module, class, &DJANGO_MODEL_FORMS)
-        || is_filter_set(context, module, class)
-}
-
-/// Check whether Django reads the inner `Media` class of a class of a module: that of a form, a
-/// widget or a class of the admin.
-fn reads_media(context: &Context, module: usize, class: &str) -> bool {
-    context.inherits(module, class, &DJANGO_FORMS)
-        || context.inherits(module, class, &DJANGO_MEDIA_CLASSES)
 }
 
 /// Check whether a class of a module is a filter set of `django-filter`.

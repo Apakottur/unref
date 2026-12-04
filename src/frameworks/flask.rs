@@ -21,7 +21,7 @@ use rustc_hash::FxHashSet;
 use crate::definitions::{Definition, Kind};
 use crate::references::ConfigObject;
 
-use super::members::{Base, Members, Names};
+use super::members::{Dotted, Members, Names};
 use super::registries::{Instances, Registry};
 use super::{Call, Context, HTTP_METHODS, Rules, Settings, is_top_level, is_uppercase};
 
@@ -128,11 +128,17 @@ pub(super) const FLASK_VIEW_ATTRIBUTES: [&str; 4] = [
 ];
 /// The members of the views that Flask calls and reads.
 const FLASK_MEMBERS: &[Members] = &[
-    Members::methods(Names::Are(&HTTP_METHODS), &[Base::Is(&[FLASK_METHOD_VIEW])]),
-    Members::methods(Names::Are(&["dispatch_request"]), &[Base::Is(&FLASK_VIEWS)]),
+    Members::methods(
+        Names::Are(&HTTP_METHODS),
+        &[Dotted::Is(&[FLASK_METHOD_VIEW])],
+    ),
+    Members::methods(
+        Names::Are(&["dispatch_request"]),
+        &[Dotted::Is(&FLASK_VIEWS)],
+    ),
     Members::attributes(
         Names::Are(&FLASK_VIEW_ATTRIBUTES),
-        &[Base::Is(&FLASK_VIEWS)],
+        &[Dotted::Is(&FLASK_VIEWS)],
     ),
 ];
 

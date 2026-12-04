@@ -11,47 +11,60 @@ use rustc_hash::FxHashSet;
 
 use crate::definitions::{Definition, Kind};
 
+use super::members::Dotted;
 use super::{Call, Context, Rules, Settings};
 
-// SQLAlchemy's names are matched anywhere under `sqlalchemy`, by their end from a dot, as it gives most
-// of them out from several modules, such as `sqlalchemy.Column` and `sqlalchemy.schema.Column`.
+/// SQLAlchemy's names are matched anywhere under `sqlalchemy`, by their end from a dot, as it gives
+/// most of them out from several modules, such as `sqlalchemy.Column` and `sqlalchemy.schema.Column`.
+const SQLALCHEMY: &str = "sqlalchemy";
 /// The base classes of declarative models, and of classes of typed columns.
-const SQLALCHEMY_BASES: [&str; 4] = [
-    ".DeclarativeBase",
-    ".DeclarativeBaseNoMeta",
-    ".MappedAsDataclass",
-    ".TypedColumns",
-];
+const SQLALCHEMY_BASES: Dotted = Dotted::Ends(
+    SQLALCHEMY,
+    &[
+        ".DeclarativeBase",
+        ".DeclarativeBaseNoMeta",
+        ".MappedAsDataclass",
+        ".TypedColumns",
+    ],
+);
 /// The function that makes a base class of declarative models, and the decorator that makes one.
-const SQLALCHEMY_BASE_FUNCTIONS: [&str; 1] = [".declarative_base"];
-const SQLALCHEMY_BASE_DECORATORS: [&str; 1] = [".as_declarative"];
+const SQLALCHEMY_BASE_FUNCTIONS: Dotted = Dotted::Ends(SQLALCHEMY, &[".declarative_base"]);
+const SQLALCHEMY_BASE_DECORATORS: Dotted = Dotted::Ends(SQLALCHEMY, &[".as_declarative"]);
 /// The class of registries, and the methods of a registry that map the classes they decorate.
-const SQLALCHEMY_REGISTRIES: [&str; 1] = [".registry"];
+const SQLALCHEMY_REGISTRIES: Dotted = Dotted::Ends(SQLALCHEMY, &[".registry"]);
 const SQLALCHEMY_REGISTRY_DECORATORS: [&str; 2] = ["mapped", "mapped_as_dataclass"];
 /// The annotations and constructs of mapped attributes.
-const SQLALCHEMY_ANNOTATIONS: [&str; 4] =
-    [".Mapped", ".WriteOnlyMapped", ".DynamicMapped", ".Named"];
-const SQLALCHEMY_CONSTRUCTS: [&str; 9] = [
-    ".Column",
-    ".mapped_column",
-    ".relationship",
-    ".column_property",
-    ".composite",
-    ".synonym",
-    ".deferred",
-    ".query_expression",
-    ".dynamic_loader",
-];
+const SQLALCHEMY_ANNOTATIONS: Dotted = Dotted::Ends(
+    SQLALCHEMY,
+    &[".Mapped", ".WriteOnlyMapped", ".DynamicMapped", ".Named"],
+);
+const SQLALCHEMY_CONSTRUCTS: Dotted = Dotted::Ends(
+    SQLALCHEMY,
+    &[
+        ".Column",
+        ".mapped_column",
+        ".relationship",
+        ".column_property",
+        ".composite",
+        ".synonym",
+        ".deferred",
+        ".query_expression",
+        ".dynamic_loader",
+    ],
+);
 /// The decorators that register a function with SQLAlchemy.
-const SQLALCHEMY_DECORATORS: [&str; 7] = [
-    ".compiles",
-    ".listens_for",
-    ".validates",
-    ".reconstructor",
-    ".declared_attr",
-    ".declared_attr.directive",
-    ".declared_attr.cascading",
-];
+const SQLALCHEMY_DECORATORS: Dotted = Dotted::Ends(
+    SQLALCHEMY,
+    &[
+        ".compiles",
+        ".listens_for",
+        ".validates",
+        ".reconstructor",
+        ".declared_attr",
+        ".declared_attr.directive",
+        ".declared_attr.cascading",
+    ],
+);
 
 /// The rules of SQLAlchemy.
 #[derive(Default)]
@@ -75,10 +88,7 @@ impl Rules for Sqlalchemy {
 
     fn class(&mut self, context: &Context, module: usize, class: &Definition) {
         let name = &class.qualified_name;
-        if is_sqlalchemy(
-            &context.hierarchy.decorators(module, name),
-            &SQLALCHEMY_BASE_DECORATORS,
-        ) {
+        if SQLALCHEMY_BASE_DECORATORS.matches(&context.hierarchy.decorators(module, name)) {
             self.made.insert(context.dotted_name(module, name));
         }
         self.classes.push((module, name.clone()));
@@ -91,11 +101,11 @@ impl Rules for Sqlalchemy {
         variable: &Definition,
         call: &Call,
     ) {
-        if is_sqlalchemy(call.resolved(context, module), &SQLALCHEMY_BASE_FUNCTIONS) {
+        if SQLALCHEMY_BASE_FUNCTIONS.matches(call.resolved(context, module)) {
             self.made
                 .insert(context.dotted_name(module, &variable.qualified_name));
         }
-        if is_sqlalchemy(call.resolved(context, module), &SQLALCHEMY_REGISTRIES) {
+        if SQLALCHEMY_REGISTRIES.matches(call.resolved(context, module)) {
             self.registries
                 .insert(context.dotted_name(module, &variable.qualified_name));
         }
@@ -122,9 +132,10 @@ impl Rules for Sqlalchemy {
     /// Check whether SQLAlchemy maps or calls a definition by itself.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
         if definition.kind.is_function() {
-            return definition.decorators.iter().any(|decorator| {
-                resolves_to_sqlalchemy(context, module, decorator, &SQLALCHEMY_DECORATORS)
-            });
+            return definition
+                .decorators
+                .iter()
+                .any(|decorator| SQLALCHEMY_DECORATORS.resolves(context, module, decorator));
         }
         let Some(class) = context.class_name(definition, module) else {
             return false;
@@ -135,10 +146,11 @@ impl Rules for Sqlalchemy {
         self.mapped_classes
             .contains(&context.dotted_name(module, class))
             && (definition.annotation.as_ref().is_some_and(|annotation| {
-                resolves_to_sqlalchemy(context, module, annotation, &SQLALCHEMY_ANNOTATIONS)
-            }) || definition.call.as_ref().is_some_and(|call| {
-                resolves_to_sqlalchemy(context, module, call, &SQLALCHEMY_CONSTRUCTS)
-            }))
+                SQLALCHEMY_ANNOTATIONS.resolves(context, module, annotation)
+            }) || definition
+                .call
+                .as_ref()
+                .is_some_and(|call| SQLALCHEMY_CONSTRUCTS.resolves(context, module, call)))
     }
 }
 
@@ -160,7 +172,7 @@ fn mapped_classes(
             .map(|ancestor| context.dotted_name(*module, ancestor));
         let inherits_made = ancestors.iter().any(|ancestor| made.contains(ancestor))
             || local.into_iter().any(|ancestor| made.contains(&ancestor));
-        if is_sqlalchemy(&ancestors, &SQLALCHEMY_BASES) || inherits_made {
+        if SQLALCHEMY_BASES.matches(&ancestors) || inherits_made {
             models.insert(context.dotted_name(*module, name));
         }
     }
@@ -176,23 +188,4 @@ fn mapped_classes(
         }
     }
     mapped
-}
-
-/// Check whether an expression of a module resolves to a name of SQLAlchemy that ends with one of the
-/// given ends.
-fn resolves_to_sqlalchemy(
-    context: &Context,
-    module: usize,
-    expression: &str,
-    ends: &[&str],
-) -> bool {
-    is_sqlalchemy(&context.hierarchy.resolve(module, expression), ends)
-}
-
-/// Check whether one of the dotted names of something is a name of SQLAlchemy that ends with one of
-/// the given ends, such as `sqlalchemy.orm.mapped_column` for `.mapped_column`.
-fn is_sqlalchemy(names: &FxHashSet<String>, ends: &[&str]) -> bool {
-    names
-        .iter()
-        .any(|name| name.starts_with("sqlalchemy.") && ends.iter().any(|end| name.ends_with(end)))
 }

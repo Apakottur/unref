@@ -10,7 +10,7 @@
 
 use crate::definitions::{Definition, Kind};
 
-use super::members::{Base, Members, Names};
+use super::members::{Dotted, Members, Names};
 use super::{Context, HTTP_METHODS, Rules, Settings};
 
 /// The package of Django REST framework, with the ends of the names of its serializers, and of its
@@ -18,8 +18,6 @@ use super::{Context, HTTP_METHODS, Rules, Settings};
 const REST_FRAMEWORK: &str = "rest_framework";
 const SERIALIZERS: [&str; 1] = ["Serializer"];
 const SERIALIZER_FIELDS: [&str; 2] = ["Field", "Serializer"];
-/// The inner class that a serializer reads.
-const SERIALIZER_META: &str = "Meta";
 /// `SerializerMethodField`, as `rest_framework.serializers` gives it out, and where it is defined,
 /// and the prefix of the method that it calls by default.
 const SERIALIZER_METHOD_FIELDS: [&str; 2] = [
@@ -35,10 +33,10 @@ const VIEWSETS: &str = "rest_framework.viewsets";
 const VIEW_ENDS: [&str; 2] = ["View", "ViewSet"];
 const VIEWSET_ENDS: [&str; 2] = ["ViewSet", "ViewSetMixin"];
 /// The views: the subclasses of `APIView`, and the generic views and the viewsets.
-const VIEWS: &[Base] = &[
-    Base::Is(&API_VIEWS),
-    Base::Ends(GENERIC_VIEWS, &VIEW_ENDS),
-    Base::Ends(VIEWSETS, &VIEWSET_ENDS),
+const VIEWS: &[Dotted] = &[
+    Dotted::Is(&API_VIEWS),
+    Dotted::Ends(GENERIC_VIEWS, &VIEW_ENDS),
+    Dotted::Ends(VIEWSETS, &VIEWSET_ENDS),
 ];
 /// The attributes of a view that `APIView` and `GenericAPIView` read, and those that the filter
 /// backends of Django REST framework and `django-filter` read.
@@ -76,18 +74,19 @@ const VIEWSET_ACTIONS: [&str; 6] = [
     "destroy",
 ];
 /// The members of the views, the viewsets and the serializers that Django REST framework reads and
-/// calls, with the `validate_<field>` methods of a serializer.
+/// calls, with the `validate_<field>` methods and the `Meta` class of a serializer.
 const REST_FRAMEWORK_MEMBERS: &[Members] = &[
     Members::attributes(Names::Are(&VIEW_ATTRIBUTES), VIEWS),
     Members::methods(Names::Are(&HTTP_METHODS), VIEWS),
     Members::methods(
         Names::Are(&VIEWSET_ACTIONS),
-        &[Base::Ends(VIEWSETS, &VIEWSET_ENDS)],
+        &[Dotted::Ends(VIEWSETS, &VIEWSET_ENDS)],
     ),
     Members::methods(
         Names::Start(&["validate_"]),
-        &[Base::Ends(REST_FRAMEWORK, &SERIALIZERS)],
+        &[Dotted::Ends(REST_FRAMEWORK, &SERIALIZERS)],
     ),
+    Members::inner(&["Meta"], &[Dotted::Ends(REST_FRAMEWORK, &SERIALIZERS)]),
 ];
 
 /// The decorator that registers an extra action of a viewset, as `rest_framework.decorators` gives it
@@ -113,14 +112,7 @@ impl Rules for RestFramework {
         };
         let name = definition.name.as_str();
         match definition.kind {
-            Kind::Class => name == SERIALIZER_META && is_serializer(context, module, class),
             Kind::Attribute => {
-                if let Some((serializer, inner)) = class.rsplit_once('.')
-                    && inner == SERIALIZER_META
-                    && is_serializer(context, module, serializer)
-                {
-                    return true;
-                }
                 is_serializer(context, module, class)
                     && context.calls_end(definition, module, REST_FRAMEWORK, &SERIALIZER_FIELDS)
             }

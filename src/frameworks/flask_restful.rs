@@ -14,7 +14,7 @@
 use crate::definitions::{Definition, Kind};
 
 use super::flask::FLASK_VIEW_ATTRIBUTES;
-use super::members::{Base, Members, Names};
+use super::members::{Dotted, Members, Names};
 use super::registries::Registry;
 use super::{Call, Context, HTTP_METHODS, Rules, Settings};
 
@@ -28,14 +28,14 @@ const RESTFUL_RESOURCES: [&str; 3] = [
 /// The members of a resource that it calls and reads: its methods named after HTTP methods, its
 /// `method_decorators`, which its `dispatch_request` reads, and the attributes of a view of Flask.
 const RESTFUL_MEMBERS: &[Members] = &[
-    Members::methods(Names::Are(&HTTP_METHODS), &[Base::Is(&RESTFUL_RESOURCES)]),
+    Members::methods(Names::Are(&HTTP_METHODS), &[Dotted::Is(&RESTFUL_RESOURCES)]),
     Members::attributes(
         Names::Are(&["method_decorators"]),
-        &[Base::Is(&RESTFUL_RESOURCES)],
+        &[Dotted::Is(&RESTFUL_RESOURCES)],
     ),
     Members::attributes(
         Names::Are(&FLASK_VIEW_ATTRIBUTES),
-        &[Base::Is(&RESTFUL_RESOURCES)],
+        &[Dotted::Is(&RESTFUL_RESOURCES)],
     ),
 ];
 /// The classes of the APIs and their namespaces, as `flask_restful` and `flask_restx` give them out,

@@ -9,6 +9,7 @@ use crate::definitions::{Definition, Kind};
 
 use crate::references::Owner;
 
+use super::members::{Dotted, Members, Names};
 use super::{Context, Rules, Settings};
 
 /// `pydantic.BaseModel` as `pydantic` gives it out, and where it is defined, also in the Pydantic 1 API
@@ -45,9 +46,15 @@ const PYDANTIC_DECORATORS: [&str; 18] = [
 const PYDANTIC_DATACLASS: [&str; 1] = ["pydantic.dataclasses.dataclass"];
 /// `TypeAdapter`, as `pydantic` gives it out, and where it is defined.
 const TYPE_ADAPTERS: [&str; 2] = ["pydantic.TypeAdapter", "pydantic.type_adapter.TypeAdapter"];
-const PYDANTIC_CONFIG: &str = "model_config";
-/// The configuration class of a model in Pydantic 1.
-const PYDANTIC_V1_CONFIG: &str = "Config";
+/// The configuration of a model, and its configuration class in Pydantic 1, whose attributes it
+/// reads.
+const PYDANTIC_MEMBERS: &[Members] = &[
+    Members::attributes(
+        Names::Are(&["model_config", "Config"]),
+        &[Dotted::Is(&PYDANTIC_MODELS)],
+    ),
+    Members::inner(&["Config"], &[Dotted::Is(&PYDANTIC_MODELS)]),
+];
 
 /// The rules of Pydantic.
 pub(super) struct Pydantic;
@@ -55,6 +62,10 @@ pub(super) struct Pydantic;
 impl Rules for Pydantic {
     fn new(_context: &Context, _settings: &Settings) -> Self {
         Self
+    }
+
+    fn members(&self) -> &'static [Members] {
+        PYDANTIC_MEMBERS
     }
 
     /// Check whether Pydantic calls or reads a definition by itself.
@@ -66,8 +77,8 @@ impl Rules for Pydantic {
             // A decorator registers the method with Pydantic, in a model or a Pydantic dataclass.
             return context.is_decorated(definition, module, &PYDANTIC_DECORATORS);
         }
-        if definition.kind == Kind::Class {
-            return definition.name == PYDANTIC_V1_CONFIG && is_model(context, module, class);
+        if definition.kind != Kind::Attribute {
+            return false;
         }
 
         // An attribute, which a decorator applied by hand can register as it does a method.
@@ -78,15 +89,10 @@ impl Rules for Pydantic {
         {
             return true;
         }
-        let (model, last) = class.rsplit_once('.').unwrap_or(("", class));
-        if last == PYDANTIC_V1_CONFIG && !model.is_empty() && is_model(context, module, model) {
-            return true;
-        }
-        is_model(context, module, class)
-            && (definition.name == PYDANTIC_CONFIG
-                || definition.name == PYDANTIC_V1_CONFIG
-                // A field that is not a private attribute.
-                || (!definition.name.starts_with('_') && context.is_field(definition, module)))
+        // A field that is not a private attribute.
+        !definition.name.starts_with('_')
+            && context.is_field(definition, module)
+            && is_model(context, module, class)
     }
 
     /// Get the TypedDicts that the fields of the models and Pydantic dataclasses are annotated with,

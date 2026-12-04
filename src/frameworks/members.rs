@@ -2,20 +2,23 @@
 //! as the `get` method of a view, or the `ready` method of an `AppConfig` of Django.
 //!
 //! Each framework gives them as a table of [`Members`], and the tables of the frameworks that apply
-//! are joined into one [`MemberIndex`], which finds the rules for a definition by its name.
+//! are joined into one [`MemberIndex`], which finds the rules for a definition by its name. An inner
+//! class that a framework reads, such as the `Meta` class of a model of Django, is a member, and its
+//! attributes are used with it.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::definitions::{Definition, Kind};
 
-use super::Context;
+use super::{Context, has_any, has_end};
 
-/// Classes that a class can inherit from.
-pub(super) enum Base {
-    /// One of the classes, by their dotted names.
+/// Some classes or functions outside the project, by their dotted names.
+pub(super) enum Dotted {
+    /// One of the names.
     Is(&'static [&'static str]),
-    /// A class of a package whose name ends with one of the ends, such as `Serializer` in
-    /// `rest_framework`.
+    /// A name in a package that ends with one of the ends, such as `Serializer` in
+    /// `rest_framework`, for `rest_framework.serializers.ModelSerializer`. An end that starts with a
+    /// dot ends the name at a dot, such as `.Column` in `sqlalchemy`.
     Ends(&'static str, &'static [&'static str]),
 }
 
@@ -33,12 +36,12 @@ pub(super) enum Names {
 pub(super) struct Members {
     kind: Kind,
     names: Names,
-    bases: &'static [Base],
+    bases: &'static [Dotted],
 }
 
 impl Members {
     /// The methods with some names of the classes that inherit from one of some bases.
-    pub(super) const fn methods(names: Names, bases: &'static [Base]) -> Self {
+    pub(super) const fn methods(names: Names, bases: &'static [Dotted]) -> Self {
         Self {
             kind: Kind::Method,
             names,
@@ -46,8 +49,18 @@ impl Members {
         }
     }
 
+    /// The inner classes with some names of the classes that inherit from one of some bases, with
+    /// their attributes, which the outer class reads.
+    pub(super) const fn inner(names: &'static [&'static str], bases: &'static [Dotted]) -> Self {
+        Self {
+            kind: Kind::Class,
+            names: Names::Are(names),
+            bases,
+        }
+    }
+
     /// The attributes with some names of the classes that inherit from one of some bases.
-    pub(super) const fn attributes(names: Names, bases: &'static [Base]) -> Self {
+    pub(super) const fn attributes(names: Names, bases: &'static [Dotted]) -> Self {
         Self {
             kind: Kind::Attribute,
             names,
@@ -56,13 +69,23 @@ impl Members {
     }
 }
 
-impl Base {
-    /// Check whether a class of a module inherits from this base.
-    fn of(&self, context: &Context, module: usize, class: &str) -> bool {
+impl Dotted {
+    /// Check whether one of the dotted names of something is one of these names.
+    pub(super) fn matches(&self, names: &FxHashSet<String>) -> bool {
         match self {
-            Base::Is(names) => context.inherits(module, class, names),
-            Base::Ends(package, ends) => context.inherits_end(module, class, package, ends),
+            Dotted::Is(wanted) => has_any(names, wanted),
+            Dotted::Ends(package, ends) => has_end(names, package, ends),
         }
+    }
+
+    /// Check whether an expression of a module resolves to one of these names.
+    pub(super) fn resolves(&self, context: &Context, module: usize, expression: &str) -> bool {
+        self.matches(&context.hierarchy.resolve(module, expression))
+    }
+
+    /// Check whether a class of a module inherits from one of these classes.
+    fn inherited(&self, context: &Context, module: usize, class: &str) -> bool {
+        self.matches(&context.hierarchy.ancestors(module, class))
     }
 }
 
@@ -84,6 +107,8 @@ pub(super) struct MemberIndex {
     named: FxHashMap<&'static str, Vec<&'static Members>>,
     /// The members that are given by a prefix or a function.
     matched: Vec<&'static Members>,
+    /// The inner classes, by each name.
+    inner: FxHashMap<&'static str, Vec<&'static Members>>,
 }
 
 impl MemberIndex {
@@ -94,6 +119,9 @@ impl MemberIndex {
                 Names::Are(names) => {
                     for name in names {
                         self.named.entry(name).or_default().push(member);
+                        if member.kind == Kind::Class {
+                            self.inner.entry(name).or_default().push(member);
+                        }
                     }
                 }
                 Names::Start(_) | Names::Match(_) => self.matched.push(member),
@@ -103,27 +131,35 @@ impl MemberIndex {
 
     /// Check whether a framework reads or calls a definition of a module, as a member of its class.
     pub(super) fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
+        let Some(class) = context.class_name(definition, module) else {
+            return false;
+        };
         let name = definition.name.as_str();
         let named = self.named.get(name).into_iter().flatten();
         let matched = self
             .matched
             .iter()
             .filter(|member| member.names.matches(name));
-        let mut members = named
-            .chain(matched)
-            .filter(|member| member.kind == definition.kind)
-            .peekable();
-        if members.peek().is_none() {
-            return false;
-        }
-        let Some(class) = context.class_name(definition, module) else {
-            return false;
-        };
-        members.any(|member| {
+        let inherited = |member: &&Members, class: &str| {
             member
                 .bases
                 .iter()
-                .any(|base| base.of(context, module, class))
-        })
+                .any(|base| base.inherited(context, module, class))
+        };
+        if named
+            .chain(matched)
+            .any(|member| member.kind == definition.kind && inherited(member, class))
+        {
+            return true;
+        }
+        // An attribute of an inner class that the outer class reads, such as an option of `Meta`.
+        definition.kind == Kind::Attribute
+            && class.rsplit_once('.').is_some_and(|(outer, inner)| {
+                self.inner
+                    .get(inner)
+                    .into_iter()
+                    .flatten()
+                    .any(|member| inherited(member, outer))
+            })
     }
 }
