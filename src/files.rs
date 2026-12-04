@@ -15,6 +15,7 @@ use crate::ignores::{IgnoreComment, find_ignore_comments};
 use crate::models::{Finding, Rule};
 use crate::positions::{SourcePositions, to_u32};
 use crate::references::{Binding, Hints, Index, References, walk_module};
+use crate::reveals::{RevealComment, find_reveal_comments};
 
 /// The encoding declaration of a module (PEP 263), on one of its first two lines.
 static CODING: LazyLock<Regex> = LazyLock::new(|| {
@@ -34,6 +35,10 @@ pub(crate) struct FileFacts {
     pub ignore_comments: Vec<IgnoreComment>,
     /// The findings about the ignore comments of the file, which they can ignore themselves.
     pub ignore_findings: Vec<Finding>,
+    /// The reveal comments of the file that parse.
+    pub reveal_comments: Vec<RevealComment>,
+    /// The findings about the reveal comments of the file that do not parse.
+    pub reveal_findings: Vec<Finding>,
     /// The names that the file gives out from its `__getattr__`, each with the imports of it.
     pub lazy: FxHashMap<String, Vec<Binding>>,
     /// Whether the file is run as a script: it checks `if __name__ == "__main__":` at its top level.
@@ -69,6 +74,8 @@ pub(crate) fn analyze_file(path: &Arc<Path>) -> Result<FileFacts, Finding> {
     let (definitions, references, hints) = walk_module(parsed.syntax(), &positions);
     let (ignore_comments, ignore_findings) =
         find_ignore_comments(&text, parsed.tokens(), &positions, path);
+    let (reveal_comments, reveal_findings) =
+        find_reveal_comments(&text, parsed.tokens(), &positions, path);
     let lazy = lazy_imports(&parsed, &positions, &definitions, &references);
     Ok(FileFacts {
         definitions,
@@ -76,6 +83,8 @@ pub(crate) fn analyze_file(path: &Arc<Path>) -> Result<FileFacts, Finding> {
         hints,
         ignore_comments,
         ignore_findings,
+        reveal_comments,
+        reveal_findings,
         lazy,
         is_script: is_script(parsed.syntax()),
     })

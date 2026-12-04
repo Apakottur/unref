@@ -205,6 +205,8 @@ pub(crate) struct FrameworkRules<'a> {
     context: Context<'a>,
     /// The rules of each framework that applies, in the order of `Framework::ALL`.
     rules: Vec<Box<dyn Rules>>,
+    /// The framework of each of the rules.
+    frameworks: Vec<Framework>,
     /// The members that the frameworks that apply read or call by their names.
     members: MemberIndex,
     /// The decorators that register what they decorate with the frameworks that apply.
@@ -229,11 +231,14 @@ impl<'a> FrameworkRules<'a> {
             fixtures: OnceCell::new(),
             returning_functions: OnceCell::new(),
         };
-        let mut rules: Vec<Box<dyn Rules>> = Framework::ALL
+        let enabled: Vec<Framework> = Framework::ALL
             .iter()
             .copied()
             .filter(|framework| frameworks.contains(framework))
-            .map(|framework| make(framework, &context, settings))
+            .collect();
+        let mut rules: Vec<Box<dyn Rules>> = enabled
+            .iter()
+            .map(|&framework| make(framework, &context, settings))
             .collect();
         if !rules.is_empty() {
             // One pass over the definitions serves every framework.
@@ -265,26 +270,30 @@ impl<'a> FrameworkRules<'a> {
         }
         let mut members = MemberIndex::default();
         let mut decorators = DecoratorIndex::default();
-        for framework in &rules {
-            members.add(framework.members());
-            decorators.add(framework.decorators());
+        for (framework, rules) in enabled.iter().zip(&rules) {
+            members.add(*framework, rules.members());
+            decorators.add(*framework, rules.decorators());
         }
         Self {
             context,
             rules,
+            frameworks: enabled,
             members,
             decorators,
         }
     }
 
-    /// Check whether a framework finds, calls or reads a definition of a module by itself.
-    pub(crate) fn uses(&self, definition: &Definition, module: usize) -> bool {
-        self.members.uses(&self.context, definition, module)
-            || self.decorators.uses(&self.context, definition, module)
-            || self
-                .rules
-                .iter()
-                .any(|framework| framework.uses(&self.context, definition, module))
+    /// Get the first framework that finds, calls or reads a definition of a module by itself.
+    pub(crate) fn user(&self, definition: &Definition, module: usize) -> Option<Framework> {
+        self.members
+            .user(&self.context, definition, module)
+            .or_else(|| self.decorators.user(&self.context, definition, module))
+            .or_else(|| {
+                self.rules
+                    .iter()
+                    .position(|framework| framework.uses(&self.context, definition, module))
+                    .map(|index| self.frameworks[index])
+            })
     }
 
     /// Get the TypedDicts that the frameworks read whole, as `Rules::typed_dict_reads` gets them.
