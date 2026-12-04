@@ -21,6 +21,7 @@ use rustc_hash::FxHashSet;
 use crate::definitions::{Definition, Kind};
 use crate::references::ConfigObject;
 
+use super::members::{Base, Members, Names};
 use super::registries::{Instances, Registry};
 use super::{Call, Context, HTTP_METHODS, Rules, Settings, is_top_level, is_uppercase};
 
@@ -125,6 +126,15 @@ pub(super) const FLASK_VIEW_ATTRIBUTES: [&str; 4] = [
     "decorators",
     "init_every_request",
 ];
+/// The members of the views that Flask calls and reads.
+const FLASK_MEMBERS: &[Members] = &[
+    Members::methods(Names::Are(&HTTP_METHODS), &[Base::Is(&[FLASK_METHOD_VIEW])]),
+    Members::methods(Names::Are(&["dispatch_request"]), &[Base::Is(&FLASK_VIEWS)]),
+    Members::attributes(
+        Names::Are(&FLASK_VIEW_ATTRIBUTES),
+        &[Base::Is(&FLASK_VIEWS)],
+    ),
+];
 
 /// The rules of Flask.
 pub(super) struct Flask {
@@ -179,26 +189,12 @@ impl Rules for Flask {
         self.config_objects(context);
     }
 
+    fn members(&self) -> &'static [Members] {
+        FLASK_MEMBERS
+    }
+
     /// Check whether Flask calls a definition by itself.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
-        if definition.kind == Kind::Method
-            && let Some(class) = context.class_name(definition, module)
-        {
-            let name = definition.name.as_str();
-            if (HTTP_METHODS.contains(&name)
-                && context.inherits(module, class, &[FLASK_METHOD_VIEW]))
-                || (name == "dispatch_request" && context.inherits(module, class, &FLASK_VIEWS))
-            {
-                return true;
-            }
-        }
-        if definition.kind == Kind::Attribute
-            && FLASK_VIEW_ATTRIBUTES.contains(&definition.name.as_str())
-            && let Some(class) = context.class_name(definition, module)
-            && context.inherits(module, class, &FLASK_VIEWS)
-        {
-            return true;
-        }
         if definition.kind == Kind::Class
             && self
                 .config_classes
