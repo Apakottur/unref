@@ -137,7 +137,7 @@ pub(super) struct Fixtures {
     fixtures: Vec<(usize, Index)>,
     /// The parameters of the tests and the fixtures that are named as a fixture, each by its module,
     /// its function, and its name.
-    parameters: Vec<(usize, Index, String)>,
+    parameters: FxHashSet<(usize, Index, String)>,
 }
 
 impl Fixtures {
@@ -161,13 +161,13 @@ impl Fixtures {
                 }
             }
         }
-        let mut parameters = Vec::new();
+        let mut parameters = FxHashSet::default();
         for (module, file) in context.files.iter().enumerate() {
             for (function, name) in &file.hints.parameters {
                 if names.contains(name.as_str())
                     && tests_and_fixtures.contains(&(module, *function))
                 {
-                    parameters.push((module, *function, name.clone()));
+                    parameters.insert((module, *function, name.clone()));
                 }
             }
         }
@@ -176,33 +176,32 @@ impl Fixtures {
             parameters,
         }
     }
-}
 
-/// Find the parameters that pytest passes an instance to: those of a test or a fixture that are named
-/// as a fixture that returns or yields a call that `makes` tells makes one, given the module it is in.
-pub(super) fn fixture_parameters(
-    context: &Context,
-    makes: impl Fn(usize, &str) -> bool,
-) -> FxHashSet<(usize, Index, String)> {
-    let Fixtures {
-        fixtures,
-        parameters,
-    } = context.fixtures();
-    let mut names: FxHashSet<&str> = FxHashSet::default();
-    for &(module, index) in fixtures {
-        let file = &context.files[module];
-        if file
-            .hints
-            .returned_calls
-            .get(&index)
-            .is_some_and(|calls| calls.iter().any(|call| makes(module, call)))
-        {
-            names.insert(&file.definitions[index.get()].name);
+    /// Get the names of the fixtures that return or yield a call that `makes` tells makes an
+    /// instance, given the module it is in.
+    pub(super) fn returning(
+        &self,
+        context: &Context,
+        makes: impl Fn(usize, &str) -> bool,
+    ) -> FxHashSet<String> {
+        let mut names = FxHashSet::default();
+        for &(module, index) in &self.fixtures {
+            let file = &context.files[module];
+            if file
+                .hints
+                .returned_calls
+                .get(&index)
+                .is_some_and(|calls| calls.iter().any(|call| makes(module, call)))
+            {
+                names.insert(file.definitions[index.get()].name.clone());
+            }
         }
+        names
     }
-    parameters
-        .iter()
-        .filter(|(_, _, name)| names.contains(name.as_str()))
-        .cloned()
-        .collect()
+
+    /// Check whether pytest passes a fixture to a parameter of a function of a module, by its name.
+    pub(super) fn passes(&self, module: usize, function: Index, name: &str) -> bool {
+        self.parameters
+            .contains(&(module, function, name.to_string()))
+    }
 }

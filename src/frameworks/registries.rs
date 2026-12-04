@@ -8,12 +8,13 @@
 //! annotated as one, or that pytest passes a fixture to that returns or yields one; `self` in a method
 //! of a subclass of one; and the names that stand for one, such as `current_app`.
 
-use rustc_hash::FxHashSet;
+use std::cell::OnceCell;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::definitions::{Definition, Kind};
 use crate::references::{Index, Owner};
 
-use super::pytest::fixture_parameters;
 use super::{Call, Context, has_any, is_top_level};
 
 /// The instances of some classes, such as the applications of a web framework.
@@ -36,35 +37,27 @@ impl Instances {
 }
 
 /// The instances of some classes, whose decorators register what they decorate with a framework.
+///
+/// The variables at the top level are learned in the pass over the definitions. A local variable or a
+/// parameter is checked only when a decorator is a method of it, which is rare, so the project is not
+/// searched for them all.
 pub(super) struct Registry {
     /// The classes, by their dotted names.
     classes: &'static [&'static str],
-    /// The factories of instances, by their dotted names.
-    factories: FxHashSet<String>,
     pub instances: Instances,
+    /// The fixtures of pytest that return or yield an instance, by their names, which are found once,
+    /// when a parameter is first checked.
+    fixtures: OnceCell<FxHashSet<String>>,
 }
 
 impl Registry {
-    /// Find the instances of the given classes, by their dotted names, besides the variables at the
-    /// top level of a module, which `variable_call` learns, with those that the given dotted names
-    /// stand for.
-    pub(super) fn new(context: &Context, classes: &'static [&'static str], named: &[&str]) -> Self {
-        let factories = context.factories(classes, None);
-        let makes = |module, call: &str| {
-            context.resolves_to(module, call, classes)
-                || context.calls_any(module, call, &factories)
-        };
-        let mut instances = Instances::named(named);
-        instances.locals = context.local_calls(makes);
-        instances
-            .locals
-            .extend(context.annotated_parameters(classes));
-        instances.locals.extend(fixture_parameters(context, makes));
-        instances.locals.extend(selves(context, classes));
+    /// Make the registry of the instances of the given classes, by their dotted names, with those
+    /// that the given dotted names stand for.
+    pub(super) fn new(classes: &'static [&'static str], named: &[&str]) -> Self {
         Self {
             classes,
-            factories,
-            instances,
+            instances: Instances::named(named),
+            fixtures: OnceCell::new(),
         }
     }
 
@@ -77,13 +70,87 @@ impl Registry {
         variable: &Definition,
         call: &Call,
     ) -> bool {
-        let is_instance = has_any(call.resolved(context, module), self.classes)
-            || context.calls_any(module, call.written, &self.factories);
+        let resolved = call.resolved(context, module);
+        let is_instance = has_any(resolved, self.classes)
+            || self.is_factory(context, module, call.written, resolved.iter());
         if is_instance {
             let dotted = context.dotted_name(module, &variable.qualified_name);
             self.instances.variables.insert(dotted);
         }
         is_instance
+    }
+
+    /// Check whether a call of a module makes an instance: it calls one of the classes, or a factory.
+    fn makes(&self, context: &Context, module: usize, call: &str) -> bool {
+        let resolved = context.hierarchy.resolve(module, call);
+        has_any(&resolved, self.classes) || self.is_factory(context, module, call, resolved.iter())
+    }
+
+    /// Check whether a call of a module, with the dotted names that it resolves to, calls a factory: a
+    /// function at the top level of a module of the project that returns or yields an instance of one
+    /// of the classes, or a local variable that is set to one.
+    fn is_factory<'n>(
+        &self,
+        context: &Context,
+        module: usize,
+        call: &str,
+        resolved: impl Iterator<Item = &'n String>,
+    ) -> bool {
+        let functions = context.returning_functions();
+        functions
+            .get(&context.dotted_name(module, call))
+            .into_iter()
+            .chain(resolved.filter_map(|name| functions.get(name)))
+            .any(|&(other, function)| {
+                context.files[other].hints.returned_calls[&function]
+                    .iter()
+                    .any(|returned| context.resolves_to(other, returned, self.classes))
+            })
+    }
+
+    /// Check whether a local variable or a parameter of a function of a module is an instance: it is
+    /// set to one, annotated as one, passed one by pytest as a fixture, or `self` in a method of a
+    /// subclass of one of the classes.
+    fn is_local(&self, context: &Context, module: usize, function: Index, name: &str) -> bool {
+        let file = &context.files[module];
+        let key = (function, name.to_string());
+        if self
+            .instances
+            .locals
+            .contains(&(module, function, key.1.clone()))
+        {
+            return true;
+        }
+        if let Some(calls) = file.hints.local_calls.get(&key)
+            && calls.iter().any(|call| self.makes(context, module, call))
+        {
+            return true;
+        }
+        if let Some(annotation) = file.hints.annotated_parameters.get(&key)
+            && context.resolves_to(module, annotation, self.classes)
+        {
+            return true;
+        }
+        if !file.hints.parameters.contains(&key) {
+            return false;
+        }
+        let definition = &file.definitions[function.get()];
+        if name == "self"
+            && definition.kind == Kind::Method
+            && context
+                .class_name(definition, module)
+                .is_some_and(|class| context.inherits(module, class, self.classes))
+        {
+            return true;
+        }
+        self.fixtures
+            .get_or_init(|| {
+                context
+                    .fixtures()
+                    .returning(context, |other, call| self.makes(context, other, call))
+            })
+            .contains(name)
+            && context.fixtures().passes(module, function, name)
     }
 
     /// Check whether a definition is a function that a decorator of an instance registers, with a
@@ -95,7 +162,7 @@ impl Registry {
         module: usize,
         methods: &[&[&str]],
     ) -> bool {
-        context.registers(definition, module, &self.instances, methods)
+        definition.kind.is_function() && self.decorated_by(context, definition, module, methods)
     }
 
     /// Check whether a definition, a function or a class, has a decorator of an instance, with a
@@ -107,14 +174,20 @@ impl Registry {
         module: usize,
         methods: &[&[&str]],
     ) -> bool {
-        context.decorated_by(definition, module, &self.instances, methods)
+        context.decorated_by(
+            definition,
+            module,
+            &self.instances.variables,
+            &|function, name| self.is_local(context, module, function, name),
+            methods,
+        )
     }
 
     /// Check whether a name, as it is written in a function of a module or at its top level, is an
     /// instance.
     pub(super) fn holds(&self, context: &Context, module: usize, owner: Owner, name: &str) -> bool {
-        let Instances { variables, locals } = &self.instances;
-        owner.is_some_and(|function| locals.contains(&(module, function, name.to_string())))
+        let variables = &self.instances.variables;
+        owner.is_some_and(|function| self.is_local(context, module, function, name))
             || variables.contains(&context.dotted_name(module, name))
             || context
                 .hierarchy
@@ -124,25 +197,23 @@ impl Registry {
     }
 }
 
-/// Find the `self` parameters of the methods of the subclasses of the given classes, by their dotted
-/// names.
-fn selves(context: &Context, classes: &[&str]) -> FxHashSet<(usize, Index, String)> {
-    let mut selves = FxHashSet::default();
+/// Find the functions at the top level of the modules of the project that return or yield the result
+/// of a call, or a local variable that is set to one, by their dotted names, each with its module and
+/// its index.
+pub(super) fn returning_functions(context: &Context) -> FxHashMap<String, (usize, Index)> {
+    let mut functions = FxHashMap::default();
     for (module, file) in context.files.iter().enumerate() {
-        for (index, definition) in file.definitions.iter().enumerate() {
-            let index = Index::new(index);
-            let receiver = (index, "self".to_string());
-            if definition.kind == Kind::Method
-                && file.hints.parameters.contains(&receiver)
-                && context
-                    .class_name(definition, module)
-                    .is_some_and(|class| context.inherits(module, class, classes))
-            {
-                selves.insert((module, receiver.0, receiver.1));
+        for &index in file.hints.returned_calls.keys() {
+            let definition = &file.definitions[index.get()];
+            if definition.kind == Kind::Function && is_top_level(definition) {
+                functions.insert(
+                    context.dotted_name(module, &definition.name),
+                    (module, index),
+                );
             }
         }
     }
-    selves
+    functions
 }
 
 impl Context<'_> {
@@ -155,16 +226,30 @@ impl Context<'_> {
         instances: &Instances,
         methods: &[&[&str]],
     ) -> bool {
-        definition.kind.is_function() && self.decorated_by(definition, module, instances, methods)
+        definition.kind.is_function()
+            && self.decorated_by(
+                definition,
+                module,
+                &instances.variables,
+                &|function, name| {
+                    instances
+                        .locals
+                        .contains(&(module, function, name.to_string()))
+                },
+                methods,
+            )
     }
 
-    /// Check whether a definition, a function or a class, has a decorator that is a method of one of
-    /// the given instances, with a method of one of the given lists.
+    /// Check whether a definition, a function or a class, has a decorator that is a method of an
+    /// instance, with a method of one of the given lists: of a variable at the top level, by its
+    /// dotted name, or of a local variable or a parameter of the function that it is in, which
+    /// `is_local` tells given the function and its name.
     fn decorated_by(
         &self,
         definition: &Definition,
         module: usize,
-        instances: &Instances,
+        variables: &FxHashSet<String>,
+        is_local: &dyn Fn(Index, &str) -> bool,
         methods: &[&[&str]],
     ) -> bool {
         // Check the instance that a decorator is a method of, such as `app` for `app.route`. A method
@@ -180,11 +265,7 @@ impl Context<'_> {
             // A local variable or a parameter of the function that the definition is in hides a name
             // of the module, so it is looked for as it is written.
             if let Some(function) = definition.owner
-                && any_instance(decorator, &|instance| {
-                    instances
-                        .locals
-                        .contains(&(module, function, instance.to_string()))
-                })
+                && any_instance(decorator, &|instance| is_local(function, instance))
             {
                 return true;
             }
@@ -198,9 +279,7 @@ impl Context<'_> {
                     .get(&(function, root.to_string()))
                 && self.pattern_modules(module, pattern).any(|matched| {
                     any_instance(rest, &|instance| {
-                        instances
-                            .variables
-                            .contains(&self.dotted_name(matched, instance))
+                        variables.contains(&self.dotted_name(matched, instance))
                     })
                 })
             {
@@ -210,11 +289,9 @@ impl Context<'_> {
                 // An instance of the module itself is left as it is written, and is named by its
                 // module.
                 let registered = any_instance(name, &|instance| {
-                    instances.variables.contains(instance)
+                    variables.contains(instance)
                         || (name == decorator
-                            && instances
-                                .variables
-                                .contains(&self.dotted_name(module, instance)))
+                            && variables.contains(&self.dotted_name(module, instance)))
                 });
                 if registered {
                     return true;
@@ -255,20 +332,6 @@ impl Context<'_> {
                 return groups;
             }
         }
-    }
-
-    /// Find the parameters of the functions of the project that are annotated with one of the given
-    /// classes, or with a subclass of one of them, given by their dotted names.
-    fn annotated_parameters(&self, classes: &[&str]) -> FxHashSet<(usize, Index, String)> {
-        let mut parameters = FxHashSet::default();
-        for (module, file) in self.files.iter().enumerate() {
-            for ((function, name), annotation) in &file.hints.annotated_parameters {
-                if self.hierarchy.resolves_to(module, annotation, classes) {
-                    parameters.insert((module, *function, name.clone()));
-                }
-            }
-        }
-        parameters
     }
 
     /// Find the local variables of the functions of the project that are set to an instance of one of

@@ -49,9 +49,9 @@ pub(super) struct Celery {
 }
 
 impl Rules for Celery {
-    fn new(context: &Context, _settings: &Settings) -> Self {
+    fn new(_context: &Context, _settings: &Settings) -> Self {
         Self {
-            apps: Registry::new(context, &CELERY_APPS, &CELERY_CURRENT_APP),
+            apps: Registry::new(&CELERY_APPS, &CELERY_CURRENT_APP),
         }
     }
 

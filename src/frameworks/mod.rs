@@ -34,13 +34,13 @@ mod unittest;
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::classes::ClassHierarchy;
 use crate::definitions::{Definition, Kind};
 use crate::models::Framework;
 use crate::modules::ModuleName;
-use crate::references::{Hints, ModulePattern, Owner, References};
+use crate::references::{Hints, Index, ModulePattern, Owner, References};
 use crate::resolver::Names;
 
 /// The HTTP methods, which name methods of FastAPI's applications and routers, of Flask's
@@ -97,6 +97,9 @@ pub(crate) struct Context<'a> {
     hierarchy: &'a ClassHierarchy,
     /// The fixtures of pytest, which are found once, when a framework first asks for them.
     fixtures: OnceCell<pytest::Fixtures>,
+    /// The functions at the top level that return or yield the result of a call, which are found
+    /// once, when a framework first asks for them.
+    returning_functions: OnceCell<FxHashMap<String, (usize, Index)>>,
 }
 
 /// The rules of one framework.
@@ -201,6 +204,7 @@ impl<'a> FrameworkRules<'a> {
             root_names,
             hierarchy,
             fixtures: OnceCell::new(),
+            returning_functions: OnceCell::new(),
         };
         let mut rules: Vec<Box<dyn Rules>> = Framework::ALL
             .iter()
@@ -268,6 +272,13 @@ impl<'a> Context<'a> {
     /// Get the fixtures of pytest.
     fn fixtures(&self) -> &pytest::Fixtures {
         self.fixtures.get_or_init(|| pytest::Fixtures::new(self))
+    }
+
+    /// Get the functions at the top level that return or yield the result of a call, by their
+    /// dotted names, each with its module and its index.
+    fn returning_functions(&self) -> &FxHashMap<String, (usize, Index)> {
+        self.returning_functions
+            .get_or_init(|| registries::returning_functions(self))
     }
 
     /// Get the file of a module.

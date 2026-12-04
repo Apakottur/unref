@@ -443,7 +443,7 @@ impl Rules for Django {
             context,
             settings.django_setting_files,
             settings.django_setting_modules,
-            Registry::new(context, &DJANGO_LIBRARIES, &[]),
+            Registry::new(&DJANGO_LIBRARIES, &[]),
         )
     }
 

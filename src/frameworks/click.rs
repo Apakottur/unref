@@ -42,9 +42,9 @@ pub(super) struct Click {
 }
 
 impl Rules for Click {
-    fn new(context: &Context, _settings: &Settings) -> Self {
+    fn new(_context: &Context, _settings: &Settings) -> Self {
         Self {
-            groups: Registry::new(context, &CLICK_GROUPS, &[]),
+            groups: Registry::new(&CLICK_GROUPS, &[]),
         }
     }
 

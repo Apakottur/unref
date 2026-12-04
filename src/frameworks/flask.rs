@@ -145,8 +145,8 @@ pub(super) struct Flask {
 impl Rules for Flask {
     fn new(context: &Context, _settings: &Settings) -> Self {
         Self {
-            apps: Registry::new(context, &FLASK_APPS, &FLASK_CURRENT_APP),
-            groups: Registry::new(context, &FLASK_GROUPS, &[]),
+            apps: Registry::new(&FLASK_APPS, &FLASK_CURRENT_APP),
+            groups: Registry::new(&FLASK_GROUPS, &[]),
             factories: context.factories(&FLASK_APPLICATIONS, Some(&FLASK_FACTORIES)),
             signals: Instances::named(&FLASK_SIGNALS),
             config_classes: FxHashSet::default(),

@@ -18,9 +18,9 @@ pub(super) struct Typer {
 }
 
 impl Rules for Typer {
-    fn new(context: &Context, _settings: &Settings) -> Self {
+    fn new(_context: &Context, _settings: &Settings) -> Self {
         Self {
-            apps: Registry::new(context, &TYPER_APPS, &[]),
+            apps: Registry::new(&TYPER_APPS, &[]),
         }
     }
 

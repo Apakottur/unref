@@ -51,9 +51,9 @@ pub(super) struct Fastapi {
 }
 
 impl Rules for Fastapi {
-    fn new(context: &Context, _settings: &Settings) -> Self {
+    fn new(_context: &Context, _settings: &Settings) -> Self {
         Self {
-            routers: Registry::new(context, &FASTAPI_ROUTERS, &[]),
+            routers: Registry::new(&FASTAPI_ROUTERS, &[]),
             route_classes: FxHashSet::default(),
         }
     }

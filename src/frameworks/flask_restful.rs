@@ -52,9 +52,9 @@ pub(super) struct FlaskRestful {
 }
 
 impl Rules for FlaskRestful {
-    fn new(context: &Context, _settings: &Settings) -> Self {
+    fn new(_context: &Context, _settings: &Settings) -> Self {
         Self {
-            apis: Registry::new(context, &RESTFUL_APIS, &[]),
+            apis: Registry::new(&RESTFUL_APIS, &[]),
             namespaces: Vec::new(),
         }
     }
