@@ -48,6 +48,7 @@ frameworks! {
     Click => "click",
     Typer => "typer",
     Strawberry => "strawberry",
+    ZopeInterface => "zope-interface",
 }
 
 impl Framework {

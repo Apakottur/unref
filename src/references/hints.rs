@@ -7,7 +7,7 @@ use ruff_python_ast::{self as ast, Expr, Stmt};
 use crate::definitions::{Unwrap, annotation_element_names, annotation_names, dotted_name};
 
 use super::dynamic_imports::string_pattern;
-use super::{ClassString, ConfigObject, ScopeKind, Walker, WholeRead};
+use super::{ClassString, ConfigObject, Implementer, Index, ScopeKind, Walker, WholeRead};
 
 /// The methods of a mapping that read every key.
 const WHOLE_METHODS: [&str; 3] = ["items", "keys", "values"];
@@ -42,6 +42,11 @@ const METHOD_ARGUMENT: &str = "method";
 /// A hint for frameworks: the class of Pydantic that validates a type given to it, whose TypedDicts the
 /// rules of Pydantic, in `frameworks/pydantic.rs`, read whole.
 const TYPE_ADAPTER: &str = "TypeAdapter";
+/// A hint for frameworks: the last names of the class decorators and of the functions that declare
+/// the interfaces of zope.interface that a class implements or provides, which the rules of
+/// zope.interface, in `frameworks/zope_interface.rs`, check what each call resolves to.
+const INTERFACE_DECORATORS: [&str; 3] = ["implementer", "implementer_only", "provider"];
+const INTERFACE_FUNCTIONS: [&str; 2] = ["classImplements", "classImplementsOnly"];
 
 impl Walker<'_, '_> {
     /// Add a call of a function or method whose string arguments frameworks read, with its leading
@@ -172,6 +177,36 @@ impl Walker<'_, '_> {
             && !types.is_empty()
         {
             self.hints.type_adapters.insert((self.owner, called, types));
+        }
+    }
+
+    /// Add the decorators of a class that can declare the interfaces that it implements or provides,
+    /// such as `@implementer(IClock)`.
+    pub(super) fn add_interface_decorators(&mut self, class: Index, decorators: &[ast::Decorator]) {
+        for decorator in decorators {
+            if let Expr::Call(call) = &decorator.expression
+                && let Some((called, interfaces)) = interface_call(call, &INTERFACE_DECORATORS)
+            {
+                (self.hints.interface_declarations).insert((
+                    Implementer::Decorated(class),
+                    called,
+                    interfaces,
+                ));
+            }
+        }
+    }
+
+    /// Add a call at the top level of the module that can declare the interfaces that a class
+    /// implements, such as `classImplements(Clock, IClock)`.
+    pub(super) fn add_interface_call(&mut self, call: &ast::ExprCall) {
+        if self.owner.is_some() {
+            return;
+        }
+        if let Some((called, mut names)) = interface_call(call, &INTERFACE_FUNCTIONS)
+            && names.len() > 1
+        {
+            let class = names.remove(0);
+            (self.hints.interface_declarations).insert((Implementer::Named(class), called, names));
         }
     }
 
@@ -358,6 +393,27 @@ impl Walker<'_, '_> {
                 .insert((self.owner, literal.value.to_str().to_string()));
         }
     }
+}
+
+/// Get the dotted name of what a call calls as it is written, and the dotted names of its positional
+/// arguments, if it calls a name whose last part is one of the given ones and has no other arguments.
+fn interface_call(call: &ast::ExprCall, last_names: &[&str]) -> Option<(String, Vec<String>)> {
+    let last = match &*call.func {
+        Expr::Name(name) => name.id.as_str(),
+        Expr::Attribute(attribute) => attribute.attr.as_str(),
+        _ => return None,
+    };
+    if !last_names.contains(&last) || !call.arguments.keywords.is_empty() {
+        return None;
+    }
+    let called = dotted_name(&call.func, Unwrap::Call)?;
+    let names = call
+        .arguments
+        .args
+        .iter()
+        .map(|argument| dotted_name(argument, Unwrap::Subscript))
+        .collect::<Option<Vec<_>>>()?;
+    Some((called, names))
 }
 
 /// Collect the string literals of a value and of the tuples, lists, sets and dicts in it.

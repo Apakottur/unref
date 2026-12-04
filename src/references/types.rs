@@ -284,6 +284,20 @@ pub(crate) struct Hints {
     /// and of their elements as they are written, as `annotation_names` and `annotation_element_names`
     /// get them.
     pub type_adapters: FxHashSet<(Owner, String, Vec<String>)>,
+    /// The calls that can declare the interfaces of zope.interface that a class implements or
+    /// provides, each with the class, the dotted name of what it calls as it is written, such as
+    /// `implementer`, and the dotted names of the interfaces as they are written.
+    pub interface_declarations: FxHashSet<(Implementer, String, Vec<String>)>,
+}
+
+/// The class that a call can declare interfaces of zope.interface for.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Implementer {
+    /// The class that the call decorates, such as `@implementer(IClock)`.
+    Decorated(Index),
+    /// The class that the call names first, as it is written, such as `Clock` in
+    /// `classImplements(Clock, IClock)` at the top level of the module.
+    Named(String),
 }
 
 /// A string of a class body that names a member, with where it is written.

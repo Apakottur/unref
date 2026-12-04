@@ -32,6 +32,7 @@ mod stdlib;
 mod strawberry;
 mod typer;
 mod unittest;
+mod zope_interface;
 
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
@@ -180,6 +181,7 @@ fn make(framework: Framework, context: &Context, settings: &Settings) -> Box<dyn
         Framework::Click => Box::new(click::Click::new(context, settings)),
         Framework::Typer => Box::new(typer::Typer::new(context, settings)),
         Framework::Strawberry => Box::new(strawberry::Strawberry::new(context, settings)),
+        Framework::ZopeInterface => Box::new(zope_interface::ZopeInterface::new(context, settings)),
     }
 }
 

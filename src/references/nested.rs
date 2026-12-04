@@ -275,6 +275,7 @@ impl<'a> Walker<'_, '_> {
         class_scope.class = Some(first);
         class_scope.outer = Some(self.reads_target(self.scope));
         self.definitions.push(definition);
+        self.add_interface_decorators(first, &class.decorator_list);
 
         let (scope, binder) = (self.scope, self.binder);
         self.binder = self.push_scope(class_scope);
