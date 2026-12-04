@@ -9,6 +9,7 @@ use crate::definitions::{Definition, Kind};
 
 use crate::references::Owner;
 
+use super::decorators::Decorators;
 use super::members::{Dotted, Members, Names};
 use super::{Context, Rules, Settings};
 
@@ -56,6 +57,10 @@ const PYDANTIC_MEMBERS: &[Members] = &[
     Members::inner(&["Config"], &[Dotted::Is(&PYDANTIC_MODELS)]),
 ];
 
+/// The decorators that register a method with Pydantic, in a model or a Pydantic dataclass.
+const PYDANTIC_METHOD_DECORATORS: &[Decorators] =
+    &[Decorators::methods(Dotted::Is(&PYDANTIC_DECORATORS))];
+
 /// The rules of Pydantic.
 pub(super) struct Pydantic;
 
@@ -68,29 +73,18 @@ impl Rules for Pydantic {
         PYDANTIC_MEMBERS
     }
 
-    /// Check whether Pydantic calls or reads a definition by itself.
+    fn decorators(&self) -> &'static [Decorators] {
+        PYDANTIC_METHOD_DECORATORS
+    }
+
+    /// Check whether Pydantic reads a definition by itself.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
         let Some(class) = context.class_name(definition, module) else {
             return false;
         };
-        if definition.kind == Kind::Method {
-            // A decorator registers the method with Pydantic, in a model or a Pydantic dataclass.
-            return context.is_decorated(definition, module, &PYDANTIC_DECORATORS);
-        }
-        if definition.kind != Kind::Attribute {
-            return false;
-        }
-
-        // An attribute, which a decorator applied by hand can register as it does a method.
-        if definition
-            .wrapped_by
-            .as_ref()
-            .is_some_and(|decorator| context.resolves_to(module, decorator, &PYDANTIC_DECORATORS))
-        {
-            return true;
-        }
         // A field that is not a private attribute.
-        !definition.name.starts_with('_')
+        definition.kind == Kind::Attribute
+            && !definition.name.starts_with('_')
             && context.is_field(definition, module)
             && is_model(context, module, class)
     }

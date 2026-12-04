@@ -5,6 +5,7 @@
 
 use crate::definitions::{Definition, Kind};
 
+use super::decorators::Decorators;
 use super::members::{Dotted, Members, Names};
 use super::{Context, Rules, Settings, has_any};
 
@@ -206,7 +207,7 @@ const STDLIB_MEMBERS: &[Members] = &[
 ];
 
 /// The decorators that register a function to be called, as `atexit.register` does at exit.
-const REGISTERS: [&str; 1] = ["atexit.register"];
+const REGISTERS: &[Decorators] = &[Decorators::functions(Dotted::Is(&["atexit.register"]))];
 /// The functions that dispatch a call to the functions that their `register` decorates.
 const DISPATCHERS: [&str; 1] = ["functools.singledispatch"];
 /// The exit stacks of `contextlib`, with their methods that keep a function to call when they close.
@@ -226,14 +227,17 @@ impl Rules for Stdlib {
         STDLIB_MEMBERS
     }
 
-    /// Check whether a callable of the standard library keeps a function that it decorates to call it.
+    fn decorators(&self) -> &'static [Decorators] {
+        REGISTERS
+    }
+
+    /// Check whether an object of the standard library keeps a function that it decorates to call it.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
         definition.kind == Kind::Function
-            && (context.is_decorated(definition, module, &REGISTERS)
-                || definition
-                    .decorators
-                    .iter()
-                    .any(|decorator| registers(context, definition, module, decorator)))
+            && definition
+                .decorators
+                .iter()
+                .any(|decorator| registers(context, definition, module, decorator))
     }
 }
 

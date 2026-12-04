@@ -12,6 +12,8 @@ use crate::definitions::{Definition, Kind};
 use crate::models::fnmatch;
 use crate::references::Index;
 
+use super::decorators::Decorators;
+use super::members::Dotted;
 use super::{Context, Rules, Settings, file_name};
 
 const PYTEST_FILES: [&str; 2] = ["test_*.py", "*_test.py"];
@@ -24,6 +26,8 @@ pub(super) const PYTEST_FIXTURES: [&str; 4] = [
     "pytest_asyncio.fixture",
     "pytest_asyncio.plugin.fixture",
 ];
+/// The fixtures, which pytest calls wherever they are.
+const PYTEST_DECORATORS: &[Decorators] = &[Decorators::functions(Dotted::Is(&PYTEST_FIXTURES))];
 /// The functions of a test module that pytest calls, besides the tests.
 const PYTEST_MODULE_FUNCTIONS: [&str; 6] = [
     "setup_module",
@@ -66,6 +70,10 @@ impl Rules for Pytest {
         }
     }
 
+    fn decorators(&self) -> &'static [Decorators] {
+        PYTEST_DECORATORS
+    }
+
     /// Check whether pytest finds and calls a definition by itself.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
         let (kind, name, path) = (
@@ -73,11 +81,8 @@ impl Rules for Pytest {
             definition.name.as_str(),
             context.path(module),
         );
-        // The hooks of a plugin, which can be any module or object that pytest registers, and the
-        // fixtures.
-        if (kind.is_function() && name.starts_with("pytest_"))
-            || context.is_decorated(definition, module, &PYTEST_FIXTURES)
-        {
+        // The hooks of a plugin, which can be any module or object that pytest registers.
+        if kind.is_function() && name.starts_with("pytest_") {
             return true;
         }
         // pytest collects what is at the top level of a module or in a class there, not what is in
@@ -150,12 +155,14 @@ impl Fixtures {
         for (module, file) in context.files.iter().enumerate() {
             for (index, definition) in file.definitions.iter().enumerate() {
                 let index = Index::new(index);
-                if definition.kind.is_function() && pytest.uses(context, definition, module) {
+                if !definition.kind.is_function() {
+                    continue;
+                }
+                let is_fixture = context.is_decorated(definition, module, &PYTEST_FIXTURES);
+                if is_fixture || pytest.uses(context, definition, module) {
                     tests_and_fixtures.insert((module, index));
                 }
-                if definition.kind == Kind::Function
-                    && context.is_decorated(definition, module, &PYTEST_FIXTURES)
-                {
+                if is_fixture && definition.kind == Kind::Function {
                     fixtures.push((module, index));
                     names.insert(&definition.name);
                 }

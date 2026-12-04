@@ -11,6 +11,7 @@ use rustc_hash::FxHashSet;
 
 use crate::definitions::{Definition, Kind};
 
+use super::decorators::Decorators;
 use super::members::Dotted;
 use super::{Call, Context, Rules, Settings};
 
@@ -65,6 +66,9 @@ const SQLALCHEMY_DECORATORS: Dotted = Dotted::Ends(
         ".declared_attr.cascading",
     ],
 );
+
+/// The decorators that register a function or a method with SQLAlchemy.
+const SQLALCHEMY_FUNCTIONS: &[Decorators] = &[Decorators::functions(SQLALCHEMY_DECORATORS)];
 
 /// The rules of SQLAlchemy.
 #[derive(Default)]
@@ -129,14 +133,12 @@ impl Rules for Sqlalchemy {
         self.mapped_classes = mapped_classes(context, &self.classes, &self.made);
     }
 
-    /// Check whether SQLAlchemy maps or calls a definition by itself.
+    fn decorators(&self) -> &'static [Decorators] {
+        SQLALCHEMY_FUNCTIONS
+    }
+
+    /// Check whether SQLAlchemy maps a definition by itself.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
-        if definition.kind.is_function() {
-            return definition
-                .decorators
-                .iter()
-                .any(|decorator| SQLALCHEMY_DECORATORS.resolves(context, module, decorator));
-        }
         let Some(class) = context.class_name(definition, module) else {
             return false;
         };

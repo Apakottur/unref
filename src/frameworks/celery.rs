@@ -6,6 +6,7 @@
 
 use crate::definitions::Definition;
 
+use super::decorators::Decorators;
 use super::members::{Dotted, Members, Names};
 use super::registries::Registry;
 use super::{Call, Context, Rules, Settings};
@@ -44,9 +45,12 @@ const CELERY_MEMBERS: &[Members] = &[Members::methods(
     &[Dotted::Is(&CELERY_TASKS)],
 )];
 
-/// The module of Celery's signals, each of whose `connect` method connects the function it decorates
-/// as a receiver.
-const CELERY_SIGNALS: &str = "celery.signals";
+/// The decorators that register a function: `shared_task`, and the `connect` method of each signal
+/// of `celery.signals`, which connects the function as a receiver.
+const CELERY_DECORATORS: &[Decorators] = &[
+    Decorators::functions(Dotted::Is(&CELERY_SHARED_TASKS)),
+    Decorators::functions(Dotted::Ends("celery.signals", &[".connect"])),
+];
 
 /// The rules of Celery.
 pub(super) struct Celery {
@@ -75,31 +79,13 @@ impl Rules for Celery {
         CELERY_MEMBERS
     }
 
-    /// Check whether Celery runs or calls a definition by itself.
-    fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
-        (definition.kind.is_function()
-            && context.is_decorated(definition, module, &CELERY_SHARED_TASKS))
-            || self
-                .apps
-                .registers(context, definition, module, &[&CELERY_TASK_DECORATORS])
-            || (definition.kind.is_function()
-                && definition
-                    .decorators
-                    .iter()
-                    .any(|decorator| connects_signal(context, module, decorator)))
+    fn decorators(&self) -> &'static [Decorators] {
+        CELERY_DECORATORS
     }
-}
 
-/// Check whether a decorator is the `connect` method of a signal of Celery, such as
-/// `task_prerun.connect`.
-fn connects_signal(context: &Context, module: usize, decorator: &str) -> bool {
-    context
-        .hierarchy
-        .resolve(module, decorator)
-        .iter()
-        .any(|name| {
-            name.strip_prefix(CELERY_SIGNALS)
-                .and_then(|rest| rest.strip_prefix('.')?.strip_suffix(".connect"))
-                .is_some_and(|signal| !signal.contains('.'))
-        })
+    /// Check whether Celery runs a definition by itself.
+    fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
+        self.apps
+            .registers(context, definition, module, &[&CELERY_TASK_DECORATORS])
+    }
 }

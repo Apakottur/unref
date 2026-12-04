@@ -21,6 +21,7 @@ use rustc_hash::FxHashSet;
 use crate::definitions::{Definition, Kind};
 use crate::references::ConfigObject;
 
+use super::decorators::Decorators;
 use super::members::{Dotted, Members, Names};
 use super::registries::{Instances, Registry};
 use super::{Call, Context, HTTP_METHODS, Rules, Settings, is_top_level, is_uppercase};
@@ -142,6 +143,10 @@ const FLASK_MEMBERS: &[Members] = &[
     ),
 ];
 
+/// `after_this_request`, which registers a function to run after the current request.
+const FLASK_FUNCTION_DECORATORS: &[Decorators] =
+    &[Decorators::functions(Dotted::Is(&FLASK_AFTER_THIS_REQUEST))];
+
 /// The rules of Flask.
 pub(super) struct Flask {
     /// The applications and blueprints.
@@ -199,6 +204,10 @@ impl Rules for Flask {
         FLASK_MEMBERS
     }
 
+    fn decorators(&self) -> &'static [Decorators] {
+        FLASK_FUNCTION_DECORATORS
+    }
+
     /// Check whether Flask calls a definition by itself.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
         if definition.kind == Kind::Class
@@ -240,8 +249,6 @@ impl Rules for Flask {
         ) || self
             .groups
             .registers(context, definition, module, &[&FLASK_GROUP_DECORATORS])
-            || (definition.kind.is_function()
-                && context.is_decorated(definition, module, &FLASK_AFTER_THIS_REQUEST))
             || context.registers(
                 definition,
                 module,

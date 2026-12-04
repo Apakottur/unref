@@ -10,6 +10,7 @@
 
 use crate::definitions::{Definition, Kind};
 
+use super::decorators::Decorators;
 use super::members::{Dotted, Members, Names};
 use super::{Context, HTTP_METHODS, Rules, Settings};
 
@@ -91,7 +92,9 @@ const REST_FRAMEWORK_MEMBERS: &[Members] = &[
 
 /// The decorator that registers an extra action of a viewset, as `rest_framework.decorators` gives it
 /// out.
-const ACTIONS: [&str; 1] = ["rest_framework.decorators.action"];
+const ACTIONS: &[Decorators] = &[Decorators::methods(Dotted::Is(&[
+    "rest_framework.decorators.action",
+]))];
 
 /// The rules of Django REST framework.
 pub(super) struct RestFramework;
@@ -103,6 +106,10 @@ impl Rules for RestFramework {
 
     fn members(&self) -> &'static [Members] {
         REST_FRAMEWORK_MEMBERS
+    }
+
+    fn decorators(&self) -> &'static [Decorators] {
+        ACTIONS
     }
 
     /// Check whether Django REST framework reads or calls a definition by itself.
@@ -117,9 +124,8 @@ impl Rules for RestFramework {
                     && context.calls_end(definition, module, REST_FRAMEWORK, &SERIALIZER_FIELDS)
             }
             Kind::Method => {
-                (is_serializer(context, module, class)
-                    && calls_method(context, definition, module, name))
-                    || context.is_decorated(definition, module, &ACTIONS)
+                is_serializer(context, module, class)
+                    && calls_method(context, definition, module, name)
             }
             _ => false,
         }
