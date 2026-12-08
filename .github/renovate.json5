@@ -1,6 +1,9 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
   extends: ["config:recommended"],
+  // The badges are images from Mend.
+  ignorePresets: ["mergeConfidence:age-confidence-badges"],
+  fetchChangeLogs: "off",
   // No Dependency Dashboard issue. The pull request and the log of the Renovate workflow show the updates.
   dependencyDashboard: { enabled: false },
   // A release that is a few days old has had time to be yanked or reported as malicious.
