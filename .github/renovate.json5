@@ -6,6 +6,7 @@
   fetchChangeLogs: "off",
   // No Dependency Dashboard issue. The pull request and the log of the Renovate workflow show the updates.
   dependencyDashboard: { enabled: false },
+  reviewers: ["Apakottur"],
   // A release that is a few days old has had time to be yanked or reported as malicious.
   minimumReleaseAge: "7 days",
   enabledManagers: ["cargo", "pep621", "github-actions", "custom.regex"],
