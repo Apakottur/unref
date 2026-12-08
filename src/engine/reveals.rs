@@ -7,6 +7,7 @@ use std::path::Path;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::frameworks::FrameworkRules;
 use crate::models::{Finding, Rule, fnmatch};
 
 use super::graph::{Read, ReadKind, Reason};
@@ -22,6 +23,7 @@ pub(super) struct Revealer<'a> {
     project: &'a Project,
     graph: &'a Graph<'a>,
     used: &'a [bool],
+    rules: &'a FrameworkRules<'a>,
     /// The definitions that count as used whatever references them, each with why.
     roots: FxHashMap<DefinitionId, Root>,
     /// The definitions that an ignore comment makes used.
@@ -59,6 +61,7 @@ impl<'a> Revealer<'a> {
         project: &'a Project,
         graph: &'a Graph<'a>,
         used: &'a [bool],
+        rules: &'a FrameworkRules<'a>,
         roots: &[(DefinitionId, Root)],
         ignored: &[DefinitionId],
     ) -> Self {
@@ -66,6 +69,7 @@ impl<'a> Revealer<'a> {
             project,
             graph,
             used,
+            rules,
             roots: roots.iter().copied().collect(),
             ignored: ignored.iter().copied().collect(),
             occurrences: RefCell::default(),
@@ -118,10 +122,8 @@ impl<'a> Revealer<'a> {
     fn usages(&self, id: DefinitionId) -> Vec<Usage> {
         let project = self.project;
         let mut usages = Vec::new();
-        if let Some(root) = self.roots.get(&id) {
-            usages.push(Usage::Note(format!("root: {}", root.label())));
-        } else if self.ignored.contains(&id) {
-            usages.push(Usage::Note("root: ignore comment".to_string()));
+        if let Some(root) = self.root(id) {
+            usages.push(Usage::Note(root));
         }
         usages.extend(
             self.graph
@@ -162,12 +164,8 @@ impl<'a> Revealer<'a> {
         let mut lines = Vec::new();
         let mut seen = FxHashSet::default();
         while seen.insert(function) {
-            if let Some(root) = self.roots.get(&function) {
-                lines.push(format!("  <- root: {}", root.label()));
-                break;
-            }
-            if self.ignored.contains(&function) {
-                lines.push("  <- root: ignore comment".to_string());
+            if let Some(root) = self.root(function) {
+                lines.push(format!("  <- {root}"));
                 break;
             }
             match self.graph.reason(function) {
@@ -210,6 +208,21 @@ impl<'a> Revealer<'a> {
             }
         }
         lines
+    }
+
+    /// Tell why a definition is a root, if it is one, naming the framework that uses it.
+    fn root(&self, id: DefinitionId) -> Option<String> {
+        let label = match self.roots.get(&id) {
+            Some(Root::Framework) => {
+                let file = self.project.definition_files[id];
+                let user = self.rules.user(&self.project.definitions[id], file);
+                user.map_or(Root::Framework.label(), |framework| framework.name())
+            }
+            Some(root) => root.label(),
+            None if self.ignored.contains(&id) => "ignore comment",
+            None => return None,
+        };
+        Some(format!("root: {label}"))
     }
 
     /// Find where a read of a definition is written in the code that reads it: the names and

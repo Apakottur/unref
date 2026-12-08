@@ -12,7 +12,7 @@ use crate::definitions::Definition;
 use crate::discover::is_under;
 use crate::frameworks::FrameworkRules;
 use crate::ignores::ignored_codes;
-use crate::models::{Framework, Override, fnmatch};
+use crate::models::{Override, fnmatch};
 use crate::modules::resolve;
 use crate::references::Index;
 
@@ -37,7 +37,7 @@ pub(super) enum Root {
     /// An object that an entry point names.
     EntryPoint,
     /// What a framework finds and calls by itself.
-    Framework(Framework),
+    Framework,
     /// A method that a decorator registers on a name of its class body.
     Registered,
     /// A definition that `used-names` or `used-decorators` matches.
@@ -48,16 +48,16 @@ pub(super) enum Root {
 
 impl Root {
     /// The label of the root, as a revealed definition shows it.
-    pub(super) fn label(self) -> String {
+    pub(super) fn label(self) -> &'static str {
         match self {
-            Root::Dunder => "dunder".to_string(),
-            Root::DummyVariable => "dummy-variable-rgx".to_string(),
-            Root::ExternalMember => "member of a base class outside the project".to_string(),
-            Root::EntryPoint => "entry point".to_string(),
-            Root::Framework(framework) => framework.name().to_string(),
-            Root::Registered => "registered by a decorator of its class".to_string(),
-            Root::Options => "used-names or used-decorators".to_string(),
-            Root::Override => "override".to_string(),
+            Root::Dunder => "dunder",
+            Root::DummyVariable => "dummy-variable-rgx",
+            Root::ExternalMember => "member of a base class outside the project",
+            Root::EntryPoint => "entry point",
+            Root::Framework => "framework",
+            Root::Registered => "registered by a decorator of its class",
+            Root::Options => "used-names or used-decorators",
+            Root::Override => "override",
         }
     }
 }
@@ -124,8 +124,8 @@ pub(super) fn find_roots(
             {
                 Some(Root::EntryPoint)
             // What the frameworks, and classes of the standard library, find and call by themselves.
-            } else if let Some(framework) = rules.user(definition, file) {
-                Some(Root::Framework(framework))
+            } else if rules.uses(definition, file) {
+                Some(Root::Framework)
             } else if registers_on_class_name(definition, &class_names) {
                 Some(Root::Registered)
             // The options of a definition are those of the project, plus those of every override

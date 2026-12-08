@@ -231,7 +231,8 @@ pub(crate) fn find_unused(
     let is_transitive = transitive_definitions(&project, &graph, &unused);
     timings.end("transitive findings");
 
-    let revealer = reveals.then(|| Revealer::new(&project, &graph, &all_used, &kept, &needed));
+    let revealer =
+        reveals.then(|| Revealer::new(&project, &graph, &all_used, &rules, &kept, &needed));
     let mut findings = findings(
         &project,
         &discovered,

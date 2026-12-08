@@ -270,9 +270,9 @@ impl<'a> FrameworkRules<'a> {
         }
         let mut members = MemberIndex::default();
         let mut decorators = DecoratorIndex::default();
-        for (framework, rules) in enabled.iter().zip(&rules) {
-            members.add(*framework, rules.members());
-            decorators.add(*framework, rules.decorators());
+        for framework in &rules {
+            members.add(framework.members());
+            decorators.add(framework.decorators());
         }
         Self {
             context,
@@ -283,17 +283,30 @@ impl<'a> FrameworkRules<'a> {
         }
     }
 
-    /// Get the first framework that finds, calls or reads a definition of a module by itself.
+    /// Check whether a framework finds, calls or reads a definition of a module by itself.
+    pub(crate) fn uses(&self, definition: &Definition, module: usize) -> bool {
+        self.members.uses(&self.context, definition, module)
+            || self.decorators.uses(&self.context, definition, module)
+            || self
+                .rules
+                .iter()
+                .any(|framework| framework.uses(&self.context, definition, module))
+    }
+
+    /// Get the first framework that uses a definition of a module, to reveal it. The tables of each
+    /// framework are tried alone, as the joined ones do not keep the framework of an entry.
     pub(crate) fn user(&self, definition: &Definition, module: usize) -> Option<Framework> {
-        self.members
-            .user(&self.context, definition, module)
-            .or_else(|| self.decorators.user(&self.context, definition, module))
-            .or_else(|| {
-                self.rules
-                    .iter()
-                    .position(|framework| framework.uses(&self.context, definition, module))
-                    .map(|index| self.frameworks[index])
-            })
+        let context = &self.context;
+        let position = self.rules.iter().position(|framework| {
+            let mut members = MemberIndex::default();
+            members.add(framework.members());
+            let mut decorators = DecoratorIndex::default();
+            decorators.add(framework.decorators());
+            members.uses(context, definition, module)
+                || decorators.uses(context, definition, module)
+                || framework.uses(context, definition, module)
+        })?;
+        Some(self.frameworks[position])
     }
 
     /// Get the TypedDicts that the frameworks read whole, as `Rules::typed_dict_reads` gets them.

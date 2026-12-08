@@ -10,8 +10,8 @@ use rustc_hash::FxHashMap;
 
 use crate::definitions::{Definition, Kind};
 
+use super::Context;
 use super::members::Dotted;
-use super::{Context, Framework};
 
 /// Decorators that register the functions or the methods that they decorate.
 pub(super) struct Decorators {
@@ -52,74 +52,57 @@ impl Decorators {
 #[derive(Default)]
 pub(super) struct DecoratorIndex {
     /// The decorators that are given by their dotted names, by each name.
-    named: FxHashMap<&'static str, Vec<(Framework, &'static Decorators)>>,
+    named: FxHashMap<&'static str, Vec<&'static Decorators>>,
     /// The decorators that are given by the ends of their names.
-    ends: Vec<(Framework, &'static Decorators)>,
+    ends: Vec<&'static Decorators>,
 }
 
 impl DecoratorIndex {
     /// Add the decorators of a framework.
-    pub(super) fn add(&mut self, framework: Framework, decorators: &'static [Decorators]) {
+    pub(super) fn add(&mut self, decorators: &'static [Decorators]) {
         for entry in decorators {
             match entry.decorators {
                 Dotted::Is(names) => {
                     for name in names {
-                        self.named.entry(name).or_default().push((framework, entry));
+                        self.named.entry(name).or_default().push(entry);
                     }
                 }
-                Dotted::Ends(..) => self.ends.push((framework, entry)),
+                Dotted::Ends(..) => self.ends.push(entry),
             }
         }
     }
 
-    /// Get the framework whose decorator registers a definition of a module: a function or a method
-    /// that it decorates, or a variable or an attribute that it wraps by hand.
-    pub(super) fn user(
-        &self,
-        context: &Context,
-        definition: &Definition,
-        module: usize,
-    ) -> Option<Framework> {
+    /// Check whether a decorator of a framework registers a definition of a module: a function or a
+    /// method that it decorates, or a variable or an attribute that it wraps by hand.
+    pub(super) fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
         let kind = definition.kind;
         if kind.is_function() {
             definition
                 .decorators
                 .iter()
-                .find_map(|decorator| self.registrar(context, module, decorator, kind))
+                .any(|decorator| self.registers(context, module, decorator, kind))
         } else if matches!(kind, Kind::Variable | Kind::Attribute) {
             definition
                 .wrapped_by
                 .as_ref()
-                .and_then(|decorator| self.registrar(context, module, decorator, kind))
+                .is_some_and(|decorator| self.registers(context, module, decorator, kind))
         } else {
-            None
+            false
         }
     }
 
-    /// Get the framework whose decorator, as it is written in a module, registers a definition of a
-    /// kind.
-    fn registrar(
-        &self,
-        context: &Context,
-        module: usize,
-        decorator: &str,
-        kind: Kind,
-    ) -> Option<Framework> {
+    /// Check whether a decorator, as it is written in a module, registers a definition of a kind.
+    fn registers(&self, context: &Context, module: usize, decorator: &str, kind: Kind) -> bool {
         let names = context.hierarchy.resolve(module, decorator);
-        names
+        names.iter().any(|name| {
+            self.named
+                .get(name.as_str())
+                .into_iter()
+                .flatten()
+                .any(|entry| entry.registers(kind))
+        }) || self
+            .ends
             .iter()
-            .find_map(|name| {
-                self.named
-                    .get(name.as_str())
-                    .into_iter()
-                    .flatten()
-                    .find(|(_, entry)| entry.registers(kind))
-            })
-            .or_else(|| {
-                self.ends
-                    .iter()
-                    .find(|(_, entry)| entry.registers(kind) && entry.decorators.matches(&names))
-            })
-            .map(|(framework, _)| *framework)
+            .any(|entry| entry.registers(kind) && entry.decorators.matches(&names))
     }
 }

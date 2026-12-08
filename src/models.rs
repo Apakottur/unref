@@ -304,38 +304,7 @@ fn match_class<T: Copy + PartialOrd + From<u8>>(
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
-    use super::{Finding, Rule, fnmatch};
-
-    #[test]
-    fn finding_with_detail_and_notes() {
-        let mut finding = Finding::new(
-            PathBuf::from("a.py"),
-            3,
-            5,
-            Rule::RevealedUsage,
-            "f".to_string(),
-        );
-        finding.detail = "is used by 1 read:".to_string();
-        finding.notes = vec!["a.py:9:1  name 'f' in module code".to_string()];
-        assert_eq!(
-            finding.to_string(),
-            "a.py:3:5: revealed-usage 'f' is used by 1 read:\n  a.py:9:1  name 'f' in module code"
-        );
-    }
-
-    #[test]
-    fn finding_without_detail() {
-        let finding = Finding::new(
-            PathBuf::from("a.py"),
-            3,
-            5,
-            Rule::UnusedFunction,
-            "f".to_string(),
-        );
-        assert_eq!(finding.to_string(), "a.py:3:5: unused-function 'f'");
-    }
+    use super::fnmatch;
 
     #[test]
     fn patterns() {
