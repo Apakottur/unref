@@ -1,6 +1,5 @@
 name: Renovate
 
-# Renovate runs here rather than in the Mend app, which ran a scheduled job up to a day and a half late or not at all.
 on:
   schedule:
     - cron: "0 6 * * 1"
