@@ -42,6 +42,8 @@ A reference from inside an unused function does not count, so a function that on
 calls is unused too. By default only the top of each such chain is printed, see
 [`show-transitive`](configuration.md#show-transitive). Dunders and `_` are never reported.
 
+To see why a definition counts as used, [reveal it](#revealing-why-a-definition-is-used).
+
 ## Ignoring a finding
 
 An `# unref: ignore[...]` comment on the line of a finding ignores it, by its code:
