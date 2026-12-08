@@ -18,13 +18,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # The pull requests of the GitHub App, unlike those of the workflow token, start CI, and it can update workflows.
-      - name: Get a token for unref
+      - name: Get a token for Renovate
         id: token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          client-id: ${{ vars.MIRROR_APP_CLIENT_ID }}
-          private-key: ${{ secrets.MIRROR_APP_PRIVATE_KEY }}
-          repositories: unref
+          client-id: ${{ vars.RENOVATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
           permission-workflows: write
