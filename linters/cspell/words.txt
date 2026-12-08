@@ -124,6 +124,7 @@ readall
 readinto
 readlines
 reconstructor
+renovatebot
 repr
 restx
 rfind
