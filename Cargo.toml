@@ -21,11 +21,11 @@ rustc-hash = "2.1.3"
 toml = { version = "1.2", features = ["preserve_order"] }
 
 # Ruff's crates are not published on crates.io, so they are pinned to a release of Ruff.
-ruff_python_ast = { git = "https://github.com/astral-sh/ruff", tag = "0.17.5" }
-ruff_python_parser = { git = "https://github.com/astral-sh/ruff", tag = "0.17.5" }
-ruff_python_stdlib = { git = "https://github.com/astral-sh/ruff", tag = "0.17.5" }
-ruff_source_file = { git = "https://github.com/astral-sh/ruff", tag = "0.17.5" }
-ruff_text_size = { git = "https://github.com/astral-sh/ruff", tag = "0.17.5" }
+ruff_python_ast = { git = "https://github.com/astral-sh/ruff", tag = "0.17.6" }
+ruff_python_parser = { git = "https://github.com/astral-sh/ruff", tag = "0.17.6" }
+ruff_python_stdlib = { git = "https://github.com/astral-sh/ruff", tag = "0.17.6" }
+ruff_source_file = { git = "https://github.com/astral-sh/ruff", tag = "0.17.6" }
+ruff_text_size = { git = "https://github.com/astral-sh/ruff", tag = "0.17.6" }
 
 # mimalloc v2, as v3 holds about a third more memory when many threads check. It does not build with the old GCC of
 # the manylinux 2.17 image of aarch64 Linux, which uses jemalloc as ruff's.
