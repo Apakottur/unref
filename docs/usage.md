@@ -29,12 +29,12 @@ leaves out:
 ```yaml
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.5
+    rev: v0.17.6
     hooks:
       - id: ruff-check
       - id: ruff-format
   - repo: https://github.com/Apakottur/unref-pre-commit
-    rev: v0.6.4
+    rev: v0.6.5
     hooks:
       - id: unref
 ```
@@ -44,12 +44,12 @@ prek also reads `.pre-commit-config.yaml`, or the same hooks from its own `prek.
 ```toml
 [[repos]]
 repo = "https://github.com/astral-sh/ruff-pre-commit"
-rev = "v0.17.5"
+rev = "v0.17.6"
 hooks = [{ id = "ruff-check" }, { id = "ruff-format" }]
 
 [[repos]]
 repo = "https://github.com/Apakottur/unref-pre-commit"
-rev = "v0.6.4"
+rev = "v0.6.5"
 hooks = [{ id = "unref" }]
 ```
 
