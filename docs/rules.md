@@ -12,6 +12,7 @@
 | `unused-ignore-comment`       | An ignore comment, or a code of one, that ignores nothing.            |
 | `invalid-ignore-comment`      | An ignore comment that names no code, or that does not parse.         |
 | `ignore-comment-unknown-rule` | A code of an ignore comment that unref does not know.                 |
+| `revealed-usage`              | A definition with a `# unref: reveal` comment, see [below](#revealing-why-a-definition-is-used). |
 | `invalid-syntax`              | A file that does not parse. It is skipped, the rest is still checked. |
 | `io-error`                    | A file or directory that cannot be read, such as a given path that does not exist. |
 
@@ -41,6 +42,8 @@ A reference from inside an unused function does not count, so a function that on
 calls is unused too. By default only the top of each such chain is printed, see
 [`show-transitive`](configuration.md#show-transitive). Dunders and `_` are never reported.
 
+To see why a definition counts as used, [reveal it](#revealing-why-a-definition-is-used).
+
 ## Ignoring a finding
 
 An `# unref: ignore[...]` comment on the line of a finding ignores it, by its code:
@@ -55,3 +58,24 @@ Several codes are separated by commas: `# unref: ignore[unused-function, unused-
 `# ty: ignore[...]`, the comment must name its codes, and a comment that ignores nothing is reported.
 
 For names that a framework uses, prefer the [configuration](configuration.md).
+
+## Revealing why a definition is used
+
+An `# unref: reveal` comment on the line of a definition reports what reads it, where, and the chain
+of reads from each reader back to a root:
+
+```python
+class Handler:
+    def visit_call(self, node):  # unref: reveal
+        ...
+```
+
+```
+handlers.py:2:9: revealed-usage 'Handler.visit_call' is used:
+  handlers.py:9:30  name pattern 'visit_*' in Handler.dispatch
+    <- attribute '.dispatch' at main.py:4:5 in run
+    <- root: entry point
+```
+
+At most 5 usages are shown. The comment is a finding itself, so it is not left in the code by mistake.
+It makes the check slower, as only then does unref track why each definition is used.

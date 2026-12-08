@@ -58,3 +58,13 @@ line that first assigns the value:
 items = []  # unref: ignore[unused-variable]
 items += [1]
 ```
+
+## Why is a definition that looks unused not reported?
+
+Something in the project counts as a use of it. It is either a real use that is hard to see, such as a
+[framework](frameworks.md) that calls it or a `getattr` that builds its name, or a wrong match, such as
+an attribute of another object with the same name.
+
+To see which, add an [`# unref: reveal`](rules.md#revealing-why-a-definition-is-used) comment to its
+line. If the use is wrong, report it in an
+[issue](https://github.com/Apakottur/unref/issues/new?template=bug_report.yml).

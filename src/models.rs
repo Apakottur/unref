@@ -72,13 +72,14 @@ pub(crate) enum Rule {
     UnusedIgnoreComment,
     InvalidIgnoreComment,
     UnknownCode,
+    RevealedUsage,
     InvalidSyntax,
     IoError,
 }
 
 impl Rule {
     /// Every rule.
-    pub(crate) const ALL: [Rule; 10] = [
+    pub(crate) const ALL: [Rule; 11] = [
         Rule::UnusedFunction,
         Rule::UnusedClass,
         Rule::UnusedMethod,
@@ -87,6 +88,7 @@ impl Rule {
         Rule::UnusedIgnoreComment,
         Rule::InvalidIgnoreComment,
         Rule::UnknownCode,
+        Rule::RevealedUsage,
         Rule::InvalidSyntax,
         Rule::IoError,
     ];
@@ -102,6 +104,7 @@ impl Rule {
             Rule::UnusedIgnoreComment => "unused-ignore-comment",
             Rule::InvalidIgnoreComment => "invalid-ignore-comment",
             Rule::UnknownCode => "ignore-comment-unknown-rule",
+            Rule::RevealedUsage => "revealed-usage",
             Rule::InvalidSyntax => "invalid-syntax",
             Rule::IoError => "io-error",
         }
@@ -119,10 +122,11 @@ impl fmt::Display for Rule {
     }
 }
 
-/// An unused definition, a problem with an ignore comment, or a file that cannot be read or does not
-/// parse.
+/// An unused definition, a problem with an ignore comment, a revealed definition, or a file that cannot
+/// be read or does not parse.
 ///
-/// Its `Display` gives the line that the command prints, `path:line:column: code 'name'`.
+/// Its `Display` gives what the command prints, `path:line:column: code 'name'`, followed by the
+/// detail and then by each note on a line of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Finding {
     /// The file of the finding.
@@ -138,6 +142,10 @@ pub(crate) struct Finding {
     /// Whether the unused definition is reached only from other unused definitions, which are
     /// reported too. The command shows it only with `show-transitive`.
     pub transitive: bool,
+    /// More about the finding, printed after its name, such as `is used by 2 reads:`.
+    pub detail: String,
+    /// Lines that follow the finding, each printed indented on its own line.
+    pub notes: Vec<String>,
 }
 
 impl Finding {
@@ -150,6 +158,8 @@ impl Finding {
             code,
             name,
             transitive: false,
+            detail: String::new(),
+            notes: Vec::new(),
         }
     }
 }
@@ -164,7 +174,14 @@ impl fmt::Display for Finding {
             self.column,
             self.code,
             self.name
-        )
+        )?;
+        if !self.detail.is_empty() {
+            write!(f, " {}", self.detail)?;
+        }
+        for note in &self.notes {
+            write!(f, "\n  {note}")?;
+        }
+        Ok(())
     }
 }
 

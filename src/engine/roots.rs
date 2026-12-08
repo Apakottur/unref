@@ -25,16 +25,53 @@ pub(super) static OBJECT_REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid pattern")
 });
 
+/// Why a definition counts as used whatever references it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Root {
+    /// A dunder, or `_`, which Python and tools refer to implicitly.
+    Dunder,
+    /// A variable that is not used on purpose, as `dummy-variable-rgx` matches it.
+    DummyVariable,
+    /// A member that a base class outside the project defines.
+    ExternalMember,
+    /// An object that an entry point names.
+    EntryPoint,
+    /// What a framework finds and calls by itself.
+    Framework,
+    /// A method that a decorator registers on a name of its class body.
+    Registered,
+    /// A definition that `used-names` or `used-decorators` matches.
+    Options,
+    /// A definition that an override matches.
+    Override,
+}
+
+impl Root {
+    /// The label of the root, as a revealed definition shows it.
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Root::Dunder => "dunder",
+            Root::DummyVariable => "dummy-variable-rgx",
+            Root::ExternalMember => "member of a base class outside the project",
+            Root::EntryPoint => "entry point",
+            Root::Framework => "framework",
+            Root::Registered => "registered by a decorator of its class",
+            Root::Options => "used-names or used-decorators",
+            Root::Override => "override",
+        }
+    }
+}
+
 /// Find the definitions that count as used whatever references them, and those that are ignored.
 ///
-/// Returns the definitions that count as used by the options or as dunders, and the other definitions
-/// that an ignore comment ignores.
+/// Returns the definitions that count as used by the options or as dunders, each with why, and the
+/// other definitions that an ignore comment ignores.
 pub(super) fn find_roots(
     project: &Project,
     hierarchy: &ClassHierarchy,
     options: &Config,
     rules: &FrameworkRules,
-) -> (Vec<DefinitionId>, Vec<DefinitionId>) {
+) -> (Vec<(DefinitionId, Root)>, Vec<DefinitionId>) {
     let dummy_variable = fancy_regex::Regex::new(&options.dummy_variable_rgx).ok();
     let used_decorators: FxHashSet<&str> =
         options.used_decorators.iter().map(String::as_str).collect();
@@ -65,31 +102,46 @@ pub(super) fn find_roots(
             let definition = &project.definitions[id];
             let class = project.class_name(id);
             let name = definition.name.as_str();
-            let is_kept = name == "_"
-                || is_dunder(name)
-                // A variable that is not used on purpose, where Python needs a name to bind. Ruff
-                // searches for the pattern, rather than matching the whole name.
-                || (definition.unpacked
-                    && dummy_variable
-                        .as_ref()
-                        .is_some_and(|pattern| pattern.is_match(name).unwrap_or(false)))
-                // A member that a base class outside the project defines is used by its code.
-                || class.is_some_and(|class| hierarchy.external_members(file, class).contains(name))
-                // The objects that the entry points name.
-                || entry_objects
-                    .get(&file)
-                    .is_some_and(|objects| objects.contains(&definition.qualified_name))
-                // What the frameworks, and classes of the standard library, find and call by themselves.
-                || rules.uses(definition, file)
-                || registers_on_class_name(definition, &class_names)
-                // The options of a definition are those of the project, plus those of every override
-                // that covers it.
-                || matches_options(definition, &options.used_names, &used_decorators)
-                || file_overrides.iter().any(|(_, item, decorators)| {
-                    covers(item, file, class, hierarchy) && matches_options(definition, &item.used_names, decorators)
-                });
-            if is_kept {
-                kept.push(id);
+            let root = if name == "_" || is_dunder(name) {
+                Some(Root::Dunder)
+            // A variable that is not used on purpose, where Python needs a name to bind. Ruff
+            // searches for the pattern, rather than matching the whole name.
+            } else if definition.unpacked
+                && dummy_variable
+                    .as_ref()
+                    .is_some_and(|pattern| pattern.is_match(name).unwrap_or(false))
+            {
+                Some(Root::DummyVariable)
+            // A member that a base class outside the project defines is used by its code.
+            } else if class
+                .is_some_and(|class| hierarchy.external_members(file, class).contains(name))
+            {
+                Some(Root::ExternalMember)
+            // The objects that the entry points name.
+            } else if entry_objects
+                .get(&file)
+                .is_some_and(|objects| objects.contains(&definition.qualified_name))
+            {
+                Some(Root::EntryPoint)
+            // What the frameworks, and classes of the standard library, find and call by themselves.
+            } else if rules.uses(definition, file) {
+                Some(Root::Framework)
+            } else if registers_on_class_name(definition, &class_names) {
+                Some(Root::Registered)
+            // The options of a definition are those of the project, plus those of every override
+            // that covers it.
+            } else if matches_options(definition, &options.used_names, &used_decorators) {
+                Some(Root::Options)
+            } else if file_overrides.iter().any(|(_, item, decorators)| {
+                covers(item, file, class, hierarchy)
+                    && matches_options(definition, &item.used_names, decorators)
+            }) {
+                Some(Root::Override)
+            } else {
+                None
+            };
+            if let Some(root) = root {
+                kept.push((id, root));
             } else if ignored_in_file.contains(&(definition.line, definition.kind.code().name())) {
                 ignored.push(id);
             }

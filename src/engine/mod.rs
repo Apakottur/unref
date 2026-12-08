@@ -5,6 +5,8 @@ mod findings;
 mod graph;
 mod imports;
 mod name_patterns;
+mod occurrences;
+mod reveals;
 mod roots;
 mod uses;
 
@@ -32,6 +34,7 @@ use findings::{findings, transitive_definitions};
 use graph::Graph;
 use imports::{import_siblings, is_external, is_external_import, search_path};
 use name_patterns::expand_name_patterns;
+use reveals::Revealer;
 use roots::find_roots;
 use uses::{AllUses, Uses, find_uses};
 
@@ -207,11 +210,15 @@ pub(crate) fn find_unused(
     let (kept, ignored) = find_roots(&project, &hierarchy, options, &rules);
     timings.end("roots");
 
-    let mut graph = Graph::new(&project, &uses, &classes);
+    let reveals = project
+        .facts
+        .iter()
+        .any(|file_facts| !file_facts.reveal_comments.is_empty());
+    let mut graph = Graph::new(&project, &uses, &classes, reveals);
 
     // An ignore comment is needed for a definition that is unused without it. Such a definition is
     // then used, and so is what it uses.
-    let kept_used = graph.use_definitions(kept.iter().copied());
+    let kept_used = graph.use_definitions(kept.iter().map(|(id, _)| *id));
     let needed: Vec<DefinitionId> = ignored.into_iter().filter(|id| !kept_used[*id]).collect();
     let mut all_used = graph.use_definitions(needed.iter().copied());
     share_used(&project, &mut all_used);
@@ -224,6 +231,8 @@ pub(crate) fn find_unused(
     let is_transitive = transitive_definitions(&project, &graph, &unused);
     timings.end("transitive findings");
 
+    let revealer =
+        reveals.then(|| Revealer::new(&project, &graph, &all_used, &rules, &kept, &needed));
     let mut findings = findings(
         &project,
         &discovered,
@@ -232,6 +241,7 @@ pub(crate) fn find_unused(
         &needed,
         &is_transitive,
         &overloads,
+        revealer.as_ref(),
     );
     if !discovery.errors.is_empty() {
         findings.extend(discovery.errors);
