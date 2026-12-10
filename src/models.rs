@@ -49,6 +49,7 @@ frameworks! {
     FactoryBoy => "factory-boy",
     Click => "click",
     Typer => "typer",
+    Cyclopts => "cyclopts",
     Strawberry => "strawberry",
     ZopeInterface => "zope-interface",
 }

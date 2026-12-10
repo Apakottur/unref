@@ -15,6 +15,7 @@
 mod alembic;
 mod celery;
 mod click;
+mod cyclopts;
 mod dataclasses;
 mod decorators;
 mod django;
@@ -184,6 +185,7 @@ fn make(framework: Framework, context: &Context, settings: &Settings) -> Box<dyn
         Framework::FactoryBoy => Box::new(factory_boy::FactoryBoy::new(context, settings)),
         Framework::Click => Box::new(click::Click::new(context, settings)),
         Framework::Typer => Box::new(typer::Typer::new(context, settings)),
+        Framework::Cyclopts => Box::new(cyclopts::Cyclopts::new(context, settings)),
         Framework::Strawberry => Box::new(strawberry::Strawberry::new(context, settings)),
         Framework::ZopeInterface => Box::new(zope_interface::ZopeInterface::new(context, settings)),
     }
