@@ -18,6 +18,7 @@ mod click;
 mod dataclasses;
 mod decorators;
 mod django;
+mod factory_boy;
 mod fastapi;
 mod flask;
 mod flask_restful;
@@ -180,6 +181,7 @@ fn make(framework: Framework, context: &Context, settings: &Settings) -> Box<dyn
         Framework::Drf => Box::new(rest_framework::RestFramework::new(context, settings)),
         Framework::Celery => Box::new(celery::Celery::new(context, settings)),
         Framework::Locust => Box::new(locust::Locust::new(context, settings)),
+        Framework::FactoryBoy => Box::new(factory_boy::FactoryBoy::new(context, settings)),
         Framework::Click => Box::new(click::Click::new(context, settings)),
         Framework::Typer => Box::new(typer::Typer::new(context, settings)),
         Framework::Strawberry => Box::new(strawberry::Strawberry::new(context, settings)),
