@@ -45,6 +45,7 @@ frameworks! {
     Django => "django",
     Drf => "rest-framework",
     Celery => "celery",
+    Locust => "locust",
     Click => "click",
     Typer => "typer",
     Strawberry => "strawberry",

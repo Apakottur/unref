@@ -129,8 +129,8 @@ _OVERRIDE_WRONG_TYPE = "Option '{option}' in an override in the configuration fi
             "[frameworks]\nnose = true",
             "Option 'frameworks' in the configuration file {config} has an unknown framework 'nose', "
             "expected one of 'pytest', 'unittest', 'stdlib', 'pydantic', 'dataclasses', 'sqlalchemy', 'alembic', "
-            "'fastapi', 'flask', 'flask-restful', 'sphinx', 'django', 'rest-framework', 'celery', 'click', "
-            "'typer', 'strawberry', 'zope-interface'",
+            "'fastapi', 'flask', 'flask-restful', 'sphinx', 'django', 'rest-framework', 'celery', 'locust', "
+            "'click', 'typer', 'strawberry', 'zope-interface'",
         ),
         _invalid(
             "frameworks-not-boolean",
