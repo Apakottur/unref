@@ -123,6 +123,10 @@ Covers click, rich-click and asyncclick.
 
 - Commands and callbacks of a `Typer()`.
 
+## `cyclopts`
+
+- Commands and defaults of an `App()`, and of its `app.meta`.
+
 ## `strawberry`
 
 - Fields and resolvers of Strawberry types, and members of Strawberry enums.

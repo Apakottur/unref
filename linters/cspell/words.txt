@@ -24,6 +24,7 @@ conftest
 contenttypes
 contextlib
 cpython
+cyclopts
 dataclass
 dataclasses
 deadcode
