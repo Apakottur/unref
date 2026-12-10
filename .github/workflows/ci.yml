@@ -244,11 +244,12 @@ jobs:
           NUMBER: ${{ github.event.number }}
         run: echo "$NUMBER" > number
 
+      # Each attempt of a run names its own report, as the download takes any of those with the same name.
       - name: Upload the report
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: compare-report
+          name: compare-report-${{ github.run_attempt }}
           path: |
             report.md
             number
