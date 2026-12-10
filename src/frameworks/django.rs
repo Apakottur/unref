@@ -33,7 +33,8 @@
 //! The admin reads the members that the options of its classes, such as `list_display`, name: those
 //! of the class, and those of its model, which is not known, so they are matched by name among the
 //! members of models. It reads the options, and calls the methods that `display` and `action`
-//! decorate.
+//! decorate. The admin imports the `admin.py` of each application, where `register` registers
+//! the classes that it decorates with a site.
 //!
 //! A field class registers the lookups and transforms that its `register_lookup` decorates, by their
 //! `lookup_name`. Django compiles a lookup or an expression with its `as_sql` method, or with the
@@ -236,6 +237,11 @@ const DJANGO_ADMIN_DECORATORS: [&str; 4] = [
 /// for a search from the start, and the separator of the fields of a lookup, such as `author__name`.
 const DJANGO_ADMIN_PREFIXES: [char; 4] = ['-', '^', '=', '@'];
 const DJANGO_LOOKUP_SEPARATOR: &str = "__";
+/// `register` of the admin, as `django.contrib.admin` gives it out, and where it is defined.
+const DJANGO_ADMIN_REGISTERS: [&str; 2] = [
+    "django.contrib.admin.register",
+    "django.contrib.admin.decorators.register",
+];
 /// The decorator of a field class that registers a lookup or a transform.
 const DJANGO_REGISTER_LOOKUP: &str = ".register_lookup";
 /// The ends of the names of Django's lookups and expressions, and the modules that hold the others,
@@ -591,6 +597,7 @@ impl Rules for Django {
                 .decorators
                 .iter()
                 .any(|decorator| decorator.ends_with(DJANGO_REGISTER_LOOKUP))
+                || context.is_decorated(definition, module, &DJANGO_ADMIN_REGISTERS)
             {
                 return true;
             }
