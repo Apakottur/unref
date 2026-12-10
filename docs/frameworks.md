@@ -101,6 +101,13 @@ settings = ["config/settings/production.py"]
 
 - Tasks, handlers of `Task` subclasses, and signal receivers.
 
+## `locust`
+
+- Subclasses of `User`, such as `HttpUser`.
+- `@task` methods, `on_start`, `on_stop` and options such as `tasks` and `wait_time` of users and task
+  sets.
+- Event listeners added with `add_listener`.
+
 ## `click`
 
 Covers click, rich-click and asyncclick.
