@@ -157,6 +157,26 @@ is the same either way.
 show-transitive = true
 ```
 
+### `only-reachable-modules`
+
+By default, the code of every module counts as run, since any module can be imported or run as a
+script. Set it to count the code of a module only if the module is reached, through imports, from a
+root:
+
+- a module that an [entry point](#entry-points) names,
+- a `__main__.py`, or a script, which checks `if __name__ == "__main__":`,
+- a module with a definition that a framework, `used-names`, `used-decorators` or an override makes
+  used, such as a test module.
+
+An import in a function counts only once the function is used. The definitions of a module that is not
+reached are then unused, and so is what only they use. A library whose modules are imported by its
+users, or a module that is imported by a name built at run time, is not reached this way.
+
+```toml
+[tool.unref]
+only-reachable-modules = true
+```
+
 ## Command line
 
 `unref [paths]` checks the given files and directories, or the project root.

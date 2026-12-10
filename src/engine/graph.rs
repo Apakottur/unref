@@ -6,6 +6,8 @@ use ruff_python_ast::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::definitions::setter_key;
+use crate::references::Binding;
+use crate::resolver::join;
 
 use super::uses::imported_names;
 use super::{AllUses, Classes, CodeId, DefinitionId, Project, Uses};
@@ -43,6 +45,20 @@ pub(super) struct Graph<'a> {
     /// What first made each definition used, kept only to reveal it. The code is followed in the order
     /// it is found, so the reasons lead back to a root by a shortest chain.
     reasons: Option<Vec<Option<Reason>>>,
+    /// The project files that the code of each module and function imports, with their packages.
+    imports: FxHashMap<CodeId, Vec<usize>>,
+    /// Whether the code of each module is followed already.
+    live: Vec<bool>,
+    /// The roots that only count once their module is followed, by their file.
+    deferred: FxHashMap<usize, Vec<DefinitionId>>,
+}
+
+/// The modules whose code runs, when only those reached from the roots by imports count.
+pub(super) struct Reachable {
+    /// The files whose code runs whatever imports them.
+    pub(super) roots: Vec<usize>,
+    /// The roots that only count once their module is followed, by their file.
+    pub(super) deferred: FxHashMap<usize, Vec<DefinitionId>>,
 }
 
 /// What first made a definition used.
@@ -106,6 +122,7 @@ impl<'a> Graph<'a> {
         uses: &'a AllUses,
         classes: &Classes,
         track: bool,
+        reachable: Option<Reachable>,
     ) -> Self {
         let mut by_name: FxHashMap<(usize, Name), Vec<DefinitionId>> = FxHashMap::default();
         let mut by_attribute: FxHashMap<String, Vec<DefinitionId>> = FxHashMap::default();
@@ -186,7 +203,15 @@ impl<'a> Graph<'a> {
             module_names.entry(file).or_default().extend(found);
         }
 
-        Self {
+        let (start, deferred, imports) = match reachable {
+            None => (
+                (0..project.files.len()).collect(),
+                FxHashMap::default(),
+                FxHashMap::default(),
+            ),
+            Some(reachable) => (reachable.roots, reachable.deferred, module_imports(project)),
+        };
+        let mut graph = Self {
             project,
             uses,
             enums,
@@ -199,10 +224,40 @@ impl<'a> Graph<'a> {
             implementations: classes.implementations(project),
             waiting: FxHashMap::default(),
             used: vec![false; project.definitions.len()],
-            // The code of every module runs.
-            pending: (0..project.files.len()).collect(),
+            pending: VecDeque::new(),
             seen: Seen::default(),
             reasons: track.then(|| vec![None; project.definitions.len()]),
+            imports,
+            live: vec![false; project.files.len()],
+            deferred,
+        };
+        // The code of every module runs, or only that of the roots and what they import.
+        for file in start {
+            graph.run_module(file);
+        }
+        graph
+    }
+
+    /// Follow the code of a module, and of the packages that it is in, which run when it is imported,
+    /// and use the roots that wait for it.
+    fn run_module(&mut self, file: usize) {
+        if self.live[file] {
+            return;
+        }
+        self.live[file] = true;
+        self.pending.push_back(file);
+        if let Some(roots) = self.deferred.remove(&file) {
+            self.add(roots, Reason::Root);
+        }
+        let name = &self.project.names[file].name;
+        let packages: Vec<usize> = name
+            .match_indices('.')
+            .filter_map(|(index, _)| self.project.files_by_name.get(&name[..index]))
+            .flatten()
+            .copied()
+            .collect();
+        for package in packages {
+            self.run_module(package);
         }
     }
 
@@ -219,6 +274,9 @@ impl<'a> Graph<'a> {
         self.add(roots, Reason::Root);
         while let Some(code) = self.pending.pop_front() {
             let Some(uses) = self.uses.get(code) else {
+                for file in self.imports.get(&code).cloned().unwrap_or_default() {
+                    self.run_module(file);
+                }
                 continue;
             };
             let mut seen = std::mem::take(&mut self.seen);
@@ -226,6 +284,9 @@ impl<'a> Graph<'a> {
             self.look_up(uses, Some(&mut seen), &mut found);
             self.seen = seen;
             self.add(found, Reason::Code(code));
+            for file in self.imports.get(&code).cloned().unwrap_or_default() {
+                self.run_module(file);
+            }
         }
         self.used.clone()
     }
@@ -480,4 +541,47 @@ impl<'a> Graph<'a> {
         }
         reads
     }
+}
+
+/// Find the project files that the code of each module and function imports: the module of each
+/// import, and the module that a name imported from it is, if it is one. A module that is imported
+/// runs the packages that it is in, which `run_module` follows.
+fn module_imports(project: &Project) -> FxHashMap<CodeId, Vec<usize>> {
+    let mut imports: FxHashMap<CodeId, Vec<usize>> = FxHashMap::default();
+    for (file, facts) in project.facts.iter().enumerate() {
+        let references = &facts.references;
+        let module = &project.names[file];
+        let mut add = |code: CodeId, binding: &Binding| {
+            let Some(source) = module.resolve(binding.module.as_deref(), binding.level) else {
+                return;
+            };
+            let mut found: Vec<usize> = Vec::new();
+            found.extend(project.files_by_name.get(&source).into_iter().flatten());
+            if let Some(name) = &binding.name {
+                let dotted = join(&source, name);
+                found.extend(project.files_by_name.get(&dotted).into_iter().flatten());
+            }
+            if !found.is_empty() {
+                imports.entry(code).or_default().extend(found);
+            }
+        };
+        for binding in references.bindings.values().flatten() {
+            add(file, binding);
+        }
+        for (function, bindings) in &references.local_bindings {
+            let code = project.function_code(project.id(file, *function));
+            for binding in bindings.values().flatten() {
+                add(code, binding);
+            }
+        }
+        for import in &references.imports {
+            let binding = Binding {
+                module: import.module.clone(),
+                level: import.level,
+                name: (import.name != "*").then(|| import.name.clone()),
+            };
+            add(project.code(file, import.owner), &binding);
+        }
+    }
+    imports
 }
