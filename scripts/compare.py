@@ -74,6 +74,9 @@ _TIMED_PROJECT = "cpython"
 _INSTRUCTIONS_LIMIT = 0.03
 _MEMORY_LIMIT = 0.10
 _TIME_LIMIT = 0.10
+# The limit of the memory applies only to a change of more than this many MiB. On the runners of the CI, the three
+# runs of one binary on a small project were at times all about 3.4 MiB under its usual peak, which is over the limit.
+_MEMORY_FLOOR = 5.0
 
 _MEMORY_RUNS = 3
 _TIME_RUNS = 15
@@ -221,6 +224,9 @@ def _instructions(binary: Path, project: Path) -> int | None:
 def _measure(binary: Path, project: Path, *, count_instructions: bool, counted: int | None = None) -> _Run:
     """Run a binary on a project, and count its instructions unless they are already counted."""
     checks = [_check(binary, project) for _ in range(_MEMORY_RUNS)]
+    # Each run is printed, and not only their median, to tell a run that is off from a change of the memory.
+    runs = ", ".join(f"{memory:.1f}" for _, memory in checks)
+    print(f"Peak memory of {binary} on {project.name}: {runs} MiB")
     result = checks[0][0]
     if result.return_code == _ERROR:
         return _Run(set(), error=result.stderr.strip())
@@ -269,7 +275,17 @@ def _percent(change: float, limit: float | None, digits: int) -> str:
     return f"{_FAILED if change > 0 else _IMPROVED} {cell}"
 
 
-def _measure_cells(base: float | None, head: float | None, unit: str, limit: float, digits: int) -> tuple[str, str]:
+def _memory_limit(project: _Project) -> float | None:
+    """The limit of the memory of a project, which has none when its memory changed by no more than the floor."""
+    base, head = project.base.memory, project.head.memory
+    if base is None or head is None or abs(head - base) <= _MEMORY_FLOOR:
+        return None
+    return _MEMORY_LIMIT
+
+
+def _measure_cells(
+    base: float | None, head: float | None, unit: str, limit: float | None, digits: int
+) -> tuple[str, str]:
     """The cells of a measure of a project: its value for HEAD, and the change from BASE."""
     if base is None or head is None:
         return "", ""
@@ -304,7 +320,7 @@ def _table(projects: list[_Project]) -> str:
             project.link,
             _findings_cell(project),
             *_measure_cells(base_millions, head_millions, "M", _INSTRUCTIONS_LIMIT, 0),
-            *_measure_cells(base.memory, head.memory, "MiB", _MEMORY_LIMIT, 1),
+            *_measure_cells(base.memory, head.memory, "MiB", _memory_limit(project), 1),
         )
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)
@@ -414,10 +430,11 @@ def _checks(
         )
 
     if memory := _changes(projects, "memory"):
-        limit = f"+{_MEMORY_LIMIT:.0%} for each project"
+        limit = f"+{_MEMORY_LIMIT:.0%} and +{_MEMORY_FLOOR:.0f} MiB for each project"
+        limited = [memory[project.name] for project in projects if _memory_limit(project) is not None]
         checks.append(
             (
-                _icon(memory.values(), _MEMORY_LIMIT),
+                _icon(limited, _MEMORY_LIMIT),
                 "Peak memory",
                 _spread(memory),
                 limit,
