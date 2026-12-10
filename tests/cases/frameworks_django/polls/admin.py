@@ -1,4 +1,5 @@
 from django.contrib import admin
+from django.contrib.admin import register
 
 from .models import Poll
 
@@ -64,4 +65,21 @@ class Report:
 
 
 admin.site.register(Poll, PollAdmin)
+
+
+# `register` registers the classes that it decorates with the default site or another one.
+@admin.register(Poll)
+class RegisteredAdmin(admin.ModelAdmin):
+    pass
+
+
+@register(Poll, site=admin.site)
+class SiteAdmin(admin.ModelAdmin):
+    pass
+
+
+# Another decorator does not register a class.
+@admin.display
+class DisplayedAdmin(admin.ModelAdmin):  # expect: 7 [unused-class]
+    pass
 __all__ = ["Inline", "Report"]

@@ -83,7 +83,7 @@ configuration = ["docs/conf.py"]
 - URL configurations, app configs and migrations.
 - Fields and `Meta` of models, forms and django-filter filter sets.
 - Handlers of class-based views, management commands and template tags.
-- Signal receivers, custom lookups and admin options.
+- Signal receivers, custom lookups, admin options and classes that `admin.register` decorates.
 
 Settings modules are found automatically. When they are not, name them:
 
