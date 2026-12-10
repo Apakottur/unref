@@ -108,6 +108,11 @@ settings = ["config/settings/production.py"]
   sets.
 - Event listeners added with `add_listener`.
 
+## `factory-boy`
+
+- Declarations of a factory, and its `Meta` and `Params` classes.
+- Methods with decorators such as `post_generation` and `lazy_attribute`, and hooks such as `_create`.
+
 ## `click`
 
 Covers click, rich-click and asyncclick.

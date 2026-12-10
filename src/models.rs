@@ -46,6 +46,7 @@ frameworks! {
     Drf => "rest-framework",
     Celery => "celery",
     Locust => "locust",
+    FactoryBoy => "factory-boy",
     Click => "click",
     Typer => "typer",
     Strawberry => "strawberry",
