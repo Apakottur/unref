@@ -106,8 +106,13 @@ Defaults to the first of these that exists, in this order:
 
 1. The active virtual environment, unless it is the one that `unref` is installed in, such as that of a
    pre-commit or prek hook.
-2. The `.venv` of the project root.
-3. The virtual environment that `unref` is installed in.
+2. The active Conda or Pixi environment, unless it is the base one.
+3. The `.venv` of the project root.
+4. The base Conda environment, if it is active.
+5. The virtual environment that `unref` is installed in.
+6. The first `python3` or `python` on the `PATH`.
+
+This is the order of ty, with the fifth added.
 
 ### `dummy-variable-rgx`
 

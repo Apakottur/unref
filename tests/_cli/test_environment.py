@@ -23,7 +23,7 @@ _WITHOUT_ENVIRONMENT = (
 
 # Removes the active environment for the run, so that the environment of the tests does not count. The
 # runs give a configuration file without options, so that the case does not set its environment itself.
-_NO_ACTIVE_ENVIRONMENT: dict[str, str | None] = {"VIRTUAL_ENV": None}
+_NO_ACTIVE_ENVIRONMENT: dict[str, str | None] = {"VIRTUAL_ENV": None, "CONDA_PREFIX": None}
 
 
 # As with ty, the environment is given by its directory or by its interpreter.
@@ -148,3 +148,60 @@ def test_standard_library_version(tmp_path: Path, key: str) -> None:
     )
 
     assert result.stdout == f"{case}/main.py:7:9: unused-method 'newest'\n"
+
+
+def test_extended_environment(tmp_path: Path) -> None:
+    # The environment that `uv run --with` makes for one run is the active one, and names the one of
+    # the project that it adds its packages to.
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    (overlay / "pyvenv.cfg").write_text(f"home = /usr/bin\nextends-environment = {_CASE / '.venv'}\n")
+
+    result = run(["--config", str(write_config(tmp_path)), str(_CASE)], env={"VIRTUAL_ENV": str(overlay)}, cwd=tmp_path)
+
+    assert result.stdout == _WITH_ENVIRONMENT
+
+
+def test_conda_environment(tmp_path: Path) -> None:
+    # An active Conda environment comes before the `.venv` of the project root, which is empty here.
+    (tmp_path / ".venv").mkdir()
+
+    result = run(
+        ["--config", str(write_config(tmp_path)), str(_CASE)],
+        env={**_NO_ACTIVE_ENVIRONMENT, "CONDA_PREFIX": str(_CASE / ".venv"), "CONDA_DEFAULT_ENV": "project"},
+        cwd=tmp_path,
+    )
+
+    assert result.stdout == _WITH_ENVIRONMENT
+
+
+@pytest.mark.parametrize("base", [{"CONDA_DEFAULT_ENV": "base"}, {"_CONDA_ROOT": str(_CASE / ".venv")}])
+@pytest.mark.parametrize("venv", [True, False])
+def test_conda_base_environment(tmp_path: Path, base: dict[str, str], venv: bool) -> None:  # noqa: FBT001
+    # The base Conda environment, which a shell activates by default, comes after the `.venv` of the
+    # project root, which is empty here.
+    if venv:
+        (tmp_path / ".venv").mkdir()
+
+    result = run(
+        ["--config", str(write_config(tmp_path)), str(_CASE)],
+        env={**_NO_ACTIVE_ENVIRONMENT, "CONDA_PREFIX": str(_CASE / ".venv"), **base},
+        cwd=tmp_path,
+    )
+
+    assert result.stdout == (_WITHOUT_ENVIRONMENT if venv else _WITH_ENVIRONMENT)
+
+
+def test_python_on_path(tmp_path: Path) -> None:
+    # The command is not installed in a virtual environment, so the Python on the `PATH` is used.
+    binary = Path(shutil.copy2(UNREF, tmp_path / UNREF.name))
+    path = os.pathsep.join([str(tmp_path / "missing"), str(_CASE / ".venv" / "bin")])
+
+    result = run(
+        ["--config", str(write_config(tmp_path)), str(_CASE)],
+        env={**_NO_ACTIVE_ENVIRONMENT, "PATH": path},
+        cwd=tmp_path,
+        binary=binary,
+    )
+
+    assert result.stdout == _WITH_ENVIRONMENT
