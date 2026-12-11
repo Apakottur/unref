@@ -31,6 +31,7 @@ class UserSchema(TimestampMixin, Schema):
     nickname = Upper()
     code = padded(8)
     friends = fields.List(fields.Nested(lambda: UserSchema()))
+    display = fields.Str(attribute="profile.display_name")
     # A `Method` field calls the methods that it names, of the schema or of a class it inherits from.
     full_name = fields.Method("get_full_name", deserialize="load_full_name")
     initials = fields.Method(serialize="get_initials")

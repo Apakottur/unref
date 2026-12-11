@@ -11,7 +11,7 @@ def validates(name):
 
 # Not a schema.
 class Plain:
-    name = fields.Str()  # expect: 5 [unused-attribute]
+    title = fields.Str()  # expect: 5 [unused-attribute]
 
     def get_full_name(self, obj):  # expect: 9 [unused-method]
         return obj
