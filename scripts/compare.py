@@ -632,6 +632,12 @@ def compare(
 
 
 if __name__ == "__main__":
-    # unref reads the packages of the active environment, which is the one of this script.
+    # unref reads the packages of the active environment, or else of the Python on the `PATH`, which are
+    # the ones of this script.
     os.environ.pop("VIRTUAL_ENV", None)
+    os.environ.pop("CONDA_PREFIX", None)
+    own = Path(sys.executable).parent
+    os.environ["PATH"] = os.pathsep.join(
+        directory for directory in os.environ.get("PATH", "").split(os.pathsep) if Path(directory) != own
+    )
     app()
