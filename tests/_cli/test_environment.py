@@ -205,3 +205,70 @@ def test_python_on_path(tmp_path: Path) -> None:
     )
 
     assert result.stdout == _WITH_ENVIRONMENT
+
+
+def _missing(packages: str, environment: str) -> str:
+    """The warning of the packages of base classes that are not found."""
+    return (
+        f"Warning: Base classes are imported from packages that are not found: {packages}. A member that overrides "
+        f"one of theirs may be reported as unused. The packages are {environment}.\n"
+    )
+
+
+def test_missing_packages(tmp_path: Path) -> None:
+    # A package that a base class is imported from and that the environment does not hold is warned of,
+    # which changes neither the findings nor the exit status.
+    environment = _CASE / ".venv"
+
+    result = run(
+        ["--config", str(write_config(tmp_path)), "--python", str(environment), str(_CASE)],
+        env=_NO_ACTIVE_ENVIRONMENT,
+        cwd=tmp_path,
+    )
+
+    assert result.exit_code == 1
+    assert result.stdout == _WITH_ENVIRONMENT
+    assert result.stderr == _missing("flask", f"not in the Python environment {environment}")
+
+
+def test_missing_packages_without_environment(tmp_path: Path) -> None:
+    binary = Path(shutil.copy2(UNREF, tmp_path / UNREF.name))
+
+    result = run(
+        ["--config", str(write_config(tmp_path)), str(_CASE)],
+        env={**_NO_ACTIVE_ENVIRONMENT, "PATH": str(tmp_path / "missing")},
+        cwd=tmp_path,
+        binary=binary,
+    )
+
+    assert result.stdout == _WITHOUT_ENVIRONMENT
+    assert result.stderr == _missing("editable_module, flask, project_only", "no Python environment is found")
+
+
+def test_no_missing_packages(tmp_path: Path) -> None:
+    # A module of the project, of the standard library, or one of two that a name is imported from, as
+    # in an `except ImportError`, is not a missing package, nor is a package that no base class is
+    # imported from.
+    (tmp_path / "helpers.py").write_text("class Base:\n    pass\n")
+    (tmp_path / "main.py").write_text(
+        "import enum\n"
+        "import requests\n"
+        "from helpers import Base\n"
+        "try:\n"
+        "    import tomllib\n"
+        "except ImportError:\n"
+        "    import tomli as tomllib\n"
+        "class Color(enum.Enum):\n"
+        "    RED = 1\n"
+        "class Child(Base):\n"
+        "    pass\n"
+        "class Error(tomllib.TOMLDecodeError):\n"
+        "    pass\n"
+        "print(Color.RED, Child, Error, requests)\n"
+    )
+
+    result = run(
+        ["--config", str(write_config(tmp_path)), "main.py", "helpers.py"], env=_NO_ACTIVE_ENVIRONMENT, cwd=tmp_path
+    )
+
+    assert result.output == ""
