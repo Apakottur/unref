@@ -53,7 +53,7 @@ impl Decorators {
 pub(super) struct DecoratorIndex {
     /// The decorators that are given by their dotted names, by each name.
     named: FxHashMap<&'static str, Vec<&'static Decorators>>,
-    /// The decorators that are given by the ends of their names.
+    /// The decorators that are given by the ends of their names, or by their package.
     ends: Vec<&'static Decorators>,
 }
 
@@ -67,7 +67,7 @@ impl DecoratorIndex {
                         self.named.entry(name).or_default().push(entry);
                     }
                 }
-                Dotted::Ends(..) => self.ends.push(entry),
+                Dotted::Ends(..) | Dotted::In(_) => self.ends.push(entry),
             }
         }
     }

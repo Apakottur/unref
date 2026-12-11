@@ -24,6 +24,7 @@ mod fastapi;
 mod flask;
 mod flask_restful;
 mod locust;
+mod marshmallow;
 mod members;
 mod pydantic;
 mod pytest;
@@ -171,6 +172,7 @@ fn make(framework: Framework, context: &Context, settings: &Settings) -> Box<dyn
         Framework::Unittest => Box::new(unittest::Unittest::new(context, settings)),
         Framework::Stdlib => Box::new(stdlib::Stdlib::new(context, settings)),
         Framework::Pydantic => Box::new(pydantic::Pydantic::new(context, settings)),
+        Framework::Marshmallow => Box::new(marshmallow::Marshmallow::new(context, settings)),
         Framework::Dataclasses => Box::new(dataclasses::Dataclasses::new(context, settings)),
         Framework::Sqlalchemy => Box::new(sqlalchemy::Sqlalchemy::new(context, settings)),
         Framework::Alembic => Box::new(alembic::Alembic::new(context, settings)),

@@ -276,8 +276,10 @@ pub(crate) struct Hints {
     /// they are in and their name.
     pub lists: FxHashSet<(Owner, String)>,
     /// The strings that name members of a class or of its instances, by the class that they are in:
-    /// those of the options of Django's admin, such as `list_display = ["name"]`, and the `method`
-    /// argument of a filter of `django-filter`, such as `name = CharFilter(method="filter_name")`.
+    /// those of the options of Django's admin, such as `list_display = ["name"]`, the `method`
+    /// argument of a filter of `django-filter`, such as `name = CharFilter(method="filter_name")`, and
+    /// the arguments of the fields of Marshmallow that name a method of the schema or an attribute of
+    /// what it dumps, such as `fields.Method("get_name")` and `fields.String(attribute="name")`.
     pub class_strings: FxHashSet<(Index, ClassString)>,
     /// The calls of `TypeAdapter`, each by the function that it is in, the dotted name of what it calls
     /// as it is written, such as `pydantic.TypeAdapter`, and the dotted names of the types of its type
@@ -307,6 +309,13 @@ pub(crate) enum ClassString {
     AdminOption(String),
     /// In the `method` argument of a call, such as `CharFilter(method="filter_name")`.
     Method(String),
+    /// In the first positional argument, or the `serialize` or `deserialize` argument, of a call whose
+    /// last name is `Method`, such as `fields.Method("get_name")` of Marshmallow, with the dotted name
+    /// of what it calls as it is written.
+    MethodField(String, String),
+    /// In the `attribute` argument of a call that an attribute of the class is assigned, such as
+    /// `name = fields.String(attribute="full_name")` of Marshmallow, with the name of that attribute.
+    FieldAttribute(String, String),
 }
 
 /// What `config.from_object` of Flask is given: a dotted name as it is written, such as `Config` or

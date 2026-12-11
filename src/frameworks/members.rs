@@ -20,6 +20,8 @@ pub(super) enum Dotted {
     /// `rest_framework`, for `rest_framework.serializers.ModelSerializer`. An end that starts with a
     /// dot ends the name at a dot, such as `.Column` in `sqlalchemy`.
     Ends(&'static str, &'static [&'static str]),
+    /// A name in a package, such as `marshmallow.fields.String` in `marshmallow.fields`.
+    In(&'static str),
 }
 
 /// The names of some members.
@@ -75,6 +77,7 @@ impl Dotted {
         match self {
             Dotted::Is(wanted) => has_any(names, wanted),
             Dotted::Ends(package, ends) => has_end(names, package, ends),
+            Dotted::In(package) => has_end(names, package, &[""]),
         }
     }
 

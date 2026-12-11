@@ -78,6 +78,12 @@ Covers Flask-RESTful and Flask-RESTX.
   sets.
 - Event listeners added with `add_listener`.
 
+## `marshmallow`
+
+- Fields of schemas and of the classes they inherit from, such as mixins, and options in `Meta`.
+- Hooks such as `pre_load` and `validates`, and the methods that a `fields.Method` names.
+- Members of schemas and field classes that Marshmallow calls, such as `handle_error` and `_serialize`.
+
 ## `pydantic`
 
 - Fields and `model_config` of models.
