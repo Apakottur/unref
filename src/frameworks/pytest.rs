@@ -18,6 +18,8 @@ use super::{Context, Rules, Settings, file_name};
 
 const PYTEST_FILES: [&str; 2] = ["test_*.py", "*_test.py"];
 const PYTEST_CONFTEST: &str = "conftest.py";
+/// The variable of a test module or `conftest.py` that names the plugins to load.
+const PYTEST_PLUGINS: &str = "pytest_plugins";
 /// `pytest.fixture` as `pytest` gives it out, and where it is defined, and the same for the fixtures of
 /// pytest-asyncio.
 pub(super) const PYTEST_FIXTURES: [&str; 4] = [
@@ -55,6 +57,8 @@ const PYTEST_CONFTEST_VARIABLES: [&str; 2] = ["collect_ignore", "collect_ignore_
 pub(super) struct Pytest {
     /// The classes that the test classes inherit from, by their dotted names.
     bases: FxHashSet<String>,
+    /// The modules that `pytest_plugins` names, by their dotted names.
+    plugins: FxHashSet<String>,
 }
 
 impl Rules for Pytest {
@@ -72,6 +76,28 @@ impl Rules for Pytest {
 
     fn decorators(&self) -> &'static [Decorators] {
         PYTEST_DECORATORS
+    }
+
+    fn file(&mut self, context: &Context, module: usize) {
+        let strings = &context.files[module].hints.dotted_strings;
+        self.plugins.extend(
+            strings
+                .iter()
+                .filter(|(variable, _)| variable == PYTEST_PLUGINS)
+                .map(|(_, plugin)| plugin.clone()),
+        );
+    }
+
+    /// pytest imports the test files and each `conftest.py` by their paths, and the plugins that
+    /// `pytest_plugins` names.
+    fn runs(&self, context: &Context, module: usize) -> bool {
+        let path = context.path(module);
+        file_name(path) == PYTEST_CONFTEST
+            || is_pytest_file(path)
+            || self.plugins.contains(&context.module_names[module].name)
+            || context.root_names[module]
+                .as_ref()
+                .is_some_and(|name| self.plugins.contains(name))
     }
 
     /// Check whether pytest finds and calls a definition by itself.
@@ -92,7 +118,7 @@ impl Rules for Pytest {
         }
 
         let Some(class) = context.class_name(definition, module) else {
-            if kind == Kind::Variable && name == "pytest_plugins" {
+            if kind == Kind::Variable && name == PYTEST_PLUGINS {
                 return true;
             }
             if file_name(path) == PYTEST_CONFTEST {

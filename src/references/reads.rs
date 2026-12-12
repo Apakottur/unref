@@ -255,6 +255,7 @@ impl<'a> Walker<'_, '_> {
     /// `called` is the attribute read from its result, as in `Class().name`. It is read from the
     /// class when what is called is a name, or a chain of attributes that starts with one.
     pub(super) fn visit_call(&mut self, call: &'a ast::ExprCall, called: Option<Name>) {
+        self.add_string_import(call);
         // The namespace of the module, other than to look up a key in it, reads every name of it.
         if self.is_module_namespace_call(call) {
             self.references.namespace_reads.insert(self.owner);

@@ -18,11 +18,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::classes::ClassHierarchy;
 use crate::config::Config;
 use crate::definitions::Definition;
-use crate::discover::discover;
+use crate::discover::{PathPatterns, discover};
 use crate::external::ExternalModules;
 use crate::files::{FileFacts, analyze_files};
 use crate::frameworks::{FrameworkRules, ProjectFile, Settings};
-use crate::models::{Finding, Framework};
+use crate::ignores::ignored_codes;
+use crate::models::{Finding, Framework, Rule};
 use crate::modules::{ModuleName, module_name, resolve, root_name};
 use crate::references::{Index, ModulePattern, Owner};
 use crate::resolver::Resolver;
@@ -30,13 +31,17 @@ use crate::symbols::ModuleSymbols;
 use crate::timings::Timings;
 
 use class_members::Classes;
-use findings::{findings, transitive_definitions};
+use findings::{MODULE_LINE, findings, transitive_findings};
 use graph::{Graph, Reachable};
 use imports::{import_siblings, is_external, is_external_import, search_path};
 use name_patterns::expand_name_patterns;
 use reveals::Revealer;
-use roots::{Root, find_roots};
+use roots::{Root, entry_modules, find_roots};
 use uses::{AllUses, Uses, find_uses};
+
+/// The files that Python and its packaging tools run by their names: the one of a package that
+/// `python -m` runs, and the build script of setuptools.
+const RUN_FILES: [&str; 2] = ["__main__.py", "setup.py"];
 
 /// A definition of the project, by its index among the definitions of every file in order.
 type DefinitionId = usize;
@@ -214,20 +219,33 @@ pub(crate) fn find_unused(
         .facts
         .iter()
         .any(|file_facts| !file_facts.reveal_comments.is_empty());
-    // The experiment of issue 382 turns the option on from the environment too, for the comparison.
-    let only_reachable = options.only_reachable_modules
-        || std::env::var_os("UNREF_ONLY_REACHABLE_MODULES").is_some();
-    let (reachable, kept_now) = if only_reachable {
-        let (reachable, kept_now) = reachable_modules(&project, &kept);
-        (Some(reachable), kept_now)
-    } else {
-        (None, kept.iter().map(|(id, _)| *id).collect())
+    // With `entry`, only the modules that are reached from the roots run, and a definition counts as
+    // used whatever references it only once its module runs.
+    let reachable = options
+        .entry
+        .as_ref()
+        .map(|entry| reachable_modules(&project, options, entry, &rules, &kept));
+    let only_reachable = reachable.is_some();
+    let kept_now: Vec<DefinitionId> = match reachable {
+        Some(_) => Vec::new(),
+        None => kept.iter().map(|(id, _)| *id).collect(),
     };
     let mut graph = Graph::new(&project, &uses, &classes, reveals, reachable);
 
-    // An ignore comment is needed for a definition that is unused without it. Such a definition is
-    // then used, and so is what it uses.
-    let kept_used = graph.use_definitions(kept_now);
+    // An ignore comment is needed for a module that does not run without it, or for a definition that
+    // is unused without it. Such a module then runs, such a definition is used, and so is what they
+    // use.
+    graph.use_definitions(kept_now);
+    let needed_modules: Vec<usize> = (0..project.files.len())
+        .filter(|&file| {
+            only_reachable
+                && !graph.is_live(file)
+                && ignored_codes(&project.facts[file].ignore_comments)
+                    .contains(&(MODULE_LINE, Rule::UnusedModule.name()))
+        })
+        .collect();
+    graph.run_modules(needed_modules.iter().copied());
+    let kept_used = graph.use_definitions([]);
     let needed: Vec<DefinitionId> = ignored.into_iter().filter(|id| !kept_used[*id]).collect();
     let mut all_used = graph.use_definitions(needed.iter().copied());
     share_used(&project, &mut all_used);
@@ -236,8 +254,11 @@ pub(crate) fn find_unused(
     let unused: Vec<DefinitionId> = (0..project.definitions.len())
         .filter(|id| !all_used[*id])
         .collect();
+    let unused_modules: Vec<usize> = (0..project.files.len())
+        .filter(|&file| only_reachable && !graph.is_live(file))
+        .collect();
     timings.end("graph reachability");
-    let is_transitive = transitive_definitions(&project, &graph, &unused);
+    let is_transitive = transitive_findings(&project, &graph, &unused, &unused_modules);
     timings.end("transitive findings");
 
     let revealer =
@@ -248,6 +269,8 @@ pub(crate) fn find_unused(
         &syntax_errors,
         &all_used,
         &needed,
+        &needed_modules,
+        &unused_modules,
         &is_transitive,
         &overloads,
         revealer.as_ref(),
@@ -347,42 +370,43 @@ impl Project {
     }
 }
 
-/// Find the modules whose code runs whatever imports them, and split the roots into those that count
-/// at once and those that count only once their module runs.
+/// Find the modules whose code runs whatever imports them, and the roots that count once their
+/// module runs, which are all of them.
 ///
-/// A module runs if an entry point names it, if it is a `__main__.py` or a script, or if a framework,
-/// an option or an override makes one of its definitions used. A dunder, or a member that a base
-/// class outside the project defines, is used only if its module runs.
+/// A module runs if the `entry` patterns match it, if an entry point names it, if it is a
+/// `__main__.py` or a `setup.py`, or if a framework runs it by itself.
 fn reachable_modules(
     project: &Project,
+    options: &Config,
+    entry: &[String],
+    rules: &FrameworkRules,
     kept: &[(DefinitionId, Root)],
-) -> (Reachable, Vec<DefinitionId>) {
+) -> Reachable {
+    let patterns = PathPatterns::new(entry, &options.root);
     let mut is_root: Vec<bool> = (0..project.files.len())
         .map(|file| {
-            project.facts[file].is_script
-                || project.files[file]
-                    .file_name()
-                    .is_some_and(|name| name == "__main__.py")
+            let path = &project.files[file];
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| RUN_FILES.contains(&name))
+                || rules.runs(file)
+                || patterns.matches(path)
         })
         .collect();
+    for file in entry_modules(project, options) {
+        is_root[file] = true;
+    }
     let mut deferred: FxHashMap<usize, Vec<DefinitionId>> = FxHashMap::default();
-    let mut now = Vec::new();
-    for &(id, root) in kept {
-        let file = project.definition_files[id];
-        match root {
-            Root::EntryPoint | Root::Framework | Root::Options | Root::Override => {
-                is_root[file] = true;
-                now.push(id);
-            }
-            Root::Dunder | Root::DummyVariable | Root::ExternalMember | Root::Registered => {
-                deferred.entry(file).or_default().push(id);
-            }
-        }
+    for &(id, _) in kept {
+        deferred
+            .entry(project.definition_files[id])
+            .or_default()
+            .push(id);
     }
     let roots = (0..project.files.len())
         .filter(|&file| is_root[file])
         .collect();
-    (Reachable { roots, deferred }, now)
+    Reachable { roots, deferred }
 }
 
 /// Mark a definition used if it is used in another file of the same source. A link to a file is a

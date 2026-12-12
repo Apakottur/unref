@@ -1,5 +1,0 @@
-[project.scripts]
-app = "app.cli:main"
-
-[tool.unref]
-only-reachable-modules = true

@@ -291,6 +291,33 @@ impl<'a> Graph<'a> {
         self.used.clone()
     }
 
+    /// Follow the code of more modules, as if a root imported them.
+    pub(super) fn run_modules(&mut self, files: impl IntoIterator<Item = usize>) {
+        for file in files {
+            self.run_module(file);
+        }
+    }
+
+    /// Check whether the code of a module is followed.
+    pub(super) fn is_live(&self, file: usize) -> bool {
+        self.live[file]
+    }
+
+    /// Get the project files that the code of a module or function imports, when only the modules
+    /// that are reached from the roots run.
+    pub(super) fn imported(&self, code: CodeId) -> &[usize] {
+        self.imports.get(&code).map_or(&[], Vec::as_slice)
+    }
+
+    /// Find the definitions that the code of a module uses directly, as if it ran.
+    pub(super) fn reached_by_module(&self, file: usize) -> FxHashSet<DefinitionId> {
+        let mut reached = FxHashSet::default();
+        if let Some(uses) = self.uses.get(file) {
+            self.look_up(uses, None, &mut reached);
+        }
+        reached
+    }
+
     /// Find the definitions that the code of a function uses directly, as if it were used. A definition
     /// that is not a function reaches nothing.
     ///
@@ -581,6 +608,38 @@ fn module_imports(project: &Project) -> FxHashMap<CodeId, Vec<usize>> {
                 name: (import.name != "*").then(|| import.name.clone()),
             };
             add(project.code(file, import.owner), &binding);
+        }
+        for (owner, binding) in &references.string_imports {
+            add(project.code(file, *owner), binding);
+        }
+        // A string with values in it can name any of the modules that match its literal parts.
+        let patterns = references
+            .pattern_imports
+            .iter()
+            .chain(&references.passed_patterns)
+            .map(|(owner, pattern)| (owner, pattern))
+            .chain(
+                references
+                    .pattern_reads
+                    .iter()
+                    .map(|(owner, pattern, _)| (owner, pattern)),
+            )
+            // Parts without a name, as in `f"{package}.{module}"`, match every module.
+            .filter(|(_, pattern)| {
+                let mut characters = pattern.parts.iter().flat_map(|part| part.chars());
+                characters.any(char::is_alphanumeric)
+            });
+        for (owner, pattern) in patterns {
+            let mut parts = pattern.parts.clone();
+            if let Some(first) = module.resolve(Some(&parts[0]), pattern.level) {
+                parts[0] = first;
+                let matching = (0..project.files.len())
+                    .filter(|&other| project.matches_pattern(other, &parts));
+                imports
+                    .entry(project.code(file, *owner))
+                    .or_default()
+                    .extend(matching);
+            }
         }
     }
     imports

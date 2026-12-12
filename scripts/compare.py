@@ -634,6 +634,4 @@ def compare(
 if __name__ == "__main__":
     # unref reads the packages of the active environment, which is the one of this script.
     os.environ.pop("VIRTUAL_ENV", None)
-    # TEMPORARY, for issue 382: turn `only-reachable-modules` on in HEAD to see what it changes. BASE ignores it.
-    os.environ["UNREF_ONLY_REACHABLE_MODULES"] = "1"
     app()

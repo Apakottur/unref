@@ -157,25 +157,48 @@ is the same either way.
 show-transitive = true
 ```
 
-### `only-reachable-modules`
+### `entry`
 
 By default, the code of every module counts as run, since any module can be imported or run as a
-script. Set it to count the code of a module only if the module is reached, through imports, from a
-root:
+script. So a module that nothing imports is not reported, and what it uses counts as used.
 
-- a module that an [entry point](#entry-points) names,
-- a `__main__.py`, or a script, which checks `if __name__ == "__main__":`,
-- a module with a definition that a framework, `used-names`, `used-decorators` or an override makes
-  used, such as a test module.
+Set `entry` to report the modules that nothing runs, as [Knip](https://knip.dev/) does for JavaScript.
+The code of a module then runs only if the module is an entry, or if a module that runs imports it. The
+entries are:
 
-An import in a function counts only once the function is used. The definitions of a module that is not
-reached are then unused, and so is what only they use. A library whose modules are imported by its
-users, or a module that is imported by a name built at run time, is not reached this way.
+- the files and directories that the patterns of `entry` match, with the syntax of
+  [`exclude`](#exclude): the scripts, examples and other files that are run or imported from outside
+  the project,
+- the modules that the [entry points](#entry-points) in `pyproject.toml` name,
+- each `__main__.py` and `setup.py`,
+- the modules that a [framework](frameworks.md) runs by itself: the test files, `conftest.py` and
+  `pytest_plugins` of pytest, the `tasks` modules that Celery's `autodiscover_tasks` imports, the `env.py` and migration scripts of Alembic, the configuration file of Sphinx, and, in a
+  Django project, the settings, the modules that they name by strings, the commands of `manage.py`,
+  `manage.py`, `wsgi.py`, `asgi.py`, and the `admin.py`, `apps.py`, `models`, `migrations` and
+  `templatetags` of each application.
 
 ```toml
 [tool.unref]
-only-reachable-modules = true
+entry = ["scripts", "examples", "src/app/main.py"]
 ```
+
+An empty list is enough for a project whose entry points are all in `pyproject.toml`.
+
+A module that does not run is reported as [`unused-module`](rules.md), at its first line. What it
+defines is unused too, and so is what only it uses, which [`show-transitive`](#show-transitive) prints.
+The `__init__.py` of a package that does not run stands for the modules of the package.
+
+- An import in a function counts only once the function is used.
+- A module that is imported by a string counts, as with `import_module("app.plugins")`, and so do the
+  modules whose names match the literal parts of a string with values in it, as with
+  `import_module(f"app.plugins.{name}")`. A module that is imported by a name that is built in any
+  other way is not found, and belongs in `entry`.
+- A module that checks `if __name__ == "__main__":` does not run unless it is an entry, since a script
+  that nothing runs any longer still checks it.
+- What a framework or an option makes used, such as a function that a decorator registers or a name
+  of `used-names`, is used only in a module that runs.
+- An ignore comment on the first line of a module makes it run:
+  `# unref: ignore[unused-module]`.
 
 ## Command line
 
