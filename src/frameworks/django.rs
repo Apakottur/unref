@@ -59,7 +59,7 @@ use crate::references::ClassString;
 use super::decorators::Decorators;
 use super::members::{Dotted, Members, Names};
 use super::registries::Registry;
-use super::{Call, Context, HTTP_METHODS, Rules, Settings, is_top_level, is_uppercase};
+use super::{Call, Context, HTTP_METHODS, Rules, Settings, file_name, is_top_level, is_uppercase};
 
 /// The environment variable that names the settings module of Django, and `os.environ.setdefault`,
 /// which `startproject` sets it with.
@@ -492,10 +492,25 @@ const DJANGO_DECORATORS: &[Decorators] = &[
     Decorators::methods(Dotted::Is(&DJANGO_ADMIN_DECORATORS)),
 ];
 
+/// The files that Django imports from each application by their names, and those that `startproject`
+/// makes for a server or the command line to run.
+const DJANGO_FOUND_FILES: [&str; 6] = [
+    "admin.py",
+    "apps.py",
+    "models.py",
+    "manage.py",
+    "wsgi.py",
+    "asgi.py",
+];
+/// The packages of an application whose modules Django imports by their names.
+const DJANGO_FOUND_PACKAGES: [&str; 3] = ["migrations", "templatetags", "models"];
+
 /// The rules of Django, with the modules that it reads by their names, by their indices.
 pub(super) struct Django {
     /// The settings modules.
     settings: FxHashSet<usize>,
+    /// The modules that the settings name by strings, and those of the objects that they name.
+    named_modules: FxHashSet<usize>,
     /// The modules of the root URLs, which `ROOT_URLCONF` names.
     root_urls: FxHashSet<usize>,
     /// The modules of URLs that `include` names.
@@ -576,6 +591,29 @@ impl Rules for Django {
     ) {
         self.libraries
             .variable_call(context, module, variable, call);
+    }
+
+    /// Django imports its settings and the modules that they name by strings, and, in a project with
+    /// settings, the modules that it finds in each application by their names, the commands of
+    /// `manage.py`, and the files that `startproject` makes for a server or the command line to run.
+    fn runs(&self, context: &Context, module: usize) -> bool {
+        if self.settings.contains(&module)
+            || self.named_modules.contains(&module)
+            || self.root_urls.contains(&module)
+            || self.included_urls.contains(&module)
+        {
+            return true;
+        }
+        if self.settings.is_empty() {
+            return false;
+        }
+        let path = context.path(module);
+        DJANGO_FOUND_FILES.contains(&file_name(path))
+            || is_command_module(path)
+            || path
+                .ancestors()
+                .skip(1)
+                .any(|directory| DJANGO_FOUND_PACKAGES.contains(&file_name(directory)))
     }
 
     /// Check whether Django or a server reads or calls a definition by itself.
@@ -841,6 +879,7 @@ fn django_modules(
     }
     // A string that names nothing in the project, such as a class of Django, matches no definition.
     let mut named = FxHashSet::default();
+    let mut named_modules = FxHashSet::default();
     let mut setting_members: FxHashMap<String, Vec<(usize, String)>> = FxHashMap::default();
     for (setting, string) in strings {
         let aliases = hierarchy.resolver().project_aliases(string);
@@ -854,6 +893,9 @@ fn django_modules(
                 let module = modules(&alias[..dot]).next()?;
                 Some((module, alias[dot + 1..].to_string()))
             });
+            // Django imports the module that a string names, or the module of the object that it names.
+            named_modules.extend(modules(alias));
+            named_modules.extend(class.iter().map(|(module, _)| *module));
             if let Some(class) = class {
                 for member in members {
                     setting_members
@@ -867,6 +909,7 @@ fn django_modules(
     }
     Django {
         settings,
+        named_modules,
         root_urls,
         included_urls,
         libraries,

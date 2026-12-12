@@ -160,6 +160,12 @@ trait Rules: Send + Sync {
     /// the members that `members` gives and what the decorators that `decorators` gives register.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool;
 
+    /// Check whether the framework runs or imports a module by itself, by its path or by a name that
+    /// no import of the project gives, such as a `conftest.py` of pytest.
+    fn runs(&self, _context: &Context, _module: usize) -> bool {
+        false
+    }
+
     /// Get the TypedDicts that the framework reads whole, as validating or serializing them does, each
     /// by the module and the function that the read is in, and its dotted name as it is written there.
     fn typed_dict_reads(&self, _context: &Context) -> Vec<(usize, Owner, String)> {
@@ -297,6 +303,13 @@ impl<'a> FrameworkRules<'a> {
                 .rules
                 .iter()
                 .any(|framework| framework.uses(&self.context, definition, module))
+    }
+
+    /// Check whether a framework runs or imports a module by itself.
+    pub(crate) fn runs(&self, module: usize) -> bool {
+        self.rules
+            .iter()
+            .any(|framework| framework.runs(&self.context, module))
     }
 
     /// Get the first framework that uses a definition of a module, to reveal it. The tables of each

@@ -9,6 +9,7 @@
 | `unused-method`               | A function directly in a class.                                       |
 | `unused-variable`             | A module-level variable.                                              |
 | `unused-attribute`            | A class attribute, or an instance attribute (`self.value = ...`).     |
+| `unused-module`               | A module that nothing runs or imports, see [`extra-entry-points`](configuration.md#extra-entry-points). |
 | `unused-ignore-comment`       | An ignore comment, or a code of one, that ignores nothing.            |
 | `invalid-ignore-comment`      | An ignore comment that names no code, or that does not parse.         |
 | `ignore-comment-unknown-rule` | A code of an ignore comment that unref does not know.                 |

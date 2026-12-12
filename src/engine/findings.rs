@@ -7,47 +7,115 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ignores::apply_ignore_comments;
-use crate::models::Finding;
+use crate::models::{Finding, Rule};
 use crate::transitive::transitive;
 
 use super::reveals::{Revealer, reveal_findings};
 use super::{DefinitionId, Graph, Project};
 
-/// Find the unused definitions that only other unused definitions reach.
+/// The line of the finding of an unused module, which an ignore comment on that line ignores.
+pub(super) const MODULE_LINE: u32 = 1;
+
+/// The unused definitions and modules that only other unused definitions and modules reach.
+pub(super) struct Transitive {
+    definitions: FxHashSet<DefinitionId>,
+    modules: FxHashSet<usize>,
+}
+
+impl Transitive {
+    /// Check whether an unused definition is reached only from what is unused too.
+    pub(super) fn contains(&self, id: DefinitionId) -> bool {
+        self.definitions.contains(&id)
+    }
+}
+
+/// Find the unused definitions and modules that only other unused definitions and modules reach.
 ///
 /// An unused function reaches what its code uses, as it would if it were used. An unused class reaches
 /// what is defined in it, and an unused function what is defined in it, since deleting them deletes
 /// those too. An ignored definition is used, so it reaches nothing here.
-pub(super) fn transitive_definitions(
+///
+/// An unused module reaches what is defined in it and what its code uses, with the unused modules that
+/// it imports, and the `__init__.py` of an unused package reaches the modules of the package, which
+/// cannot be imported without it. An unused function also reaches the unused modules that it imports.
+pub(super) fn transitive_findings(
     project: &Project,
     graph: &Graph,
     unused: &[DefinitionId],
-) -> FxHashSet<DefinitionId> {
+    unused_modules: &[usize],
+) -> Transitive {
     let mut position: Vec<Option<usize>> = vec![None; project.definitions.len()];
     for (index, &id) in unused.iter().enumerate() {
         position[id] = Some(index);
     }
+    // The unused modules follow the unused definitions.
+    let mut module_position: Vec<Option<usize>> = vec![None; project.files.len()];
+    for (index, &file) in unused_modules.iter().enumerate() {
+        module_position[file] = Some(unused.len() + index);
+    }
+    // A module that imports itself, as from one of its functions, is not reached by that.
+    let modules_of = |code: usize, own: usize| {
+        graph
+            .imported(code)
+            .iter()
+            .filter(move |&&file| file != own)
+            .filter_map(|&file| module_position[file])
+    };
     // What each unused definition reaches is looked up on its own.
     let mut successors: Vec<Vec<usize>> = unused
         .par_iter()
-        .map(|&id| graph.reached(id, &position))
+        .map(|&id| {
+            let mut reached = graph.reached(id, &position);
+            if !unused_modules.is_empty() {
+                reached.extend(modules_of(
+                    project.function_code(id),
+                    project.definition_files[id],
+                ));
+            }
+            reached
+        })
         .collect();
+    successors.extend(unused_modules.iter().map(|&file| {
+        let mut found = graph.reached_by_module(file, &position);
+        found.extend(modules_of(file, file));
+        if project.names[file].is_package {
+            let package = &project.names[file].name;
+            found.extend(unused_modules.iter().filter_map(|&other| {
+                let name = project.names[other].name.strip_prefix(package.as_str())?;
+                let name = name.strip_prefix('.')?;
+                (!name.contains('.')).then(|| module_position[other])?
+            }));
+        }
+        found
+    }));
 
     for (index, &id) in unused.iter().enumerate() {
         let (file, definition) = (project.definition_files[id], &project.definitions[id]);
         // A definition in a class is in the class first, even if the class is in a function.
         let container = definition.class.or(definition.owner);
-        if let Some(container) = container.and_then(|index| position[project.id(file, index)]) {
+        // A definition at the top level of a module, or in a class or function that is used, is in
+        // the module.
+        let container = container
+            .and_then(|container| position[project.id(file, container)])
+            .or(module_position[file]);
+        if let Some(container) = container {
             successors[container].push(index);
         }
     }
 
-    transitive(&successors)
-        .into_iter()
-        .enumerate()
-        .filter(|(_, reached)| *reached)
-        .map(|(index, _)| unused[index])
-        .collect()
+    let reached = transitive(&successors);
+    Transitive {
+        definitions: (0..unused.len())
+            .filter(|&index| reached[index])
+            .map(|index| unused[index])
+            .collect(),
+        modules: unused_modules
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| reached[unused.len() + index])
+            .map(|(_, &file)| file)
+            .collect(),
+    }
 }
 
 /// Make the findings of a project.
@@ -61,7 +129,9 @@ pub(super) fn findings(
     syntax_errors: &FxHashMap<Arc<Path>, Finding>,
     used: &[bool],
     needed: &[DefinitionId],
-    is_transitive: &FxHashSet<DefinitionId>,
+    needed_modules: &[usize],
+    unused_modules: &[usize],
+    is_transitive: &Transitive,
     overloads: &[DefinitionId],
     revealer: Option<&Revealer>,
 ) -> Vec<Finding> {
@@ -90,15 +160,28 @@ pub(super) fn findings(
                     column: definition.column,
                     code: definition.kind.code(),
                     name: definition.name.clone(),
-                    transitive: is_transitive.contains(&id),
+                    transitive: is_transitive.contains(id),
                     detail: String::new(),
                     notes: Vec::new(),
                 }
             })
             .collect();
+        // A module that does not run is a finding at its start, by its name.
+        if unused_modules.binary_search(&file).is_ok() {
+            file_findings.push(Finding {
+                transitive: is_transitive.modules.contains(&file),
+                ..Finding::new(
+                    path.to_path_buf(),
+                    MODULE_LINE,
+                    1,
+                    Rule::UnusedModule,
+                    project.names[file].name.clone(),
+                )
+            });
+        }
 
         // A code of an ignore comment that ignores nothing is a finding itself.
-        let ignored: Vec<(u32, &str)> = needed
+        let mut ignored: Vec<(u32, &str)> = needed
             .iter()
             .filter(|id| project.definition_files[**id] == file)
             .map(|id| {
@@ -106,6 +189,9 @@ pub(super) fn findings(
                 (definition.line, definition.kind.code().name())
             })
             .collect();
+        if needed_modules.binary_search(&file).is_ok() {
+            ignored.push((MODULE_LINE, Rule::UnusedModule.name()));
+        }
         let file_facts = &project.facts[file];
         file_findings.extend(apply_ignore_comments(
             path,
@@ -121,7 +207,7 @@ pub(super) fn findings(
             path,
             file,
             used,
-            is_transitive,
+            &is_transitive.definitions,
         ));
         file_findings.sort_by_key(|finding| (finding.line, finding.column, finding.code.name()));
         all.extend(file_findings);

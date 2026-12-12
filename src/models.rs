@@ -74,6 +74,7 @@ pub(crate) enum Rule {
     UnusedMethod,
     UnusedVariable,
     UnusedAttribute,
+    UnusedModule,
     UnusedIgnoreComment,
     InvalidIgnoreComment,
     UnknownCode,
@@ -84,12 +85,13 @@ pub(crate) enum Rule {
 
 impl Rule {
     /// Every rule.
-    pub(crate) const ALL: [Rule; 11] = [
+    pub(crate) const ALL: [Rule; 12] = [
         Rule::UnusedFunction,
         Rule::UnusedClass,
         Rule::UnusedMethod,
         Rule::UnusedVariable,
         Rule::UnusedAttribute,
+        Rule::UnusedModule,
         Rule::UnusedIgnoreComment,
         Rule::InvalidIgnoreComment,
         Rule::UnknownCode,
@@ -106,6 +108,7 @@ impl Rule {
             Rule::UnusedMethod => "unused-method",
             Rule::UnusedVariable => "unused-variable",
             Rule::UnusedAttribute => "unused-attribute",
+            Rule::UnusedModule => "unused-module",
             Rule::UnusedIgnoreComment => "unused-ignore-comment",
             Rule::InvalidIgnoreComment => "invalid-ignore-comment",
             Rule::UnknownCode => "ignore-comment-unknown-rule",

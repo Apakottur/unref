@@ -162,6 +162,29 @@ is the same either way.
 show-transitive = true
 ```
 
+### `extra-entry-points`
+
+By default, every Python file is an entry point: its code counts as run, so a module that nothing
+imports is not reported, and what it uses counts as used.
+
+Set this option to report such modules as [`unused-module`](rules.md). A module then runs only if it
+is one of these entry points, or if a module that runs imports it:
+
+- the [entry points](#entry-points) in `pyproject.toml`,
+- the files that Python and the [frameworks](frameworks.md) run by themselves, such as `__main__.py`,
+  test files and migrations,
+- the files and directories that the patterns of the option match, with the syntax of
+  [`exclude`](#exclude).
+
+```toml
+[tool.unref]
+extra-entry-points = ["scripts", "examples/*.py"]
+```
+
+An empty list keeps only the first two. Checking `if __name__ == "__main__":` does not make a module
+an entry point. To keep a module without listing it, put `# unref: ignore[unused-module]` on its first
+line.
+
 ## Command line
 
 `unref [paths]` checks the given files and directories, or the project root.

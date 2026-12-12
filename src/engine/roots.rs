@@ -253,6 +253,13 @@ fn registers_on_class_name(
     })
 }
 
+/// Find the modules that the entry points of a project name, by their files.
+pub(super) fn entry_modules(project: &Project, options: &Config) -> Vec<usize> {
+    entry_objects(&options.entry_points, &project.files_by_name)
+        .into_keys()
+        .collect()
+}
+
 /// Find the objects that the entry points of a project name.
 ///
 /// Returns the qualified names of the objects in each file. `module:Class.method` names the class, and

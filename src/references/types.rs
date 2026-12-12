@@ -189,6 +189,12 @@ pub(crate) struct References {
     /// The modules whose names match a pattern that are passed on, as `return module` after
     /// `module = import_module(f"plugins.{name}")`.
     pub passed_patterns: FxHashSet<(Owner, ModulePattern)>,
+    /// The modules that are imported by a string, as `import_module("package.module")`, each as the
+    /// import that it stands for.
+    pub string_imports: FxHashSet<(Owner, Binding)>,
+    /// The modules whose names match a pattern that are imported by a string with values in it, as
+    /// `import_module(f"plugins.{name}")`, without those of a string with no literal part.
+    pub pattern_imports: FxHashSet<(Owner, ModulePattern)>,
     /// The owners that pass on the module itself, as `sys.modules[__name__]`.
     pub passed_self: FxHashSet<Owner>,
     /// The names that are imported from another module. A star import has the name `*`.
