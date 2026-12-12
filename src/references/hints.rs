@@ -39,6 +39,11 @@ const ADMIN_OPTIONS: [&str; 10] = [
     "autocomplete_fields",
 ];
 const METHOD_ARGUMENT: &str = "method";
+/// A hint for frameworks: the last name of the field of Marshmallow that names methods of its schema,
+/// by its first positional argument or by these arguments, which the rules of Marshmallow, in
+/// `frameworks/marshmallow.rs`, check the call of.
+const METHOD_FIELD: &str = "Method";
+const METHOD_FIELD_ARGUMENTS: [&str; 2] = ["serialize", "deserialize"];
 /// A hint for frameworks: the class of Pydantic that validates a type given to it, whose TypedDicts the
 /// rules of Pydantic, in `frameworks/pydantic.rs`, read whole.
 const TYPE_ADAPTER: &str = "TypeAdapter";
@@ -237,7 +242,8 @@ impl Walker<'_, '_> {
     }
 
     /// Add the strings that an assignment in a class body names members by: those of an option of
-    /// Django's admin, in a tuple, list, set or dict, and the `method` argument of a call.
+    /// Django's admin, in a tuple, list, set or dict, the `method` argument of a call, and those of a
+    /// `Method` field of Marshmallow.
     pub(super) fn add_class_strings(&mut self, targets: &[Expr], value: Option<&Expr>) {
         let ([Expr::Name(target)], Some(value)) = (targets, value) else {
             return;
@@ -260,6 +266,37 @@ impl Walker<'_, '_> {
         {
             let method = ClassString::Method(literal.value.to_str().to_string());
             self.hints.class_strings.insert((class, method));
+        }
+        if let Expr::Call(call) = value {
+            self.add_method_field_strings(class, call);
+        }
+    }
+
+    /// Add the methods that a call whose last name is `Method` names, as a `Method` field of
+    /// Marshmallow does, by its first positional argument or its `serialize` or `deserialize` argument.
+    fn add_method_field_strings(&mut self, class: Index, call: &ast::ExprCall) {
+        let last = match &*call.func {
+            Expr::Name(name) => name.id.as_str(),
+            Expr::Attribute(attribute) => attribute.attr.as_str(),
+            _ => return,
+        };
+        if last != METHOD_FIELD {
+            return;
+        }
+        let Some(called) = dotted_name(&call.func, Unwrap::Call) else {
+            return;
+        };
+        let keywords = METHOD_FIELD_ARGUMENTS
+            .iter()
+            .filter_map(|argument| call.arguments.find_keyword(argument));
+        let values =
+            (call.arguments.args.first().into_iter()).chain(keywords.map(|keyword| &keyword.value));
+        for value in values {
+            if let Expr::StringLiteral(literal) = value {
+                let method = literal.value.to_str().to_string();
+                let field = ClassString::MethodField(called.clone(), method);
+                self.hints.class_strings.insert((class, field));
+            }
         }
     }
 

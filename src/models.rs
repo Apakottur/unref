@@ -35,6 +35,7 @@ frameworks! {
     Unittest => "unittest",
     Stdlib => "stdlib",
     Pydantic => "pydantic",
+    Marshmallow => "marshmallow",
     Dataclasses => "dataclasses",
     Sqlalchemy => "sqlalchemy",
     Alembic => "alembic",
