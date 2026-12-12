@@ -10,6 +10,8 @@ mod scopes;
 mod type_strings;
 mod types;
 
+use std::sync::Arc;
+
 use ruff_python_ast::visitor::{
     Visitor, walk_except_handler, walk_expr, walk_pattern, walk_stmt, walk_type_param,
     walk_with_item,
@@ -29,8 +31,8 @@ use reads::attribute_chain;
 use scopes::{Scope, ScopeKind, Target};
 
 pub(crate) use types::{
-    Binding, Bindings, ClassString, ConfigObject, Hints, Implementer, Import, ImportedRead, Index,
-    ModulePattern, NAME_GAP, Owner, Read, Receiver, References, WholeRead,
+    Binding, Bindings, ClassString, ConfigObject, FileReads, Hints, Implementer, Import,
+    ImportedRead, Index, ModulePattern, NAME_GAP, Owner, Read, Receiver, References, WholeRead,
 };
 
 /// Find what a Python module defines and refers to.
@@ -66,7 +68,7 @@ pub(crate) fn walk_module(
     walker.visit_body(&module.body);
     // What reaches the module is read from the module itself, or from what it imports.
     walker.close(0, &FxHashSet::default(), Target::Module);
-    walker.references.bindings = std::mem::take(&mut walker.scopes[0].imports);
+    walker.references.bindings = Arc::new(std::mem::take(&mut walker.scopes[0].imports));
     for scope in &mut walker.scopes {
         if let Some(function) = scope.function
             && scope.kind == ScopeKind::Function
@@ -80,6 +82,7 @@ pub(crate) fn walk_module(
                 .extend(std::mem::take(&mut scope.imports));
         }
     }
+    walker.definitions.shrink_to_fit();
     (walker.definitions, walker.references, walker.hints)
 }
 

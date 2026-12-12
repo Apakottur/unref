@@ -2,6 +2,7 @@
 //! the imports of the scripts of a package stand for.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ruff_python_stdlib::builtins::is_python_builtin;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -158,20 +159,16 @@ fn import_relative(
             import
         })
         .collect();
-    references.imported_reads = std::mem::take(&mut references.imported_reads)
-        .into_iter()
-        .map(|mut read| {
-            if is_sibling(read.binding.module.as_deref(), read.binding.level) {
-                read.binding.level = 1;
-            }
-            read
-        })
-        .collect();
-    for binding in references
-        .bindings
+    for read in &mut file_facts.reads.imported_reads {
+        if is_sibling(read.binding.module.as_deref(), read.binding.level) {
+            read.binding.level = 1;
+        }
+    }
+    // Nothing else holds the bindings yet, so they are changed in place.
+    for binding in Arc::make_mut(&mut references.bindings)
         .values_mut()
         .flatten()
-        .chain(file_facts.lazy.values_mut().flatten())
+        .chain(Arc::make_mut(&mut file_facts.lazy).values_mut().flatten())
     {
         if is_sibling(binding.module.as_deref(), binding.level) {
             binding.level = 1;

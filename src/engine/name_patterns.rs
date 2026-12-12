@@ -37,14 +37,14 @@ pub(super) fn expand_name_patterns(facts: &mut [FileFacts], project: &Project, c
         found: FxHashMap::default(),
     };
     for (file, file_facts) in facts.iter_mut().enumerate() {
-        let references = &mut file_facts.references;
-        if !references.has_name_patterns {
+        if !file_facts.references.has_name_patterns {
             continue;
         }
+        let references = &mut file_facts.reads;
         let module = &project.names[file].name;
         let reads: Vec<Read> = references
             .reads
-            .extract_if(|read| {
+            .extract_if(.., |read| {
                 is_pattern(&read.root) || has_pattern(&read.attributes, read.called.as_ref())
             })
             .collect();
@@ -59,7 +59,7 @@ pub(super) fn expand_name_patterns(facts: &mut [FileFacts], project: &Project, c
                 let chains =
                     matcher.chains(classes, &start, &read.attributes, read.called.as_ref());
                 for (attributes, called) in chains {
-                    references.reads.insert(Read {
+                    references.reads.push(Read {
                         root: root.clone(),
                         attributes,
                         called,
@@ -70,14 +70,16 @@ pub(super) fn expand_name_patterns(facts: &mut [FileFacts], project: &Project, c
         }
         let reads: Vec<ImportedRead> = references
             .imported_reads
-            .extract_if(|read| has_pattern(&read.attributes, read.called.as_ref()))
+            .extract_if(.., |read| {
+                has_pattern(&read.attributes, read.called.as_ref())
+            })
             .collect();
         for read in reads {
             let start = imported_name(&project.names[file], &read.binding).unwrap_or_default();
             for (attributes, called) in
                 matcher.chains(classes, &start, &read.attributes, read.called.as_ref())
             {
-                references.imported_reads.insert(ImportedRead {
+                references.imported_reads.push(ImportedRead {
                     attributes,
                     called,
                     ..read.clone()
@@ -87,7 +89,7 @@ pub(super) fn expand_name_patterns(facts: &mut [FileFacts], project: &Project, c
         let first = project.first_definition[file];
         let members: Vec<_> = references
             .members
-            .extract_if(|(_, _, name)| is_pattern(name))
+            .extract_if(.., |(_, _, name)| is_pattern(name))
             .collect();
         for (owner, receiver, name) in members {
             let (Receiver::Own(class) | Receiver::Super(class)) = receiver;
@@ -100,13 +102,13 @@ pub(super) fn expand_name_patterns(facts: &mut [FileFacts], project: &Project, c
                 {
                     references
                         .members
-                        .insert((owner, receiver.clone(), name.clone()));
+                        .push((owner, receiver.clone(), name.clone()));
                 }
             }
         }
         let attributes: Vec<_> = references
             .attributes
-            .extract_if(|(_, name)| is_pattern(name))
+            .extract_if(.., |(_, name)| is_pattern(name))
             .collect();
         for (owner, name) in attributes {
             let names = matcher.matches(&name);
@@ -116,7 +118,7 @@ pub(super) fn expand_name_patterns(facts: &mut [FileFacts], project: &Project, c
         }
         let pattern_reads: Vec<_> = references
             .pattern_reads
-            .extract_if(|(_, _, name)| is_pattern(name))
+            .extract_if(.., |(_, _, name)| is_pattern(name))
             .collect();
         for (owner, pattern, name) in pattern_reads {
             let names = matcher.matches(&name);
