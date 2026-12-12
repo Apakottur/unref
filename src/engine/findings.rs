@@ -30,13 +30,7 @@ pub(super) fn transitive_definitions(
     // What each unused definition reaches is looked up on its own.
     let mut successors: Vec<Vec<usize>> = unused
         .par_iter()
-        .map(|&id| {
-            graph
-                .reached(id)
-                .into_iter()
-                .filter_map(|other| position[other])
-                .collect()
-        })
+        .map(|&id| graph.reached(id, &position))
         .collect();
 
     for (index, &id) in unused.iter().enumerate() {
