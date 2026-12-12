@@ -13,6 +13,9 @@ def validates(name):
 class Plain:
     name = fields.Str()  # expect: 5 [unused-attribute]
 
+    class Meta:  # expect: 11 [unused-class]
+        ordered = True  # expect: 9 [unused-attribute] transitive
+
     def get_full_name(self, obj):  # expect: 9 [unused-method]
         return obj
 

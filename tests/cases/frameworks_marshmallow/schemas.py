@@ -7,10 +7,13 @@ from marshmallow.decorators import post_load
 from custom_fields import Upper, padded, plain
 
 
-# The fields and hooks of a mixin are those of the schemas that inherit from it.
+# The fields, hooks and `Meta` of a mixin are those of the schemas that inherit from it.
 class TimestampMixin:
     created = fields.DateTime()
     note = "not a field"  # expect: 5 [unused-attribute]
+
+    class Meta:
+        ordered = True
 
     @pre_load
     def strip(self, data, **kwargs):
