@@ -1,3 +1,3 @@
-from app import kept  # unref: ignore[unused-module]
+from app.helpers import keep  # unref: ignore[unused-module]
 
-kept.keep()
+keep()

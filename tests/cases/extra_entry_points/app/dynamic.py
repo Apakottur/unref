@@ -1,3 +1,2 @@
-# Imported by a string.
-def setup():  # expect: 5 [unused-function]
-    return "setup"
+# Imported by a string, so it runs.
+NAME = "dynamic"  # expect: 1 [unused-variable]

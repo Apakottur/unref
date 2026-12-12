@@ -1,15 +1,10 @@
-from app.helpers import only_orphans  # expect: 1 [unused-module]
+from app.helpers import only_orphan  # expect: 1 [unused-module]
 
 
 def helper():  # expect: 5 [unused-function] transitive
-    only_orphans()
+    return only_orphan()
 
 
-helper()
-
-
-def again():  # expect: 5 [unused-function] transitive
-    # A module that imports itself is not reached by that.
-    from app import orphan
-
-    orphan.helper()
+# Checking `__name__` does not make a module an entry point.
+if __name__ == "__main__":
+    helper()

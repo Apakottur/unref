@@ -164,53 +164,26 @@ show-transitive = true
 
 ### `extra-entry-points`
 
-By default, the option is unset and every Python file is an entry point: the code of every module
-counts as run, since any module can be imported or run as a script. So a module that nothing imports is
-not reported, and what it uses counts as used.
+By default, every Python file is an entry point: its code counts as run, so a module that nothing
+imports is not reported, and what it uses counts as used.
 
-Set it, even to an empty list, to report the modules that nothing runs, as [Knip](https://knip.dev/)
-does for JavaScript. The code of a module then runs only if the module is an entry point, or if a
-module that runs imports it. The entry points are then:
+Set this option to report such modules as [`unused-module`](rules.md). A module then runs only if it
+is one of these entry points, or if a module that runs imports it:
 
-- the modules that the [entry points](#entry-points) in `pyproject.toml` name,
-- each `__main__.py` and `setup.py`,
-- the modules that a [framework](frameworks.md) runs by itself: the test files, `conftest.py` and
-  `pytest_plugins` of pytest, the `tasks` modules that Celery's `autodiscover_tasks` imports, the `env.py`
-  and migration scripts of Alembic, the configuration file of Sphinx, and, in a
-  Django project, the settings, the modules that they name by strings, the commands of `manage.py`,
-  `manage.py`, `wsgi.py`, `asgi.py`, and the `admin.py`, `apps.py`, `models`, `migrations` and
-  `templatetags` of each application,
+- the [entry points](#entry-points) in `pyproject.toml`,
+- the files that Python and the [frameworks](frameworks.md) run by themselves, such as `__main__.py`,
+  test files and migrations,
 - the files and directories that the patterns of the option match, with the syntax of
-  [`exclude`](#exclude): the scripts, examples and other files that are run or imported from outside
-  the project.
+  [`exclude`](#exclude).
 
 ```toml
 [tool.unref]
-# Only the entry points above.
-extra-entry-points = []
+extra-entry-points = ["scripts", "examples/*.py"]
 ```
 
-```toml
-[tool.unref]
-# The entry points above, and every file under `scripts`, the files directly in `examples`, and one file.
-extra-entry-points = ["scripts", "examples/*.py", "src/app/main.py"]
-```
-
-A module that does not run is reported as [`unused-module`](rules.md), at its first line. What it
-defines is unused too, and so is what only it uses, which [`show-transitive`](#show-transitive) prints.
-The `__init__.py` of a package that does not run stands for the modules of the package.
-
-- An import in a function counts only once the function is used.
-- A module that is imported by a string counts, as with `import_module("app.plugins")`, and so do the
-  modules whose names match the literal parts of a string with values in it, as with
-  `import_module(f"app.plugins.{name}")`. A module that is imported by a name that is built in any
-  other way is not found, and belongs in the option.
-- A module that checks `if __name__ == "__main__":` does not run unless it is an entry point, since a
-  script that nothing runs any longer still checks it.
-- What a framework or an option makes used, such as a function that a decorator registers or a name
-  of `used-names`, is used only in a module that runs.
-- An ignore comment on the first line of a module makes it run:
-  `# unref: ignore[unused-module]`.
+An empty list keeps only the first two. Checking `if __name__ == "__main__":` does not make a module
+an entry point. To keep a module without listing it, put `# unref: ignore[unused-module]` on its first
+line.
 
 ## Command line
 

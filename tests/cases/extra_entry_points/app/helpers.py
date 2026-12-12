@@ -6,5 +6,13 @@ def run_pipeline():
     return "pipeline"
 
 
-def only_orphans():  # expect: 5 [unused-function] transitive
-    return "only modules that do not run call this"
+def check():
+    return True
+
+
+def keep():
+    return "kept"
+
+
+def only_orphan():  # expect: 5 [unused-function] transitive
+    return "only a module that does not run calls this"

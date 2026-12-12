@@ -65,24 +65,19 @@ pub(super) fn transitive_findings(
     let mut successors: Vec<Vec<usize>> = unused
         .par_iter()
         .map(|&id| {
-            let reached = graph.reached(id);
-            let definitions = reached.into_iter().filter_map(|other| position[other]);
-            if unused_modules.is_empty() {
-                definitions.collect()
-            } else {
-                definitions
-                    .chain(modules_of(
-                        project.function_code(id),
-                        project.definition_files[id],
-                    ))
-                    .collect()
+            let mut reached = graph.reached(id, &position);
+            if !unused_modules.is_empty() {
+                reached.extend(modules_of(
+                    project.function_code(id),
+                    project.definition_files[id],
+                ));
             }
+            reached
         })
         .collect();
     successors.extend(unused_modules.iter().map(|&file| {
-        let reached = graph.reached_by_module(file);
-        let definitions = reached.into_iter().filter_map(|other| position[other]);
-        let mut found: Vec<usize> = definitions.chain(modules_of(file, file)).collect();
+        let mut found = graph.reached_by_module(file, &position);
+        found.extend(modules_of(file, file));
         if project.names[file].is_package {
             let package = &project.names[file].name;
             found.extend(unused_modules.iter().filter_map(|&other| {

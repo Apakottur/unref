@@ -2,9 +2,11 @@
 
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder, gitconfig_excludes_path};
+use rayon::prelude::*;
 
 use crate::config::Config;
 use crate::models::{Finding, Rule};
@@ -36,7 +38,7 @@ const DEFAULT_EXCLUDE: [&str; 20] = [
 
 /// The patterns of an ignore file, such as a `.gitignore` file, with the absolute directory that they
 /// are relative to.
-type IgnoreFile = (PathBuf, Gitignore);
+type IgnoreFile = Arc<(PathBuf, Gitignore)>;
 
 /// The files selected for the check and the I/O errors encountered while finding them.
 #[derive(Default)]
@@ -46,6 +48,12 @@ pub(crate) struct Discovery {
 }
 
 impl Discovery {
+    /// Add the files and errors found elsewhere.
+    fn extend(&mut self, other: Discovery) {
+        self.files.extend(other.files);
+        self.errors.extend(other.errors);
+    }
+
     fn record_error(&mut self, path: &Path, error: &io::Error) {
         self.errors.push(Finding::new(
             path.to_path_buf(),
@@ -87,7 +95,7 @@ fn discover_files(paths: &[PathBuf], options: &Config, validate_explicit: bool) 
             continue;
         }
         match metadata {
-            Ok(_) if is_directory => walk(&path, &excluded, gitignore, &mut discovery),
+            Ok(_) if is_directory => discovery.extend(walk(&path, &excluded, gitignore)),
             Err(error) if validate_explicit => discovery.record_error(input, &error),
             // A file that is given directly is checked unless `force_exclude` is set, as with ruff and
             // ty. A normal check reports failures when it tries to read the file.
@@ -313,16 +321,14 @@ fn without_root(path: &Path) -> PathBuf {
 /// Add the Python files under a directory. Skips the excluded files and directories, and the ones
 /// that git ignores. The directory itself is always walked, even if it is excluded or ignored, as with
 /// ruff and ty: only a pattern that matches what is under it counts.
-fn walk(directory: &Path, excluded: &Exclude, gitignore: bool, discovery: &mut Discovery) {
+fn walk(directory: &Path, excluded: &Exclude, gitignore: bool) -> Discovery {
     let inherited = if gitignore {
         ignore_files_above(directory)
     } else {
         Vec::new()
     };
     let given = resolve(directory);
-    walk_directory(
-        directory, &given, excluded, gitignore, inherited, &given, discovery,
-    );
+    walk_directory(directory, &given, excluded, gitignore, inherited, &given)
 }
 
 /// Add the Python files under a directory, as `walk` does, with the `.gitignore` files that apply
@@ -334,8 +340,8 @@ fn walk_directory(
     gitignore: bool,
     mut ignore_files: Vec<IgnoreFile>,
     given: &Path,
-    discovery: &mut Discovery,
-) {
+) -> Discovery {
+    let mut discovery = Discovery::default();
     if gitignore {
         ignore_files.extend(read_ignore_file(&directory.join(".gitignore"), directory));
     }
@@ -343,7 +349,7 @@ fn walk_directory(
         Ok(entries) => entries,
         Err(error) => {
             discovery.record_error(directory, &error);
-            return;
+            return discovery;
         }
     };
     let mut directories = Vec::new();
@@ -392,17 +398,24 @@ fn walk_directory(
             discovery.files.push(path);
         }
     }
-    for (child, absolute) in directories {
-        walk_directory(
-            &child,
-            &absolute,
-            excluded,
-            gitignore,
-            ignore_files.clone(),
-            given,
-            discovery,
-        );
+    // The directories below are walked at once, each with the ignore files that it inherits.
+    let below: Vec<Discovery> = directories
+        .par_iter()
+        .map(|(child, absolute)| {
+            walk_directory(
+                child,
+                absolute,
+                excluded,
+                gitignore,
+                ignore_files.clone(),
+                given,
+            )
+        })
+        .collect();
+    for found in below {
+        discovery.extend(found);
     }
+    discovery
 }
 
 /// Read the ignore files that apply to a directory from above it: the global one of `core.excludesFile`
@@ -473,7 +486,7 @@ fn read_ignore_file(path: &Path, directory: &Path) -> Option<IgnoreFile> {
     {
         let _ = builder.add_line(None, line);
     }
-    Some((resolve(directory), builder.build().ok()?))
+    Some(Arc::new((resolve(directory), builder.build().ok()?)))
 }
 
 /// Check whether a line of a `.gitignore` file, or an `exclude` pattern, is valid.
@@ -497,7 +510,8 @@ fn is_ignored(
     given: &Path,
 ) -> bool {
     let mut ignored = false;
-    for (base, patterns) in ignore_files {
+    for file in ignore_files {
+        let (base, patterns) = &**file;
         let Ok(relative) = absolute.strip_prefix(base) else {
             continue;
         };

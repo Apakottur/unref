@@ -1,4 +1,4 @@
-from tests.support import check
+from app.helpers import check
 
 
 def test_app():

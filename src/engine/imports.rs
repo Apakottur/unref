@@ -2,15 +2,13 @@
 //! the imports of the scripts of a package stand for.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use rayon::prelude::*;
 use ruff_python_stdlib::builtins::is_python_builtin;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::external::{ExternalModules, environment_paths, standard_library};
 use crate::files::FileFacts;
-use crate::modules::{ModuleName, import_root, resolve};
+use crate::modules::{ModuleName, resolve};
 use crate::references::Binding;
 use crate::resolver::{Resolver, imported_name, join};
 
@@ -56,18 +54,9 @@ pub(super) fn is_external_import(
 /// A module from outside the project is looked for where the modules of the project are imported from
 /// first, as an excluded module is, then in the directories of `PYTHONPATH`, in the site-packages of
 /// the environment of the project, if there is one, and then in the standard library.
-pub(super) fn search_path(
-    files: &[Arc<Path>],
-    names: &[ModuleName],
-    python: Option<&Path>,
-) -> Vec<PathBuf> {
+pub(super) fn search_path(roots: Vec<PathBuf>, python: Option<&Path>) -> Vec<PathBuf> {
     let mut search_path: Vec<PathBuf> = Vec::new();
     let mut seen: FxHashSet<PathBuf> = FxHashSet::default();
-    let roots: Vec<PathBuf> = files
-        .par_iter()
-        .zip(names)
-        .map(|(path, name)| import_root(path, name))
-        .collect();
     // The directories of `PYTHONPATH` come before the installed packages, as Python puts them.
     let python_path: Vec<PathBuf> = std::env::var_os("PYTHONPATH").map_or_default(|paths| {
         std::env::split_paths(&paths)

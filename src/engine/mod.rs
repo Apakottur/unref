@@ -25,7 +25,7 @@ use crate::files::{FileFacts, analyze_files};
 use crate::frameworks::{FrameworkRules, ProjectFile, Settings};
 use crate::ignores::ignored_codes;
 use crate::models::{Finding, Framework, Rule};
-use crate::modules::{ModuleName, module_name, resolve, root_name};
+use crate::modules::{Directories, ModuleName, import_root, module_name, resolve, root_name};
 use crate::references::{Index, ModulePattern, Owner};
 use crate::resolver::Resolver;
 use crate::symbols::ModuleSymbols;
@@ -55,6 +55,8 @@ type CodeId = usize;
 struct Project {
     /// The files that parse.
     files: Vec<Arc<Path>>,
+    /// Each file, resolved: where it leads after its links.
+    sources: Vec<PathBuf>,
     /// What each file defines and refers to.
     facts: Vec<FileFacts>,
     /// The module name of each file.
@@ -115,9 +117,10 @@ pub(crate) fn find_unused(
         .filter(|root| root.is_dir())
         .collect();
     // Naming a module reads the directories above it, which takes most of the time of this phase.
+    let directories = Directories::default();
     let mut names: Vec<ModuleName> = files
         .par_iter()
-        .map(|path| module_name(path, &roots))
+        .map(|path| module_name(path, &roots, &directories))
         .collect();
     let mut files_by_name: FxHashMap<String, Vec<usize>> = FxHashMap::default();
     for (index, name) in names.iter().enumerate() {
@@ -127,10 +130,17 @@ pub(crate) fn find_unused(
             .push(index);
     }
     let project_root = resolve(&options.root);
-    let root_names: Vec<Option<String>> = files
-        .par_iter()
+    // Each file is resolved once, here, as it reads the links on the way to it.
+    let sources: Vec<PathBuf> = files.par_iter().map(|path| resolve(path)).collect();
+    let import_roots: Vec<PathBuf> = sources
+        .iter()
         .zip(&names)
-        .map(|(path, name)| root_name(path, name, &project_root))
+        .map(|(source, name)| import_root(source, name))
+        .collect();
+    let root_names: Vec<Option<String>> = import_roots
+        .iter()
+        .zip(&names)
+        .map(|(import_root, name)| root_name(import_root, name, &project_root))
         .collect();
     for (index, root_name) in root_names.iter().enumerate() {
         names[index].root.clone_from(root_name);
@@ -138,7 +148,7 @@ pub(crate) fn find_unused(
             files_by_name.entry(other.clone()).or_default().push(index);
         }
     }
-    let mut external = ExternalModules::new(search_path(&files, &names, options.python.as_deref()));
+    let mut external = ExternalModules::new(search_path(import_roots, options.python.as_deref()));
     import_siblings(&mut facts, &names, &files_by_name, &mut external);
     timings.end("module names and sibling imports");
 
@@ -153,6 +163,7 @@ pub(crate) fn find_unused(
     }
     let mut project = Project {
         files,
+        sources,
         facts,
         names,
         root_names,
@@ -163,6 +174,7 @@ pub(crate) fn find_unused(
     };
 
     let modules: Vec<Arc<ModuleSymbols>> = (0..project.files.len())
+        .into_par_iter()
         .map(|index| {
             let file_facts = &project.facts[index];
             Arc::new(ModuleSymbols::of(
@@ -417,9 +429,9 @@ fn reachable_modules(
 /// Mark a definition used if it is used in another file of the same source. A link to a file is a
 /// module of its own, with its own name, but deleting a definition from it deletes it from both.
 fn share_used(project: &Project, used: &mut [bool]) {
-    let mut by_source: FxHashMap<PathBuf, Vec<usize>> = FxHashMap::default();
-    for (file, path) in project.files.iter().enumerate() {
-        by_source.entry(resolve(path)).or_default().push(file);
+    let mut by_source: FxHashMap<&Path, Vec<usize>> = FxHashMap::default();
+    for (file, source) in project.sources.iter().enumerate() {
+        by_source.entry(source.as_path()).or_default().push(file);
     }
     for files in by_source.values().filter(|files| files.len() > 1) {
         // The files have the same source, so they have the same definitions in the same order.
