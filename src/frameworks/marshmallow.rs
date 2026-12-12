@@ -88,7 +88,7 @@ impl Rules for Marshmallow {
     fn file(&mut self, context: &Context, module: usize) {
         let file = &context.files[module];
         for (class, string) in &file.hints.class_strings {
-            if let ClassString::MethodField(called, method) = string
+            if let ClassString::Method(called, method) = string
                 && context.resolves_to(module, called, &MARSHMALLOW_METHOD_FIELD)
             {
                 let class = file.definitions[class.get()].qualified_name.clone();

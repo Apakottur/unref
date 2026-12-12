@@ -24,8 +24,7 @@ const SETTINGS_CALLS: [&str; 3] = ["override_settings", "modify_settings", "conf
 /// object, which the rules of Flask, in `frameworks/flask.rs`, check the instance of.
 const CONFIG_FROM_OBJECT: &str = "from_object";
 /// A hint for frameworks: the options of the classes of Django's admin whose strings name members of
-/// the class or of its model, and the argument of the filters of `django-filter` that names a method
-/// of the filter set, which the rules of Django, in `frameworks/django.rs`, check the class of.
+/// the class or of its model, which the rules of Django, in `frameworks/django.rs`, check the class of.
 const ADMIN_OPTIONS: [&str; 10] = [
     "list_display",
     "list_display_links",
@@ -38,10 +37,12 @@ const ADMIN_OPTIONS: [&str; 10] = [
     "raw_id_fields",
     "autocomplete_fields",
 ];
+/// A hint for frameworks: the argument of a call that names a method of the class that the call is in,
+/// as that of the filters of `django-filter` does, and the last name of a call that names such methods
+/// by its first positional argument or by these arguments, as that of the `Method` field of
+/// Marshmallow does. The rules of Django, in `frameworks/django.rs`, check the class, and those of
+/// Marshmallow, in `frameworks/marshmallow.rs`, the call.
 const METHOD_ARGUMENT: &str = "method";
-/// A hint for frameworks: the last name of the field of Marshmallow that names methods of its schema,
-/// by its first positional argument or by these arguments, which the rules of Marshmallow, in
-/// `frameworks/marshmallow.rs`, check the call of.
 const METHOD_FIELD: &str = "Method";
 const METHOD_FIELD_ARGUMENTS: [&str; 2] = ["serialize", "deserialize"];
 /// A hint for frameworks: the class of Pydantic that validates a type given to it, whose TypedDicts the
@@ -242,8 +243,7 @@ impl Walker<'_, '_> {
     }
 
     /// Add the strings that an assignment in a class body names members by: those of an option of
-    /// Django's admin, in a tuple, list, set or dict, the `method` argument of a call, and those of a
-    /// `Method` field of Marshmallow.
+    /// Django's admin, in a tuple, list, set or dict, and those that a call names methods by.
     pub(super) fn add_class_strings(&mut self, targets: &[Expr], value: Option<&Expr>) {
         let ([Expr::Name(target)], Some(value)) = (targets, value) else {
             return;
@@ -260,42 +260,37 @@ impl Walker<'_, '_> {
                     .into_iter()
                     .map(|string| (class, ClassString::AdminOption(string))),
             );
-        } else if let Expr::Call(call) = value
-            && let Some(keyword) = call.arguments.find_keyword(METHOD_ARGUMENT)
-            && let Expr::StringLiteral(literal) = &keyword.value
-        {
-            let method = ClassString::Method(literal.value.to_str().to_string());
-            self.hints.class_strings.insert((class, method));
         }
         if let Expr::Call(call) = value {
-            self.add_method_field_strings(class, call);
+            self.add_method_strings(class, call);
         }
     }
 
-    /// Add the methods that a call whose last name is `Method` names, as a `Method` field of
-    /// Marshmallow does, by its first positional argument or its `serialize` or `deserialize` argument.
-    fn add_method_field_strings(&mut self, class: Index, call: &ast::ExprCall) {
-        let last = match &*call.func {
-            Expr::Name(name) => name.id.as_str(),
-            Expr::Attribute(attribute) => attribute.attr.as_str(),
-            _ => return,
+    /// Add the methods that a call names: by its `method` argument, as a filter of `django-filter`
+    /// does, and, for a call whose last name is `Method`, as a `Method` field of Marshmallow, by its
+    /// first positional argument or its `serialize` or `deserialize` argument.
+    fn add_method_strings(&mut self, class: Index, call: &ast::ExprCall) {
+        let arguments = &call.arguments;
+        let is_method_field = match &*call.func {
+            Expr::Name(name) => name.id.as_str() == METHOD_FIELD,
+            Expr::Attribute(attribute) => attribute.attr.as_str() == METHOD_FIELD,
+            _ => false,
         };
-        if last != METHOD_FIELD {
-            return;
-        }
-        let Some(called) = dotted_name(&call.func, Unwrap::Call) else {
-            return;
+        let field_keywords: &[&str] = if is_method_field {
+            &METHOD_FIELD_ARGUMENTS
+        } else {
+            &[]
         };
-        let keywords = METHOD_FIELD_ARGUMENTS
-            .iter()
-            .filter_map(|argument| call.arguments.find_keyword(argument));
-        let values =
-            (call.arguments.args.first().into_iter()).chain(keywords.map(|keyword| &keyword.value));
-        for value in values {
+        let keywords = std::iter::once(&METHOD_ARGUMENT)
+            .chain(field_keywords)
+            .filter_map(|argument| arguments.find_keyword(argument))
+            .map(|keyword| &keyword.value);
+        let positional = arguments.args.first().filter(|_| is_method_field);
+        for value in positional.into_iter().chain(keywords) {
             if let Expr::StringLiteral(literal) = value {
-                let method = literal.value.to_str().to_string();
-                let field = ClassString::MethodField(called.clone(), method);
-                self.hints.class_strings.insert((class, field));
+                let called = dotted_name(&call.func, Unwrap::Call).unwrap_or_default();
+                let method = ClassString::Method(called, literal.value.to_str().to_string());
+                self.hints.class_strings.insert((class, method));
             }
         }
     }
