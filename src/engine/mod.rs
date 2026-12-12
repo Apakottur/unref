@@ -25,7 +25,7 @@ use crate::files::{FileFacts, analyze_files};
 use crate::frameworks::{FrameworkRules, ProjectFile, Settings};
 use crate::models::{Finding, Framework};
 use crate::modules::{Directories, ModuleName, import_root, module_name, resolve, root_name};
-use crate::references::{Index, ModulePattern, Owner};
+use crate::references::{FileReads, Index, ModulePattern, Owner};
 use crate::resolver::Resolver;
 use crate::symbols::ModuleSymbols;
 use crate::timings::Timings;
@@ -147,9 +147,12 @@ pub(crate) fn find_unused(
     import_siblings(&mut facts, &names, &files_by_name, &mut external);
     timings.end("module names and sibling imports");
 
-    let mut definitions = Vec::new();
-    let mut definition_files = Vec::new();
-    let mut first_definition = Vec::new();
+    // The lists are as long as the project is large, so they are given their size at once: a list that
+    // grows holds up to twice what it needs.
+    let count: usize = facts.iter().map(|facts| facts.definitions.len()).sum();
+    let mut definitions = Vec::with_capacity(count);
+    let mut definition_files = Vec::with_capacity(count);
+    let mut first_definition = Vec::with_capacity(facts.len());
     for (index, file_facts) in facts.iter_mut().enumerate() {
         first_definition.push(definitions.len());
         let file_definitions = std::mem::take(&mut file_facts.definitions);
@@ -189,6 +192,12 @@ pub(crate) fn find_unused(
     let classes = Classes::new(&project, &hierarchy);
     let mut facts = std::mem::take(&mut project.facts);
     expand_name_patterns(&mut facts, &project, &classes);
+    // The reads that only the uses are found from are taken out of the facts, which are kept for the
+    // whole check, so that those of each file are freed once its uses are found.
+    let reads: Vec<FileReads> = facts
+        .iter_mut()
+        .map(|file_facts| std::mem::take(&mut file_facts.reads))
+        .collect();
     project.facts = facts;
     timings.end("TypedDict and enum attributes, classes");
 
@@ -222,7 +231,7 @@ pub(crate) fn find_unused(
         },
     );
     timings.end("framework rules");
-    let uses = find_uses(&project, &classes, &rules.typed_dict_reads());
+    let uses = find_uses(&project, &classes, reads, &rules.typed_dict_reads());
     timings.end("uses");
     let (kept, ignored) = find_roots(&project, &hierarchy, options, &rules);
     timings.end("roots");

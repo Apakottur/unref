@@ -49,7 +49,7 @@ impl Rules for Unittest {
             return;
         }
         let module_name = &context.module_names[module];
-        for (bound, bindings) in &context.files[module].references.bindings {
+        for (bound, bindings) in context.files[module].references.bindings.iter() {
             if !calls(bound, is_test) {
                 continue;
             }
