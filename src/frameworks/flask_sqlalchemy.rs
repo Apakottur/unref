@@ -17,7 +17,8 @@ use crate::definitions::{Definition, Kind};
 use super::members::Dotted;
 use super::registries::Registry;
 use super::sqlalchemy::{
-    MAPPED_ANNOTATIONS, MAPPED_CONSTRUCTS, REGISTERING_DECORATORS, is_mapped, mapped_classes,
+    SQLALCHEMY, SQLALCHEMY_ANNOTATIONS, SQLALCHEMY_CONSTRUCTS, SQLALCHEMY_DECORATORS,
+    mapped_classes,
 };
 use super::{Call, Context, Rules, Settings};
 
@@ -91,7 +92,7 @@ impl Rules for FlaskSqlalchemy {
         }
         if definition.kind.is_function() {
             return definition.decorators.iter().any(|decorator| {
-                self.gives_out(context, module, decorator, REGISTERING_DECORATORS)
+                self.gives_out(context, module, decorator, &SQLALCHEMY_DECORATORS)
             });
         }
         if definition.kind != Kind::Attribute {
@@ -100,30 +101,30 @@ impl Rules for FlaskSqlalchemy {
         let Some(class) = context.class_name(definition, module) else {
             return false;
         };
+        let is = |written: &Option<String>, names: &Dotted| {
+            written.as_ref().is_some_and(|written| {
+                names.resolves(context, module, written)
+                    || self.gives_out(context, module, written, names)
+            })
+        };
         self.mapped_classes
             .contains(&context.dotted_name(module, class))
             && (definition.name == FLASK_SQLALCHEMY_QUERY_CLASS
-                || is_mapped(context, module, definition)
-                || definition.annotation.as_ref().is_some_and(|annotation| {
-                    self.gives_out(context, module, annotation, MAPPED_ANNOTATIONS)
-                })
-                || definition
-                    .call
-                    .as_ref()
-                    .is_some_and(|call| self.gives_out(context, module, call, MAPPED_CONSTRUCTS)))
+                || is(&definition.annotation, &SQLALCHEMY_ANNOTATIONS)
+                || is(&definition.call, &SQLALCHEMY_CONSTRUCTS))
     }
 }
 
 impl FlaskSqlalchemy {
-    /// Check whether a dotted name, as it is written in a module, is a name of SQLAlchemy that an
-    /// extension gives out, such as `db.Column`, whose end is one of the given ends.
-    fn gives_out(&self, context: &Context, module: usize, written: &str, ends: &[&str]) -> bool {
+    /// Check whether a dotted name, as it is written in a module, is one of some names of SQLAlchemy
+    /// that an extension gives out, such as `db.Column` for `sqlalchemy.Column`.
+    fn gives_out(&self, context: &Context, module: usize, written: &str, names: &Dotted) -> bool {
         written.match_indices('.').any(|(index, _)| {
-            let rest = &written[index..];
-            ends.iter().any(|end| rest.ends_with(end))
-                && self
-                    .extensions
-                    .holds(context, module, None, &written[..index])
+            self.extensions
+                .holds(context, module, None, &written[..index])
+                && names.matches(&FxHashSet::from_iter([
+                    [SQLALCHEMY, &written[index..]].concat()
+                ]))
         })
     }
 }

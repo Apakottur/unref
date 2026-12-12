@@ -17,7 +17,7 @@ use super::{Call, Context, Rules, Settings};
 
 /// SQLAlchemy's names are matched anywhere under `sqlalchemy`, by their end from a dot, as it gives
 /// most of them out from several modules, such as `sqlalchemy.Column` and `sqlalchemy.schema.Column`.
-const SQLALCHEMY: &str = "sqlalchemy";
+pub(super) const SQLALCHEMY: &str = "sqlalchemy";
 /// The base classes of declarative models, and of classes of typed columns.
 const SQLALCHEMY_BASES: Dotted = Dotted::Ends(
     SQLALCHEMY,
@@ -34,33 +34,38 @@ const SQLALCHEMY_BASE_DECORATORS: Dotted = Dotted::Ends(SQLALCHEMY, &[".as_decla
 /// The class of registries, and the methods of a registry that map the classes they decorate.
 const SQLALCHEMY_REGISTRIES: Dotted = Dotted::Ends(SQLALCHEMY, &[".registry"]);
 const SQLALCHEMY_REGISTRY_DECORATORS: [&str; 2] = ["mapped", "mapped_as_dataclass"];
-/// The annotations and constructs of mapped attributes, by the ends of their names.
-pub(super) const MAPPED_ANNOTATIONS: &[&str] =
-    &[".Mapped", ".WriteOnlyMapped", ".DynamicMapped", ".Named"];
-pub(super) const MAPPED_CONSTRUCTS: &[&str] = &[
-    ".Column",
-    ".mapped_column",
-    ".relationship",
-    ".column_property",
-    ".composite",
-    ".synonym",
-    ".deferred",
-    ".query_expression",
-    ".dynamic_loader",
-];
-const SQLALCHEMY_ANNOTATIONS: Dotted = Dotted::Ends(SQLALCHEMY, MAPPED_ANNOTATIONS);
-const SQLALCHEMY_CONSTRUCTS: Dotted = Dotted::Ends(SQLALCHEMY, MAPPED_CONSTRUCTS);
-/// The decorators that register a function with SQLAlchemy, by the ends of their names.
-pub(super) const REGISTERING_DECORATORS: &[&str] = &[
-    ".compiles",
-    ".listens_for",
-    ".validates",
-    ".reconstructor",
-    ".declared_attr",
-    ".declared_attr.directive",
-    ".declared_attr.cascading",
-];
-const SQLALCHEMY_DECORATORS: Dotted = Dotted::Ends(SQLALCHEMY, REGISTERING_DECORATORS);
+/// The annotations and constructs of mapped attributes.
+pub(super) const SQLALCHEMY_ANNOTATIONS: Dotted = Dotted::Ends(
+    SQLALCHEMY,
+    &[".Mapped", ".WriteOnlyMapped", ".DynamicMapped", ".Named"],
+);
+pub(super) const SQLALCHEMY_CONSTRUCTS: Dotted = Dotted::Ends(
+    SQLALCHEMY,
+    &[
+        ".Column",
+        ".mapped_column",
+        ".relationship",
+        ".column_property",
+        ".composite",
+        ".synonym",
+        ".deferred",
+        ".query_expression",
+        ".dynamic_loader",
+    ],
+);
+/// The decorators that register a function with SQLAlchemy.
+pub(super) const SQLALCHEMY_DECORATORS: Dotted = Dotted::Ends(
+    SQLALCHEMY,
+    &[
+        ".compiles",
+        ".listens_for",
+        ".validates",
+        ".reconstructor",
+        ".declared_attr",
+        ".declared_attr.directive",
+        ".declared_attr.cascading",
+    ],
+);
 
 /// The decorators that register a function or a method with SQLAlchemy.
 const SQLALCHEMY_FUNCTIONS: &[Decorators] = &[Decorators::functions(SQLALCHEMY_DECORATORS)];
@@ -142,21 +147,13 @@ impl Rules for Sqlalchemy {
         }
         self.mapped_classes
             .contains(&context.dotted_name(module, class))
-            && is_mapped(context, module, definition)
+            && (definition.annotation.as_ref().is_some_and(|annotation| {
+                SQLALCHEMY_ANNOTATIONS.resolves(context, module, annotation)
+            }) || definition
+                .call
+                .as_ref()
+                .is_some_and(|call| SQLALCHEMY_CONSTRUCTS.resolves(context, module, call)))
     }
-}
-
-/// Check whether an attribute of a class of a module is mapped as SQLAlchemy gives out its names:
-/// its annotation is `Mapped` or `Named`, or its value is a call of a construct such as `Column`.
-pub(super) fn is_mapped(context: &Context, module: usize, attribute: &Definition) -> bool {
-    attribute
-        .annotation
-        .as_ref()
-        .is_some_and(|annotation| SQLALCHEMY_ANNOTATIONS.resolves(context, module, annotation))
-        || attribute
-            .call
-            .as_ref()
-            .is_some_and(|call| SQLALCHEMY_CONSTRUCTS.resolves(context, module, call))
 }
 
 /// Get the dotted names of the declarative models, the classes that inherit from one of some base
@@ -168,8 +165,8 @@ pub(super) fn mapped_classes(
     bases: &Dotted,
     made: &FxHashSet<String>,
 ) -> FxHashSet<String> {
-    // A variable that a class inherits from in its own module, or an attribute of one, such as
-    // `db.Model`, is among its base classes as it is written.
+    // A base class that the project makes in the module of a class, or an attribute of a variable of
+    // it, such as `db.Model`, is among the base classes of the class as it is written.
     let mut models = made.clone();
     for (module, name) in classes {
         let ancestors = context.hierarchy.ancestors(*module, name);
