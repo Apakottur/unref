@@ -89,6 +89,9 @@ impl AllUses {
     }
 }
 
+/// The objects that an imported name stands for, as `imported_objects` finds them, shared.
+type Objects = Arc<[(usize, Vec<Name>)]>;
+
 /// What the codes of one file use, in the order that each first uses something.
 #[derive(Default)]
 struct FileUses {
@@ -142,6 +145,7 @@ pub(super) fn find_uses(
     typed_dict_names.extend(aliases);
     let returns = Returns::new(project, &typed_dict_names);
     let star_imported_names: Memo<usize, Arc<Vec<(usize, Name)>>> = Memo::default();
+    let imported_cache: Memo<String, Objects> = Memo::default();
     // Each file is read on its own, and its uses are those of its own codes.
     let file_uses = |(file, file_facts): (usize, &FileFacts)| -> Vec<(CodeId, Uses)> {
         let mut uses = FileUses::default();
@@ -181,14 +185,22 @@ pub(super) fn find_uses(
             }
             // The import alone does not use the name: a read of it does, in each module that it is
             // imported through.
-            let objects = imported_objects(project, resolver, &parts.join("."));
+            // Many files read the same imported names, so what each stands for is found once.
+            let dotted = parts.join(".");
+            let objects = imported_cache.get(dotted.as_str()).unwrap_or_else(|| {
+                let objects: Objects = imported_objects(project, resolver, &dotted)
+                    .into_iter()
+                    .collect();
+                imported_cache.insert(dotted.clone(), objects.clone());
+                objects
+            });
             owner_uses.names.extend(
                 objects
                     .iter()
                     .map(|(file, parts)| (*file, parts[0].clone())),
             );
             if read.reads_object {
-                owner_uses.objects.extend(objects);
+                owner_uses.objects.extend(objects.iter().cloned());
             }
             if let Some(called) = &read.called {
                 owner_uses.add_member_of(classes, "", &parts, called);
@@ -197,13 +209,11 @@ pub(super) fn find_uses(
                 continue;
             }
             // What follows the last name that a module of the project holds is read from an object.
-            let first_of_object = (1..parts.len())
-                .filter(|&index| {
-                    project
-                        .files_by_name
-                        .contains_key(&parts[..index].join("."))
-                })
-                .map(|index| index + 1)
+            let first_of_object = dotted
+                .match_indices('.')
+                .enumerate()
+                .filter(|(_, (end, _))| project.files_by_name.contains_key(&dotted[..*end]))
+                .map(|(index, _)| index + 2)
                 .chain([parts.len() - read.attributes.len()])
                 .max()
                 .unwrap_or(0);

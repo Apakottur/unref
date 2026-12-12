@@ -99,6 +99,20 @@ struct Seen {
     loose: FxHashMap<Name, Vec<DefinitionId>>,
 }
 
+/// The definitions that are found and that have a position, by their positions. A name that is read
+/// as an attribute finds every definition with the name, and few of them have one.
+struct Kept<'a> {
+    position: &'a [Option<usize>],
+    found: Vec<usize>,
+}
+
+impl Extend<DefinitionId> for Kept<'_> {
+    fn extend<T: IntoIterator<Item = DefinitionId>>(&mut self, ids: T) {
+        self.found
+            .extend(ids.into_iter().filter_map(|id| self.position[id]));
+    }
+}
+
 impl<'a> Graph<'a> {
     /// Make the graph of a project, which keeps what first made each definition used if `track` is set.
     pub(super) fn new(
@@ -230,23 +244,28 @@ impl<'a> Graph<'a> {
         self.used.clone()
     }
 
-    /// Find the definitions that the code of a function uses directly, as if it were used. A definition
-    /// that is not a function reaches nothing.
+    /// Find the definitions that the code of a function uses directly, as if it were used, among those
+    /// that have a position, and get their positions, sorted. A definition that is not a function
+    /// reaches nothing.
     ///
     /// An abstract method also reaches its implementations, whether their class is used or not: an
     /// implementation in an unused class is reached through its class anyway.
-    pub(super) fn reached(&self, id: DefinitionId) -> FxHashSet<DefinitionId> {
-        let mut reached = FxHashSet::default();
+    pub(super) fn reached(&self, id: DefinitionId, position: &[Option<usize>]) -> Vec<usize> {
+        let mut reached = Kept {
+            position,
+            found: Vec::new(),
+        };
         if !self.project.definitions[id].kind.is_function() {
-            return reached;
+            return reached.found;
         }
         let implementations = self.implementations.get(&id).into_iter().flatten();
         reached.extend(implementations.map(|&(_, method)| method));
-        let Some(uses) = self.uses.get(self.project.function_code(id)) else {
-            return reached;
-        };
-        self.look_up(uses, None, &mut reached);
-        reached
+        if let Some(uses) = self.uses.get(self.project.function_code(id)) {
+            self.look_up(uses, None, &mut reached);
+        }
+        reached.found.sort_unstable();
+        reached.found.dedup();
+        reached.found
     }
 
     /// Find the definitions that the uses of a code can stand for: the names by their module, the
@@ -286,10 +305,9 @@ impl<'a> Graph<'a> {
             }
         }
         for read in &uses.patterns {
-            if seen
-                .as_mut()
-                .is_none_or(|seen| seen.patterns.insert(read.clone()))
-            {
+            if seen.as_mut().is_none_or(|seen| {
+                !seen.patterns.contains(read) && seen.patterns.insert(read.clone())
+            }) {
                 found.extend(self.pattern_read(&read.0, &read.1));
             }
         }
@@ -316,16 +334,15 @@ impl<'a> Graph<'a> {
         for key in &uses.keys {
             if seen
                 .as_mut()
-                .is_none_or(|seen| seen.keys.insert(key.clone()))
+                .is_none_or(|seen| !seen.keys.contains(key) && seen.keys.insert(key.clone()))
             {
                 found.extend(self.by_key.get(key).into_iter().flatten().copied());
             }
         }
         for read in &uses.objects {
-            if seen
-                .as_mut()
-                .is_none_or(|seen| seen.objects.insert(read.clone()))
-            {
+            if seen.as_mut().is_none_or(|seen| {
+                !seen.objects.contains(read) && seen.objects.insert(read.clone())
+            }) {
                 found.extend(self.enums_read(read.0, &read.1));
             }
         }
