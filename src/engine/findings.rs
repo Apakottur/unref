@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ignores::apply_ignore_comments;
@@ -26,8 +27,9 @@ pub(super) fn transitive_definitions(
     for (index, &id) in unused.iter().enumerate() {
         position[id] = Some(index);
     }
+    // What each unused definition reaches is looked up on its own.
     let mut successors: Vec<Vec<usize>> = unused
-        .iter()
+        .par_iter()
         .map(|&id| {
             graph
                 .reached(id)

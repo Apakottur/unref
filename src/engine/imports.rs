@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use rayon::prelude::*;
 use ruff_python_stdlib::builtins::is_python_builtin;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -62,10 +63,11 @@ pub(super) fn search_path(
 ) -> Vec<PathBuf> {
     let mut search_path: Vec<PathBuf> = Vec::new();
     let mut seen: FxHashSet<PathBuf> = FxHashSet::default();
-    let roots = files
-        .iter()
+    let roots: Vec<PathBuf> = files
+        .par_iter()
         .zip(names)
-        .map(|(path, name)| import_root(path, name));
+        .map(|(path, name)| import_root(path, name))
+        .collect();
     // The directories of `PYTHONPATH` come before the installed packages, as Python puts them.
     let python_path: Vec<PathBuf> = std::env::var_os("PYTHONPATH").map_or_default(|paths| {
         std::env::split_paths(&paths)
@@ -75,6 +77,7 @@ pub(super) fn search_path(
     });
     let installed = python.map_or_default(environment_paths);
     for path in roots
+        .into_iter()
         .chain(python_path)
         .chain(installed)
         .chain(standard_library(python))
