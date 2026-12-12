@@ -1,19 +1,13 @@
 //! The metaclass of a schema of Marshmallow, a subclass of `Schema`, reads its fields: the attributes
 //! set to an instance of a field class, such as `fields.String()`, or to what a function at the top
 //! level that returns one makes, in the schema and in the classes that it inherits from, such as
-//! mixins. A schema reads its inner `Meta` class, or the one that it inherits, whose attributes are its
-//! options. It calls the methods that the decorators of Marshmallow register, such as `pre_load` and
-//! `validates`, and the methods that a `Method` field names, such as `fields.Method("get_name")`,
-//! which the schema has, from the class of the field or from a class that inherits from it or that it
-//! inherits from. It reads the class attributes and calls the methods of a schema that configure it,
-//! such as `error_messages` and `handle_error`, and calls the methods of a field class that serialize
-//! and deserialize a value.
-//!
-//! When a schema dumps an object, a field reads the attribute of the object of its name, or the one
-//! that its `attribute` argument names, such as `fields.String(attribute="profile.name")`, other than a
-//! `Method`, `Function` or `Constant` field, which makes its value otherwise. What a schema dumps is not
-//! known, so that attribute is matched by its name in every class, as a read of an attribute of an
-//! object whose class is not known is.
+//! mixins. A schema reads its inner `Meta` class, whose attributes are its options. It calls the
+//! methods that the decorators of Marshmallow register, such as `pre_load` and `validates`, and the
+//! methods that a `Method` field names, such as `fields.Method("get_name")`, which the schema has,
+//! from the class of the field or from a class that inherits from it or that it inherits from. It
+//! reads the class attributes and calls the methods of a schema that configure it, such as
+//! `error_messages` and `handle_error`, and calls the methods of a field class that serialize and
+//! deserialize a value.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -27,18 +21,10 @@ use super::{Context, Rules, Settings};
 /// `Schema`, as `marshmallow` gives it out, and where it is defined.
 const MARSHMALLOW_SCHEMAS: Dotted =
     Dotted::Is(&["marshmallow.Schema", "marshmallow.schema.Schema"]);
-/// The module of the field classes, which a field class is in, or a subclass of a class in.
-const MARSHMALLOW_FIELDS: Dotted = Dotted::In("marshmallow.fields");
+/// The field classes: every class of the module, such as `marshmallow.fields.String`.
+const MARSHMALLOW_FIELDS: Dotted = Dotted::Ends("marshmallow.fields", &[""]);
 /// The field that calls the methods of its schema that it names.
 const MARSHMALLOW_METHOD_FIELD: [&str; 1] = ["marshmallow.fields.Method"];
-/// The fields that make their value without reading the attribute of the object that is dumped.
-const MARSHMALLOW_COMPUTED_FIELDS: [&str; 3] = [
-    "marshmallow.fields.Method",
-    "marshmallow.fields.Function",
-    "marshmallow.fields.Constant",
-];
-/// The inner class of a schema that holds its options.
-const MARSHMALLOW_META: &str = "Meta";
 /// The decorators that register a method of a schema, as `marshmallow` gives them out, and where they
 /// are defined.
 const MARSHMALLOW_DECORATORS: &[Decorators] = &[Decorators::methods(Dotted::Ends(
@@ -54,6 +40,7 @@ const MARSHMALLOW_DECORATORS: &[Decorators] = &[Decorators::methods(Dotted::Ends
 ))];
 /// The members of a schema and of a field class that Marshmallow reads and calls.
 const MARSHMALLOW_MEMBERS: &[Members] = &[
+    Members::inner(&["Meta"], &[MARSHMALLOW_SCHEMAS]),
     Members::attributes(
         Names::Are(&[
             "OPTIONS_CLASS",
@@ -90,11 +77,6 @@ pub(super) struct Marshmallow {
     schema_classes: FxHashSet<String>,
     /// The functions at the top level that return a field, by their dotted names.
     field_factories: FxHashSet<String>,
-    /// The attributes that the `attribute` argument of a field names, each by the module and the class
-    /// of the field, and its name.
-    field_attributes: FxHashMap<(usize, String, String), String>,
-    /// The names of the attributes that the schemas read from what they dump.
-    dumped: FxHashSet<String>,
 }
 
 impl Rules for Marshmallow {
@@ -105,22 +87,11 @@ impl Rules for Marshmallow {
     fn file(&mut self, context: &Context, module: usize) {
         let file = &context.files[module];
         for (class, string) in &file.hints.class_strings {
-            let class = &file.definitions[class.get()].qualified_name;
-            match string {
-                ClassString::MethodField(called, method)
-                    if context.resolves_to(module, called, &MARSHMALLOW_METHOD_FIELD) =>
-                {
-                    let named = (module, class.clone());
-                    self.field_methods
-                        .entry(method.clone())
-                        .or_default()
-                        .push(named);
-                }
-                ClassString::FieldAttribute(field, attribute) => {
-                    let field = (module, class.clone(), field.clone());
-                    self.field_attributes.insert(field, attribute.clone());
-                }
-                _ => {}
+            if let ClassString::MethodField(called, method) = string
+                && context.resolves_to(module, called, &MARSHMALLOW_METHOD_FIELD)
+            {
+                let class = file.definitions[class.get()].qualified_name.clone();
+                (self.field_methods.entry(method.clone()).or_default()).push((module, class));
             }
         }
     }
@@ -151,7 +122,6 @@ impl Rules for Marshmallow {
             })
             .map(|(name, _)| name.clone())
             .collect();
-        self.dumped = self.dumped_attributes(context);
     }
 
     fn members(&self) -> &'static [Members] {
@@ -170,24 +140,12 @@ impl Rules for Marshmallow {
         let Some(class) = context.class_name(definition, module) else {
             return false;
         };
-        if matches!(definition.kind, Kind::Attribute | Kind::Method)
-            && self.dumped.contains(&definition.name)
-            && !definition.is_setter()
-        {
-            return true;
-        }
         match definition.kind {
             Kind::Attribute => {
-                (self.is_schema_class(context, module, class)
-                    && self.is_field(context, module, definition))
-                    || class.rsplit_once('.').is_some_and(|(outer, inner)| {
-                        inner == MARSHMALLOW_META && self.is_schema_class(context, module, outer)
-                    })
+                self.is_schema_class(context, module, class)
+                    && self.is_field(context, module, definition)
             }
             Kind::Method => self.is_field_method(context, module, class, &definition.name),
-            Kind::Class => {
-                definition.name == MARSHMALLOW_META && self.is_schema_class(context, module, class)
-            }
             _ => false,
         }
     }
@@ -207,37 +165,6 @@ impl Marshmallow {
             MARSHMALLOW_FIELDS.resolves(context, module, call)
                 || context.calls_any(module, call, &self.field_factories)
         })
-    }
-
-    /// Get the names of the attributes that the schemas read from what they dump: the name of each of
-    /// their fields that reads one, or each part of the dotted name that its `attribute` argument
-    /// gives.
-    fn dumped_attributes(&self, context: &Context) -> FxHashSet<String> {
-        let mut dumped = FxHashSet::default();
-        for (module, file) in context.files.iter().enumerate() {
-            for definition in file.definitions {
-                let Some(class) = context.class_name(definition, module) else {
-                    continue;
-                };
-                let reads = definition.kind == Kind::Attribute
-                    && self.is_schema_class(context, module, class)
-                    && definition.call.as_ref().is_some_and(|call| {
-                        MARSHMALLOW_FIELDS.resolves(context, module, call)
-                            && !context.resolves_to(module, call, &MARSHMALLOW_COMPUTED_FIELDS)
-                    });
-                if !reads {
-                    continue;
-                }
-                let key = (module, class.to_string(), definition.name.clone());
-                match self.field_attributes.get(&key) {
-                    Some(attribute) => dumped.extend(attribute.split('.').map(ToString::to_string)),
-                    None => {
-                        dumped.insert(definition.name.clone());
-                    }
-                }
-            }
-        }
-        dumped
     }
 
     /// Check whether a method of a class of a module is one that a `Method` field names: the field is

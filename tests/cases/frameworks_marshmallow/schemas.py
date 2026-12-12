@@ -7,13 +7,10 @@ from marshmallow.decorators import post_load
 from custom_fields import Upper, padded, plain
 
 
-# The fields, hooks and `Meta` of a mixin are those of the schemas that inherit from it.
+# The fields and hooks of a mixin are those of the schemas that inherit from it.
 class TimestampMixin:
     created = fields.DateTime()
     note = "not a field"  # expect: 5 [unused-attribute]
-
-    class Meta:
-        ordered = True
 
     @pre_load
     def strip(self, data, **kwargs):
@@ -31,7 +28,6 @@ class UserSchema(TimestampMixin, Schema):
     nickname = Upper()
     code = padded(8)
     friends = fields.List(fields.Nested(lambda: UserSchema()))
-    display = fields.Str(attribute="profile.display_name")
     # A `Method` field calls the methods that it names, of the schema or of a class it inherits from.
     full_name = fields.Method("get_full_name", deserialize="load_full_name")
     initials = fields.Method(serialize="get_initials")

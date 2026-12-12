@@ -551,7 +551,7 @@ impl Rules for Django {
                             .push(filter_set);
                     }
                 }
-                ClassString::MethodField(..) | ClassString::FieldAttribute(..) => {}
+                ClassString::MethodField(..) => {}
                 ClassString::AdminOption(option) => {
                     if context.inherits(module, class, &DJANGO_ADMINS) {
                         let name = option.trim_start_matches(DJANGO_ADMIN_PREFIXES);

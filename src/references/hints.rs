@@ -40,12 +40,10 @@ const ADMIN_OPTIONS: [&str; 10] = [
 ];
 const METHOD_ARGUMENT: &str = "method";
 /// A hint for frameworks: the last name of the field of Marshmallow that names methods of its schema,
-/// by its first positional argument or by these arguments, and the argument of a field that names the
-/// attribute that it reads, which the rules of Marshmallow, in `frameworks/marshmallow.rs`, check the
-/// call of.
+/// by its first positional argument or by these arguments, which the rules of Marshmallow, in
+/// `frameworks/marshmallow.rs`, check the call of.
 const METHOD_FIELD: &str = "Method";
 const METHOD_FIELD_ARGUMENTS: [&str; 2] = ["serialize", "deserialize"];
-const ATTRIBUTE_ARGUMENT: &str = "attribute";
 /// A hint for frameworks: the class of Pydantic that validates a type given to it, whose TypedDicts the
 /// rules of Pydantic, in `frameworks/pydantic.rs`, read whole.
 const TYPE_ADAPTER: &str = "TypeAdapter";
@@ -245,7 +243,7 @@ impl Walker<'_, '_> {
 
     /// Add the strings that an assignment in a class body names members by: those of an option of
     /// Django's admin, in a tuple, list, set or dict, the `method` argument of a call, and those of a
-    /// field of Marshmallow.
+    /// `Method` field of Marshmallow.
     pub(super) fn add_class_strings(&mut self, targets: &[Expr], value: Option<&Expr>) {
         let ([Expr::Name(target)], Some(value)) = (targets, value) else {
             return;
@@ -270,43 +268,35 @@ impl Walker<'_, '_> {
             self.hints.class_strings.insert((class, method));
         }
         if let Expr::Call(call) = value {
-            self.add_field_strings(class, target.id.as_str(), call);
+            self.add_method_field_strings(class, call);
         }
     }
 
-    /// Add the strings of a call that an attribute of a class is assigned, as a field of Marshmallow
-    /// names members by: the methods that a call whose last name is `Method` names, by its first
-    /// positional argument or its `serialize` or `deserialize` argument, and the attribute that the
-    /// `attribute` argument of a call names.
-    fn add_field_strings(&mut self, class: Index, target: &str, call: &ast::ExprCall) {
+    /// Add the methods that a call whose last name is `Method` names, as a `Method` field of
+    /// Marshmallow does, by its first positional argument or its `serialize` or `deserialize` argument.
+    fn add_method_field_strings(&mut self, class: Index, call: &ast::ExprCall) {
         let last = match &*call.func {
             Expr::Name(name) => name.id.as_str(),
             Expr::Attribute(attribute) => attribute.attr.as_str(),
             _ => return,
         };
-        let string = |value: &Expr| match value {
-            Expr::StringLiteral(literal) => Some(literal.value.to_str().to_string()),
-            _ => None,
+        if last != METHOD_FIELD {
+            return;
+        }
+        let Some(called) = dotted_name(&call.func, Unwrap::Call) else {
+            return;
         };
-        if last == METHOD_FIELD
-            && let Some(called) = dotted_name(&call.func, Unwrap::Call)
-        {
-            let keywords = METHOD_FIELD_ARGUMENTS
-                .iter()
-                .filter_map(|argument| call.arguments.find_keyword(argument));
-            let methods = (call.arguments.args.first().into_iter())
-                .chain(keywords.map(|keyword| &keyword.value))
-                .filter_map(string);
-            for method in methods {
+        let keywords = METHOD_FIELD_ARGUMENTS
+            .iter()
+            .filter_map(|argument| call.arguments.find_keyword(argument));
+        let values =
+            (call.arguments.args.first().into_iter()).chain(keywords.map(|keyword| &keyword.value));
+        for value in values {
+            if let Expr::StringLiteral(literal) = value {
+                let method = literal.value.to_str().to_string();
                 let field = ClassString::MethodField(called.clone(), method);
                 self.hints.class_strings.insert((class, field));
             }
-        }
-        if let Some(keyword) = call.arguments.find_keyword(ATTRIBUTE_ARGUMENT)
-            && let Some(attribute) = string(&keyword.value)
-        {
-            let field = ClassString::FieldAttribute(target.to_string(), attribute);
-            self.hints.class_strings.insert((class, field));
         }
     }
 
