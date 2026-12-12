@@ -35,6 +35,8 @@ class UserSchema(TimestampMixin, Schema):
     full_name = fields.Method("get_full_name", deserialize="load_full_name")
     initials = fields.Method(serialize="get_initials")
     age = fields.Method("get_age")
+    # Also in an attribute with the name of an option of Django's admin.
+    actions = fields.Method("get_actions")
     error_messages = {"unknown": "Unknown field."}
 
     # Not fields.
@@ -51,6 +53,9 @@ class UserSchema(TimestampMixin, Schema):
 
     def load_full_name(self, value):
         return value
+
+    def get_actions(self, obj):
+        return obj
 
     @staticmethod
     def get_initials(obj):

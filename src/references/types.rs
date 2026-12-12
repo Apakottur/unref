@@ -306,12 +306,12 @@ pub(crate) enum Implementer {
 pub(crate) enum ClassString {
     /// In an option of Django's admin, such as `list_display`.
     AdminOption(String),
-    /// In the `method` argument of a call, such as `CharFilter(method="filter_name")`.
-    Method(String),
-    /// In the first positional argument, or the `serialize` or `deserialize` argument, of a call whose
-    /// last name is `Method`, such as `fields.Method("get_name")` of Marshmallow, with the dotted name
-    /// of what it calls as it is written.
-    MethodField(String, String),
+    /// In an argument of a call that names a method: the `method` argument, such as
+    /// `CharFilter(method="filter_name")`, or the first positional argument, or the `serialize` or
+    /// `deserialize` argument, of a call whose last name is `Method`, such as
+    /// `fields.Method("get_name")` of Marshmallow. With the dotted name of what the call calls as it
+    /// is written, which is empty when it has none, and the name of the method.
+    Method(String, String),
 }
 
 /// What `config.from_object` of Flask is given: a dotted name as it is written, such as `Config` or
