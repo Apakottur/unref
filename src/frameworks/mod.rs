@@ -23,6 +23,7 @@ mod factory_boy;
 mod fastapi;
 mod flask;
 mod flask_restful;
+mod flask_sqlalchemy;
 mod locust;
 mod marshmallow;
 mod members;
@@ -179,6 +180,9 @@ fn make(framework: Framework, context: &Context, settings: &Settings) -> Box<dyn
         Framework::Fastapi => Box::new(fastapi::Fastapi::new(context, settings)),
         Framework::Flask => Box::new(flask::Flask::new(context, settings)),
         Framework::FlaskRestful => Box::new(flask_restful::FlaskRestful::new(context, settings)),
+        Framework::FlaskSqlalchemy => {
+            Box::new(flask_sqlalchemy::FlaskSqlalchemy::new(context, settings))
+        }
         Framework::Sphinx => Box::new(sphinx::Sphinx::new(context, settings)),
         Framework::Django => Box::new(django::Django::new(context, settings)),
         Framework::Drf => Box::new(rest_framework::RestFramework::new(context, settings)),

@@ -42,6 +42,7 @@ frameworks! {
     Fastapi => "fastapi",
     Flask => "flask",
     FlaskRestful => "flask-restful",
+    FlaskSqlalchemy => "flask-sqlalchemy",
     Sphinx => "sphinx",
     Django => "django",
     Drf => "rest-framework",

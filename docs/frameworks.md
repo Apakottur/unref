@@ -71,6 +71,13 @@ Covers Flask-RESTful and Flask-RESTX.
 - Handlers of `Resource` subclasses.
 - Resources, representations and error handlers registered on an `Api` or `Namespace`.
 
+## `flask-sqlalchemy`
+
+- Mapped columns and relationships of the models of `db.Model` and their mixins, also written with the
+  names of SQLAlchemy that `db` gives out, such as `db.Column`.
+- `query_class` of models.
+- Functions with SQLAlchemy's decorators that `db` gives out, such as `db.validates`.
+
 ## `locust`
 
 - Subclasses of `User`, such as `HttpUser`.
