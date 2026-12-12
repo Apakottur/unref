@@ -23,14 +23,14 @@ An extremely fast Python dead code finder, written in Rust.
   configuration.
 - **Flexible**: works for applications and libraries alike, see
   [what counts as dead code](https://unref.readthedocs.io/en/latest/faq/#what-counts-as-dead-code).
-- **Modern**: follows the conventions of [Ruff](https://docs.astral.sh/ruff/) and [ty](https://docs.astral.sh/ty/).
+- **Modern**: follows the conventions of [Ruff](https://github.com/astral-sh/ruff) and [ty](https://github.com/astral-sh/ty).
 - **Fits your workflow**: runs with `uvx`, as a pre-commit or prek hook, and in GitHub Actions.
 
 **Documentation**: [unref.readthedocs.io](https://unref.readthedocs.io/)
 
 ## Getting Started
 
-Run it with [`uvx`](https://docs.astral.sh/uv/):
+Run it with [`uvx`](https://github.com/astral-sh/uv):
 
 ```shell
 $ uvx unref
@@ -39,7 +39,7 @@ src/project/utils.py:40:5: unused-function 'parse_date'
 ```
 
 Or as a [pre-commit](https://pre-commit.com/) or [prek](https://prek.j178.dev/) hook, alongside
-[Ruff](https://docs.astral.sh/ruff/):
+[Ruff](https://github.com/astral-sh/ruff):
 
 ```yaml
 repos:
