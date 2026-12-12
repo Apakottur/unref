@@ -200,9 +200,21 @@ impl ExternalModules {
 /// Returns the directories that exist, in order.
 pub(crate) fn environment_paths(environment: &Path) -> Vec<PathBuf> {
     let environment = environment_directory(environment);
+    let mut paths = site_paths(&environment);
+    // An environment that `uv run --with` makes for one run adds its packages to those of the
+    // environment of the project, which it names.
+    if let Some(extended) = read_pyvenv_key(&environment, "extends-environment") {
+        paths.extend(site_paths(Path::new(&extended)));
+    }
+    // `lib64` is often a link to `lib`.
+    dedup_resolved(paths)
+}
+
+/// The `site-packages` of an environment, each followed by the directories that its `.pth` files add.
+fn site_paths(environment: &Path) -> Vec<PathBuf> {
     let mut site_packages_directories = Vec::new();
     // `lib/python3.X/site-packages` on POSIX, and `Lib/site-packages` on Windows.
-    for lib in sorted_entries(&environment, |name| name.starts_with("lib")) {
+    for lib in sorted_entries(environment, |name| name.starts_with("lib")) {
         for version in sorted_entries(&lib, |name| name.starts_with("python3")) {
             let site_packages = version.join("site-packages");
             if site_packages.is_dir() {
@@ -245,8 +257,7 @@ pub(crate) fn environment_paths(environment: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    // `lib64` is often a link to `lib`.
-    dedup_resolved(paths)
+    paths
 }
 
 /// Get the directories of the standard library of the Python that a project runs on.
@@ -268,7 +279,13 @@ pub(crate) fn standard_library(environment: Option<&Path>) -> Vec<PathBuf> {
                         .collect();
                     (prefixes, version)
                 }
-                None => (vec![environment], None),
+                // The Python on the `PATH` is often a link into its prefix.
+                None => (
+                    std::iter::once(environment)
+                        .chain(path_python_prefixes())
+                        .collect(),
+                    None,
+                ),
             }
         }
         None => (path_python_prefixes(), None),
@@ -322,6 +339,15 @@ fn standard_library_of(prefix: &Path, version: Option<&str>) -> Vec<PathBuf> {
     })
 }
 
+/// Read the value of a key of the `pyvenv.cfg` of a virtual environment.
+fn read_pyvenv_key(environment: &Path, key: &str) -> Option<String> {
+    let text = std::fs::read_to_string(environment.join("pyvenv.cfg")).ok()?;
+    text.lines().find_map(|line| {
+        let (name, value) = line.split_once('=')?;
+        (name.trim() == key).then(|| value.trim().to_string())
+    })
+}
+
 /// Read the `home` and the version of Python, such as `3.15`, of a virtual environment.
 fn read_pyvenv(environment: &Path) -> Option<(PathBuf, Option<String>)> {
     let text = std::fs::read_to_string(environment.join("pyvenv.cfg")).ok()?;
@@ -346,8 +372,14 @@ fn read_pyvenv(environment: &Path) -> Option<(PathBuf, Option<String>)> {
     Some((home?, version))
 }
 
-/// The prefixes of the Pythons on the `PATH`, in the order they are found.
-fn path_python_prefixes() -> Vec<PathBuf> {
+/// The environment of the first `python3` or `python` on the `PATH`.
+pub(crate) fn path_environment() -> Option<PathBuf> {
+    let interpreter = path_pythons().into_iter().next()?;
+    Some(interpreter_environment(&interpreter))
+}
+
+/// The Pythons on the `PATH`, in the order they are found.
+fn path_pythons() -> Vec<PathBuf> {
     let Some(path) = std::env::var_os("PATH") else {
         return Vec::new();
     };
@@ -356,23 +388,35 @@ fn path_python_prefixes() -> Vec<PathBuf> {
     } else {
         &["python3", "python"]
     };
-    let mut prefixes = Vec::new();
+    let mut interpreters = Vec::new();
     for directory in std::env::split_paths(&path) {
         for name in names {
-            let Ok(interpreter) = directory.join(name).canonicalize() else {
-                continue;
-            };
-            let Some(parent) = interpreter.parent() else {
-                continue;
-            };
-            // `bin/python3` on POSIX, and `python.exe` in the prefix itself on Windows.
-            let prefix = if parent.file_name().is_some_and(|name| name == "bin") {
-                parent.parent().unwrap_or(parent)
-            } else {
-                parent
-            };
-            prefixes.push(prefix.to_path_buf());
+            let interpreter = directory.join(name);
+            if interpreter.is_file() {
+                interpreters.push(interpreter);
+            }
         }
+    }
+    interpreters
+}
+
+/// The prefixes of the Pythons on the `PATH`, in the order they are found.
+fn path_python_prefixes() -> Vec<PathBuf> {
+    let mut prefixes = Vec::new();
+    for interpreter in path_pythons() {
+        let Ok(interpreter) = interpreter.canonicalize() else {
+            continue;
+        };
+        let Some(parent) = interpreter.parent() else {
+            continue;
+        };
+        // `bin/python3` on POSIX, and `python.exe` in the prefix itself on Windows.
+        let prefix = if parent.file_name().is_some_and(|name| name == "bin") {
+            parent.parent().unwrap_or(parent)
+        } else {
+            parent
+        };
+        prefixes.push(prefix.to_path_buf());
     }
     prefixes
 }
