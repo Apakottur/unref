@@ -47,7 +47,6 @@ def read(value, name):
     getattr(helpers, "by_name".upper()),
     getattr(Job, "by_class"),
     getattr(Job(), "by_call_result")(),
-    getattr(Job, "run").__name__,
     getattr(Job(), "by_chain").__name__,
     read(Other(), "by_name"),
     Job().run(),

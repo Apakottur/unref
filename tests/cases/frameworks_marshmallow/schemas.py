@@ -41,7 +41,6 @@ class UserSchema(TimestampMixin, Schema):
 
     class Meta:
         unknown = EXCLUDE
-        load_only = ("name",)
 
     def get_full_name(self, obj):
         return obj

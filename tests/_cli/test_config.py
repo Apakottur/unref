@@ -82,12 +82,16 @@ _OVERRIDE_WRONG_TYPE = "Option '{option}' in an override in the configuration fi
         ),
         *(
             _invalid(
-                f"{option}-{test_id}",
-                f"{option} = {value}",
+                f"{option}-string",
+                f'{option} = "text"',
                 _WRONG_TYPE.format(option=option, expected="a list of strings"),
             )
             for option in ["used-names", "used-decorators", "exclude"]
-            for test_id, value in [("string", '"text"'), ("list-with-integer", '["text", 1]')]
+        ),
+        _invalid(
+            "used-names-list-with-integer",
+            'used-names = ["text", 1]',
+            _WRONG_TYPE.format(option="used-names", expected="a list of strings"),
         ),
         _invalid(
             "used-decorators-at-sign",

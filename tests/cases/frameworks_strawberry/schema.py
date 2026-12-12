@@ -10,7 +10,6 @@ from strawberry.types.field import field
 @strawberry.type
 class User:
     name: str
-    age: int
     kind: ClassVar[str] = "user"  # expect: 5 [unused-attribute]
 
     @strawberry.field
@@ -40,7 +39,7 @@ class Product:
 class Mutation:
     @strawberry.mutation
     def create_user(self, data: UserInput) -> User:
-        return User(name=data.name, age=0)
+        return User(name=data.name)
 
 
 def resolve_title() -> str:

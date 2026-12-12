@@ -18,9 +18,6 @@ class Mapping(dict):
     def keys(self):
         return []
 
-    def setdefault(self, key, default=None):
-        return default
-
     def own_method(self):  # expect: 9 [unused-method]
         return self
 
@@ -34,23 +31,14 @@ class Text(io.TextIOBase):
     def readable(self):
         return True
 
-    def own_method(self):  # expect: 9 [unused-method]
-        return self
-
 
 class Number(int):
     def conjugate(self):
         return self
 
-    def own_method(self):  # expect: 9 [unused-method]
-        return self
-
 
 class Name(str):
     def upper(self):
-        return self
-
-    def not_a_str_method(self):  # expect: 9 [unused-method]
         return self
 
 

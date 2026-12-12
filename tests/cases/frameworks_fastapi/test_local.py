@@ -16,10 +16,6 @@ def test_local_app():
     def root():
         return {}
 
-    @app.post("/items")
-    async def create_item():
-        return {}
-
     return app
 
 

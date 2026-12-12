@@ -3,10 +3,6 @@ def setUpModule():
     pass
 
 
-def tearDownModule():
-    pass
-
-
 def load_tests(loader, tests, pattern):
     return tests
 

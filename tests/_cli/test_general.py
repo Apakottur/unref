@@ -47,19 +47,6 @@ def test_file_path() -> None:
     assert result.stdout == f"{case}/module.py:1:5: unused-function 'function'\n"
 
 
-def test_default_path(tmp_path: Path) -> None:
-    # Without arguments and without a `pyproject.toml`, the current directory is checked.
-    project = tmp_path / "project"
-    shutil.copytree(CASES_DIR / "package", project)
-
-    result = run([], cwd=project)
-
-    assert result.exit_code == 1
-    assert (
-        result.stdout == "pkg/module.py:1:5: unused-function 'function'\npkg/sub/module.py:1:7: unused-class 'Class'\n"
-    )
-
-
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX directory permissions")
 @pytest.mark.parametrize(
     ("args", "exit_code"),

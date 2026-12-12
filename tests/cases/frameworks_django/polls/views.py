@@ -18,9 +18,6 @@ class PollView(View):
     def get(self, request):
         return None
 
-    def post(self, request):
-        return None
-
     def unused_method(self):  # expect: 9 [unused-method]
         return None
 

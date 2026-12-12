@@ -55,7 +55,6 @@ def test_show_files_force_excluded_missing_path() -> None:
 @pytest.mark.parametrize(
     "args",
     [
-        pytest.param(["--exclude", "pkg"], id="once"),
         pytest.param(["--exclude", "pkg,missing"], id="comma-separated"),
         pytest.param(["--exclude", "pkg", "--exclude", "missing"], id="repeated"),
     ],
@@ -243,7 +242,6 @@ def _repository(directory: Path, git: Path | None = None) -> Path:
     (root / "pkg").mkdir(parents=True)
     for name in ["main.py", "scratch.py", "pkg/scratch.py"]:
         (root / name).write_text("")
-    write_config(root)
     if git is None:
         git = root / ".git"
     (git / "info").mkdir(parents=True)

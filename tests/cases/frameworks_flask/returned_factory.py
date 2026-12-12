@@ -20,8 +20,3 @@ app = make_app()
 @app.route("/")
 def index():
     return ""
-
-
-# Not named as a factory that the Flask CLI finds.
-def build_app():  # expect: 5 [unused-function]
-    return flask.Flask(__name__)

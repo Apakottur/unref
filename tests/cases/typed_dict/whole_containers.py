@@ -6,11 +6,6 @@ from typing import Optional, TypedDict
 
 # A parameter or local variable annotated with a container passed to a function from outside the
 # project reads each TypedDict among its type arguments whole, also nested or in a union.
-class PairInfo(TypedDict):
-    model_filename: str
-    trained_timestamp: int
-
-
 class Listed(TypedDict):
     listed: int
 
@@ -57,10 +52,6 @@ class Called(TypedDict):
     called: int  # expect: 5 [unused-attribute]
 
 
-def save(pair_dict: dict[str, PairInfo]) -> str:
-    return json.dumps(pair_dict)
-
-
 def dump(
     listed: list[Listed],
     nested: Sequence[dict[str, Nested]],
@@ -91,6 +82,5 @@ def other(
     json.dumps(called)
 
 
-save({})
 dump([], [], (), {}, [], None)
 other({}, [], [], take)

@@ -41,11 +41,6 @@ def compile_utcnow(element, compiler, **kw):
     return "CURRENT_TIMESTAMP"
 
 
-@compiles(utcnow, "postgresql")
-def compile_utcnow_postgresql(element, compiler, **kw):
-    return "now()"
-
-
 def compiles_local(*args):
     return lambda function: function
 

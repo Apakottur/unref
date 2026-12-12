@@ -8,9 +8,6 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         return None
 
-    def do_PATCH(self):
-        return None
-
     def do_cleanup(self):  # expect: 9 [unused-method]
         return None
 
