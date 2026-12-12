@@ -1,12 +1,13 @@
 //! The classes of a project with their members, to match a member read from an object of a class, and
 //! the TypedDicts and enums among them.
 
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::classes::ClassHierarchy;
-use crate::definitions::{Kind, property_name, setter_key};
+use crate::definitions::{Definition, Kind, property_name, setter_key};
 use crate::resolver::join;
 
 use super::{DefinitionId, Project};
@@ -51,7 +52,7 @@ pub(super) struct Classes<'a> {
     attributes: Vec<Vec<DefinitionId>>,
     /// The classes that a member read from the first parameter of a method of each class can be in,
     /// and from `super()` in it, found when first needed.
-    lineages: Vec<[OnceCell<Vec<ClassId>>; 2]>,
+    lineages: Vec<[OnceLock<Vec<ClassId>>; 2]>,
     /// The members of the classes, by their name and then their class. A field of a `TypedDict` is
     /// read as a key instead.
     by_member: FxHashMap<String, FxHashMap<ClassId, Vec<DefinitionId>>>,
@@ -84,39 +85,63 @@ impl<'a> Classes<'a> {
             let dotted = join(&project.names[file].name, &definition.qualified_name);
             by_dotted.entry(dotted).or_default().push(id);
         }
+        let mut protocols = vec![false; definitions.len()];
+        let mut unknown_bases = vec![false; definitions.len()];
+        // The base classes of each class are resolved on their own, which takes most of the time.
+        let class_definitions: Vec<(DefinitionId, usize, &Definition)> = project
+            .definitions_by_file()
+            .filter(|(_, _, definition)| definition.kind == Kind::Class)
+            .collect();
+        let bases: Vec<(bool, bool)> = class_definitions
+            .par_iter()
+            .map(|&(_, file, definition)| {
+                let name = &definition.qualified_name;
+                let mut is_protocol = false;
+                let mut is_unknown = definition.other_bases;
+                for base in &definition.bases {
+                    let names = hierarchy.resolve_in(file, name, base);
+                    is_protocol |= PROTOCOLS.iter().any(|protocol| names.contains(*protocol));
+                    is_unknown |= is_unknown_class(project, &by_dotted, file, base, &names);
+                }
+                (is_protocol, is_unknown)
+            })
+            .collect();
+        for (&(definition_id, _, _), (is_protocol, is_unknown)) in
+            class_definitions.iter().zip(bases)
+        {
+            // The loop above gave an id to every class.
+            let id = ids[definition_id] as usize;
+            protocols[id] |= is_protocol;
+            unknown_bases[id] |= is_unknown;
+        }
+        let inherited: Vec<(bool, bool, bool, Vec<ClassId>)> = definitions
+            .par_iter()
+            .map(|&definition_id| {
+                let file = project.definition_files[definition_id];
+                let dotted =
+                    hierarchy.ancestors(file, &project.definitions[definition_id].qualified_name);
+                let mut found: Vec<ClassId> = dotted
+                    .iter()
+                    .flat_map(|ancestor| by_dotted.get(ancestor).into_iter().flatten().copied())
+                    .collect();
+                found.sort_unstable();
+                found.dedup();
+                (
+                    dotted.contains("type"),
+                    TYPED_DICTS.iter().any(|base| dotted.contains(*base)),
+                    ENUMS.iter().any(|base| dotted.contains(*base)),
+                    found,
+                )
+            })
+            .collect();
         let mut ancestors = Vec::new();
         let mut metaclasses = Vec::new();
         let mut typed_dicts = Vec::new();
         let mut enums = Vec::new();
-        let mut protocols = vec![false; definitions.len()];
-        let mut unknown_bases = vec![false; definitions.len()];
-        for (definition_id, file, definition) in project.definitions_by_file() {
-            if definition.kind != Kind::Class {
-                continue;
-            }
-            // The loop above gave an id to every class.
-            let id = ids[definition_id] as usize;
-            let name = &definition.qualified_name;
-            unknown_bases[id] |= definition.other_bases;
-            for base in &definition.bases {
-                let names = hierarchy.resolve_in(file, name, base);
-                protocols[id] |= PROTOCOLS.iter().any(|protocol| names.contains(*protocol));
-                unknown_bases[id] |= is_unknown_class(project, &by_dotted, file, base, &names);
-            }
-        }
-        for &definition_id in &definitions {
-            let file = project.definition_files[definition_id];
-            let dotted =
-                hierarchy.ancestors(file, &project.definitions[definition_id].qualified_name);
-            metaclasses.push(dotted.contains("type"));
-            typed_dicts.push(TYPED_DICTS.iter().any(|base| dotted.contains(*base)));
-            enums.push(ENUMS.iter().any(|base| dotted.contains(*base)));
-            let mut found: Vec<ClassId> = dotted
-                .iter()
-                .flat_map(|ancestor| by_dotted.get(ancestor).into_iter().flatten().copied())
-                .collect();
-            found.sort_unstable();
-            found.dedup();
+        for (is_metaclass, is_typed_dict, is_enum, found) in inherited {
+            metaclasses.push(is_metaclass);
+            typed_dicts.push(is_typed_dict);
+            enums.push(is_enum);
             ancestors.push(found);
         }
         let mut descendants = vec![Vec::new(); definitions.len()];

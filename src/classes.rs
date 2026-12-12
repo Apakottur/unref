@@ -1,12 +1,12 @@
 //! The classes of a project, with the base classes that they inherit from and their decorators.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 use crate::definitions::LOCALS;
 use crate::resolver::{Names, Resolver, Trace};
+use crate::sync::Memo;
 
 /// The classes of a project, with the base classes that they inherit from and their decorators, on top
 /// of the name resolver of the project.
@@ -22,7 +22,7 @@ pub(crate) struct ClassHierarchy {
     metaclasses: Cache,
     resolved_decorators: Cache,
     resolved: Cache,
-    followed: RefCell<FxHashMap<String, Names>>,
+    followed: Memo<String, Names>,
 }
 
 impl ClassHierarchy {
@@ -30,12 +30,12 @@ impl ClassHierarchy {
     pub(crate) fn new(resolver: Resolver) -> Self {
         Self {
             resolver,
-            ancestors: RefCell::default(),
-            inherited: RefCell::default(),
-            metaclasses: RefCell::default(),
-            resolved_decorators: RefCell::default(),
-            resolved: RefCell::default(),
-            followed: RefCell::default(),
+            ancestors: Memo::default(),
+            inherited: Memo::default(),
+            metaclasses: Memo::default(),
+            resolved_decorators: Memo::default(),
+            resolved: Memo::default(),
+            followed: Memo::default(),
         }
     }
 
@@ -166,21 +166,19 @@ impl ClassHierarchy {
         let mut trace = Trace::default();
         self.resolver
             .trace_written(module, scope, written, &mut trace);
-        Rc::new(self.with_ancestors(trace))
+        Arc::new(self.with_ancestors(trace))
     }
 
     /// Get the dotted names that a dotted name stands for: the name itself, the origin of an imported
     /// name, and the base classes of a class, directly or not.
     pub(crate) fn follow_name(&self, name: &str) -> Names {
-        if let Some(found) = self.followed.borrow().get(name) {
-            return found.clone();
+        if let Some(found) = self.followed.get(name) {
+            return found;
         }
         let mut trace = Trace::default();
         self.resolver.trace(name.to_string(), &mut trace);
-        let found = Rc::new(self.with_ancestors(trace));
-        self.followed
-            .borrow_mut()
-            .insert(name.to_string(), found.clone());
+        let found = Arc::new(self.with_ancestors(trace));
+        self.followed.insert(name.to_string(), found.clone());
         found
     }
 
@@ -198,11 +196,11 @@ impl ClassHierarchy {
 }
 
 /// A cache of sets of dotted names, by a module and a name in it.
-type Cache = RefCell<FxHashMap<(usize, String), Names>>;
+type Cache = Memo<(usize, String), Names>;
 
 /// Get the names cached for a name of a module, or compute them and cache them.
 ///
-/// The cache is not borrowed while the names are computed, since computing them can read this cache
+/// The cache is not locked while the names are computed, since computing them can read this cache
 /// and the others.
 fn cached(
     cache: &Cache,
@@ -211,10 +209,10 @@ fn cached(
     compute: impl FnOnce() -> FxHashSet<String>,
 ) -> Names {
     let key = (module, name.to_string());
-    if let Some(found) = cache.borrow().get(&key) {
-        return found.clone();
+    if let Some(found) = cache.get(&key) {
+        return found;
     }
-    let found = Rc::new(compute());
-    cache.borrow_mut().insert(key, found.clone());
+    let found = Arc::new(compute());
+    cache.insert(key, found.clone());
     found
 }

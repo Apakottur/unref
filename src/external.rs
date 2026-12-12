@@ -16,6 +16,9 @@ const EXTENSION_SUFFIXES: [&str; 2] = ["so", "pyd"];
 /// Where a module is found: its file, if it has one, and whether it is a package.
 type Located = Option<(Option<PathBuf>, bool)>;
 
+/// The source file of a module, with whether the module is a package.
+type Source = (Arc<Path>, bool);
+
 /// The modules that are imported from outside the project.
 ///
 /// A module is found on a search path the way Python finds it, and read from its source, but it is
@@ -46,14 +49,35 @@ impl ExternalModules {
         self.locate(name).is_some()
     }
 
-    /// Get a module by its dotted name, or None if it is not found or does not parse.
-    pub(crate) fn get(&mut self, name: &str) -> Option<Arc<ModuleSymbols>> {
+    /// Get a module that was read already, by its dotted name, or else the source to read it from,
+    /// with whether it is a package. A module that is not found or does not parse is read as None,
+    /// and one without a source has none to read.
+    pub(crate) fn cached_or_source(
+        &mut self,
+        name: &str,
+    ) -> Result<Option<Arc<ModuleSymbols>>, Option<Source>> {
         if let Some(module) = self.modules.get(name) {
-            return module.clone();
+            return Ok(module.clone());
         }
-        let module = self.read(name).map(Arc::new);
-        self.modules.insert(name.to_string(), module.clone());
-        module
+        // A module that is not found has no file, as a namespace package.
+        let source = self.locate(name).and_then(|(file, is_package)| {
+            let file = file?;
+            let is_python = file.extension().is_some_and(|extension| extension == "py");
+            is_python.then(|| (Arc::from(file), is_package))
+        });
+        Err(source)
+    }
+
+    /// Keep a module that was read, unless another thread read it first, and get the one that is kept.
+    pub(crate) fn keep(
+        &mut self,
+        name: &str,
+        module: Option<Arc<ModuleSymbols>>,
+    ) -> Option<Arc<ModuleSymbols>> {
+        self.modules
+            .entry(name.to_string())
+            .or_insert(module)
+            .clone()
     }
 
     /// Find a module, with its file and whether it is a package.
@@ -80,30 +104,6 @@ impl ExternalModules {
         }
         self.found.insert(name.to_string(), result.clone());
         result
-    }
-
-    /// Find a module and read its source.
-    fn read(&mut self, name: &str) -> Option<ModuleSymbols> {
-        // A module that is not found has no file, as a namespace package.
-        let (file, is_package) = self.locate(name)?;
-        let file = file?;
-        if file.extension().is_none_or(|extension| extension != "py") {
-            return None;
-        }
-        let file: Arc<Path> = Arc::from(file);
-        let facts = analyze_file(&file).ok()?;
-        Some(ModuleSymbols::of(
-            file,
-            ModuleName {
-                name: name.to_string(),
-                is_package,
-                root: None,
-                inner: None,
-            },
-            &facts.definitions,
-            &facts.references,
-            facts.lazy,
-        ))
     }
 
     /// The entries of a directory, each with whether it is a directory, following links.
@@ -186,6 +186,23 @@ impl ExternalModules {
             Some((None, Some(portions)))
         }
     }
+}
+
+/// Read the symbols of a module outside the project from its source, or None if it does not parse.
+pub(crate) fn read_source(name: &str, file: Arc<Path>, is_package: bool) -> Option<ModuleSymbols> {
+    let facts = analyze_file(&file).ok()?;
+    Some(ModuleSymbols::of(
+        file,
+        ModuleName {
+            name: name.to_string(),
+            is_package,
+            root: None,
+            inner: None,
+        },
+        &facts.definitions,
+        &facts.references,
+        facts.lazy,
+    ))
 }
 
 /// Get the directories that a Python environment imports its installed modules from, without running
