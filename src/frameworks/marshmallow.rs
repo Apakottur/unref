@@ -1,13 +1,13 @@
 //! The metaclass of a schema of Marshmallow, a subclass of `Schema`, reads its fields: the attributes
 //! set to an instance of a field class, such as `fields.String()`, or to what a function at the top
 //! level that returns one makes, in the schema and in the classes that it inherits from, such as
-//! mixins. A schema reads its inner `Meta` class, whose attributes are its options. It calls the
-//! methods that the decorators of Marshmallow register, such as `pre_load` and `validates`, and the
-//! methods that a `Method` field names, such as `fields.Method("get_name")`, which the schema has,
-//! from the class of the field or from a class that inherits from it or that it inherits from. It
-//! reads the class attributes and calls the methods of a schema that configure it, such as
-//! `error_messages` and `handle_error`, and calls the methods of a field class that serialize and
-//! deserialize a value.
+//! mixins. A schema reads its inner `Meta` class, or the one of a class that it inherits from, whose
+//! attributes are its options. It calls the methods that the decorators of Marshmallow register, such
+//! as `pre_load` and `validates`, and the methods that a `Method` field names, such as
+//! `fields.Method("get_name")`, which the schema has, from the class of the field or from a class that
+//! inherits from it or that it inherits from. It reads the class attributes and calls the methods of a
+//! schema that configure it, such as `error_messages` and `handle_error`, and calls the methods of a
+//! field class that serialize and deserialize a value.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -25,6 +25,8 @@ const MARSHMALLOW_SCHEMAS: Dotted =
 const MARSHMALLOW_FIELDS: Dotted = Dotted::Ends("marshmallow.fields", &[""]);
 /// The field that calls the methods of its schema that it names.
 const MARSHMALLOW_METHOD_FIELD: [&str; 1] = ["marshmallow.fields.Method"];
+/// The inner class of a schema, or of a class that it inherits from, that holds its options.
+const MARSHMALLOW_META: &str = "Meta";
 /// The decorators that register a method of a schema, as `marshmallow` gives them out, and where they
 /// are defined.
 const MARSHMALLOW_DECORATORS: &[Decorators] = &[Decorators::methods(Dotted::Ends(
@@ -40,7 +42,6 @@ const MARSHMALLOW_DECORATORS: &[Decorators] = &[Decorators::methods(Dotted::Ends
 ))];
 /// The members of a schema and of a field class that Marshmallow reads and calls.
 const MARSHMALLOW_MEMBERS: &[Members] = &[
-    Members::inner(&["Meta"], &[MARSHMALLOW_SCHEMAS]),
     Members::attributes(
         Names::Are(&[
             "OPTIONS_CLASS",
@@ -142,10 +143,16 @@ impl Rules for Marshmallow {
         };
         match definition.kind {
             Kind::Attribute => {
-                self.is_schema_class(context, module, class)
-                    && self.is_field(context, module, definition)
+                (self.is_schema_class(context, module, class)
+                    && self.is_field(context, module, definition))
+                    || class.rsplit_once('.').is_some_and(|(outer, inner)| {
+                        inner == MARSHMALLOW_META && self.is_schema_class(context, module, outer)
+                    })
             }
             Kind::Method => self.is_field_method(context, module, class, &definition.name),
+            Kind::Class => {
+                definition.name == MARSHMALLOW_META && self.is_schema_class(context, module, class)
+            }
             _ => false,
         }
     }
