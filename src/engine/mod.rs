@@ -169,6 +169,7 @@ pub(crate) fn find_unused(
     };
 
     let modules: Vec<Arc<ModuleSymbols>> = (0..project.files.len())
+        .into_par_iter()
         .map(|index| {
             let file_facts = &project.facts[index];
             Arc::new(ModuleSymbols::of(
