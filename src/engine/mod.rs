@@ -32,7 +32,7 @@ use crate::timings::Timings;
 use class_members::Classes;
 use findings::{findings, transitive_definitions};
 use graph::Graph;
-use imports::{import_siblings, is_external, is_external_import, search_path};
+use imports::{import_siblings, is_external, is_external_import, missing_packages, search_path};
 use name_patterns::expand_name_patterns;
 use reveals::Revealer;
 use roots::find_roots;
@@ -71,11 +71,13 @@ struct Project {
 /// Returns a finding for each unused definition, for each problem with an ignore comment, and for each
 /// file that does not parse or path that cannot be read, sorted by path, line and column. Measures the
 /// wall time of each phase in the timings.
+///
+/// Returns as well the packages that base classes are imported from and that are not found, sorted.
 pub(crate) fn find_unused(
     options: &Config,
     paths: &[PathBuf],
     timings: &mut Timings,
-) -> Vec<Finding> {
+) -> (Vec<Finding>, Vec<String>) {
     let enabled: FxHashSet<Framework> = Framework::ALL
         .iter()
         .copied()
@@ -249,6 +251,7 @@ pub(crate) fn find_unused(
             (&left.path, left.line, left.column).cmp(&(&right.path, right.line, right.column))
         });
     }
+    let missing = missing_packages(&project, hierarchy.resolver());
     timings.end("findings");
 
     // The command exits after the check, and the system frees its memory at once, which is faster than
@@ -262,7 +265,7 @@ pub(crate) fn find_unused(
     std::mem::forget(hierarchy);
     std::mem::forget(project);
 
-    findings
+    (findings, missing)
 }
 
 impl Project {

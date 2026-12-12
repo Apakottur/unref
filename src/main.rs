@@ -222,7 +222,10 @@ fn main() -> ExitCode {
 
     options.python = environment;
     let mut timings = Timings::new(cli.timings);
-    let findings = pool.install(|| find_unused(&options, &paths, &mut timings));
+    let (findings, missing) = pool.install(|| find_unused(&options, &paths, &mut timings));
+    if !missing.is_empty() {
+        warn_missing(&missing, options.python.as_deref());
+    }
 
     let output_format = cli.output_format.unwrap_or(options.output_format);
     let show_transitive = flag(
@@ -295,6 +298,20 @@ fn parse_jobs(value: &str) -> Result<NonZeroUsize, String> {
 fn fail(message: &str) -> ExitCode {
     eprintln!("Error: {message}");
     ExitCode::from(2)
+}
+
+/// Warn of the packages that base classes are imported from and that are not found.
+#[expect(clippy::print_stderr, reason = "the warning is for the user")]
+fn warn_missing(packages: &[String], environment: Option<&Path>) {
+    let environment = environment.map_or_else(
+        || "no Python environment is found".to_string(),
+        |environment| format!("not in the Python environment {}", environment.display()),
+    );
+    eprintln!(
+        "Warning: Base classes are imported from packages that are not found: {}. A member that \
+         overrides one of theirs may be reported as unused. The packages are {environment}.",
+        packages.join(", ")
+    );
 }
 
 /// Find the environment that the project runs in, in the order that ty looks for it: the active

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ruff_python_stdlib::builtins::is_python_builtin;
+use ruff_python_stdlib::sys::is_known_standard_library;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::external::{ExternalModules, environment_paths, standard_library};
@@ -185,4 +186,63 @@ fn import_relative(
             binding.level = 1;
         }
     }
+}
+
+/// Find the packages that the base classes of the project are imported from and that are not found, in
+/// the project or outside it, by their top-level names, sorted.
+///
+/// The members of such a base class are not known, so a member that overrides one of them is reported
+/// as unused when nothing in the project uses it. A base class that is also imported from a module
+/// that is found, as in an `except ImportError`, is not counted, nor is a module of the standard
+/// library, which is not found when no Python is.
+pub(super) fn missing_packages(project: &Project, resolver: &Resolver) -> Vec<String> {
+    let mut missing = std::collections::BTreeSet::new();
+    let mut found: FxHashMap<String, bool> = FxHashMap::default();
+    // A module of the project can be imported by a shorter name than the one it has from the paths
+    // that are checked, as a module next to a script is.
+    let project_names: FxHashSet<&str> = project
+        .names
+        .iter()
+        .flat_map(|name| name.name.split('.'))
+        .collect();
+    for file in 0..project.files.len() {
+        let symbols = resolver.module(file);
+        let written = symbols.bases.values().flatten().map(|base| {
+            base.split_once('.')
+                .map_or(base.as_str(), |(first, _)| first)
+        });
+        for first in written {
+            // A class of the module itself comes before an import of its name.
+            if symbols.bases.contains_key(first) {
+                continue;
+            }
+            let bindings = symbols.bindings.get(first).into_iter().chain(
+                symbols
+                    .local_bindings
+                    .values()
+                    .filter_map(|bindings| bindings.get(first)),
+            );
+            let packages: Vec<String> = bindings
+                .flatten()
+                .filter_map(|binding| imported_name(&symbols.name, binding))
+                .map(|name| {
+                    name.split_once('.')
+                        .map_or(name.as_str(), |(top, _)| top)
+                        .to_string()
+                })
+                .collect();
+            let is_found = |package: &String| {
+                *found.entry(package.clone()).or_insert_with(|| {
+                    project_names.contains(package.as_str())
+                        || resolver.exists(package)
+                        // In any version of Python.
+                        || (7..=15).any(|minor| is_known_standard_library(minor, package))
+                })
+            };
+            if !packages.iter().any(is_found) {
+                missing.extend(packages);
+            }
+        }
+    }
+    missing.into_iter().collect()
 }

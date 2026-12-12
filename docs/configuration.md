@@ -114,6 +114,9 @@ Defaults to the first of these that exists, in this order:
 
 This is the order of ty, with the fifth added.
 
+A package that a base class is imported from and that is not found there is listed in a warning, as a
+member that overrides one of that class may then be reported as unused.
+
 ### `dummy-variable-rgx`
 
 Names of variables that are unused on purpose, where Python needs a name to bind, such as an unpacking: `key, _rest = pair()`. Same option and default as
