@@ -219,12 +219,12 @@ pub(crate) fn find_unused(
         .facts
         .iter()
         .any(|file_facts| !file_facts.reveal_comments.is_empty());
-    // With `entry`, only the modules that are reached from the roots run, and a definition counts as
+    // With `extra-entry-points`, only the modules that are reached from the roots run, and a definition counts as
     // used whatever references it only once its module runs.
     let reachable = options
-        .entry
+        .extra_entry_points
         .as_ref()
-        .map(|entry| reachable_modules(&project, options, entry, &rules, &kept));
+        .map(|extra| reachable_modules(&project, options, extra, &rules, &kept));
     let only_reachable = reachable.is_some();
     let kept_now: Vec<DefinitionId> = match reachable {
         Some(_) => Vec::new(),
@@ -373,16 +373,16 @@ impl Project {
 /// Find the modules whose code runs whatever imports them, and the roots that count once their
 /// module runs, which are all of them.
 ///
-/// A module runs if the `entry` patterns match it, if an entry point names it, if it is a
+/// A module runs if the `extra-entry-points` patterns match it, if an entry point names it, if it is a
 /// `__main__.py` or a `setup.py`, or if a framework runs it by itself.
 fn reachable_modules(
     project: &Project,
     options: &Config,
-    entry: &[String],
+    extra_entry_points: &[String],
     rules: &FrameworkRules,
     kept: &[(DefinitionId, Root)],
 ) -> Reachable {
-    let patterns = PathPatterns::new(entry, &options.root);
+    let patterns = PathPatterns::new(extra_entry_points, &options.root);
     let mut is_root: Vec<bool> = (0..project.files.len())
         .map(|file| {
             let path = &project.files[file];

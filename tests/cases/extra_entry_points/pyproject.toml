@@ -3,4 +3,4 @@ app = "app.cli:main"
 
 [tool.unref]
 # The scripts are run by their paths, apart from one that is left behind.
-entry = ["scripts", "!scripts/old.py"]
+extra-entry-points = ["scripts", "!scripts/old.py"]
