@@ -3,7 +3,6 @@ import os
 # Sphinx reads the settings at the top level, its own and those of its extensions.
 project = "Example"
 extensions = ["sphinx.ext.intersphinx", "sphinx.ext.linkcode", "myst_parser"]
-html_theme = "alabaster"
 intersphinx_mapping = {"python": ("https://docs.python.org/3", None)}
 myst_enable_extensions = ["colon_fence"]
 

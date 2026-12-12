@@ -557,7 +557,7 @@ impl Rules for Django {
         for (class, string) in &file.hints.class_strings {
             let class = file.definitions[class.get()].qualified_name.as_str();
             match string {
-                ClassString::Method(method) => {
+                ClassString::Method(_, method) => {
                     if is_filter_set(context, module, class) {
                         let filter_set = (module, class.to_string());
                         self.filter_methods

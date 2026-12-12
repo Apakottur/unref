@@ -23,7 +23,9 @@ mod factory_boy;
 mod fastapi;
 mod flask;
 mod flask_restful;
+mod flask_sqlalchemy;
 mod locust;
+mod marshmallow;
 mod members;
 mod pydantic;
 mod pytest;
@@ -37,9 +39,10 @@ mod typer;
 mod unittest;
 mod zope_interface;
 
-use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::classes::ClassHierarchy;
@@ -105,10 +108,10 @@ pub(crate) struct Context<'a> {
     root_names: &'a [Option<String>],
     hierarchy: &'a ClassHierarchy,
     /// The fixtures of pytest, which are found once, when a framework first asks for them.
-    fixtures: OnceCell<pytest::Fixtures>,
+    fixtures: OnceLock<pytest::Fixtures>,
     /// The functions at the top level that return or yield the result of a call, which are found
     /// once, when a framework first asks for them.
-    returning_functions: OnceCell<FxHashMap<String, (usize, Index)>>,
+    returning_functions: OnceLock<FxHashMap<String, (usize, Index)>>,
 }
 
 /// The rules of one framework.
@@ -117,7 +120,7 @@ pub(crate) struct Context<'a> {
 /// is passed to `file`, followed by its classes to `class` and its variables that are assigned the
 /// result of a call to `variable_call`, in the order of the files. Then `finish` is called, and from
 /// then on `uses`.
-trait Rules {
+trait Rules: Send + Sync {
     /// Make the rules of the framework for a project.
     fn new(context: &Context, settings: &Settings) -> Self
     where
@@ -177,12 +180,16 @@ fn make(framework: Framework, context: &Context, settings: &Settings) -> Box<dyn
         Framework::Unittest => Box::new(unittest::Unittest::new(context, settings)),
         Framework::Stdlib => Box::new(stdlib::Stdlib::new(context, settings)),
         Framework::Pydantic => Box::new(pydantic::Pydantic::new(context, settings)),
+        Framework::Marshmallow => Box::new(marshmallow::Marshmallow::new(context, settings)),
         Framework::Dataclasses => Box::new(dataclasses::Dataclasses::new(context, settings)),
         Framework::Sqlalchemy => Box::new(sqlalchemy::Sqlalchemy::new(context, settings)),
         Framework::Alembic => Box::new(alembic::Alembic::new(context, settings)),
         Framework::Fastapi => Box::new(fastapi::Fastapi::new(context, settings)),
         Framework::Flask => Box::new(flask::Flask::new(context, settings)),
         Framework::FlaskRestful => Box::new(flask_restful::FlaskRestful::new(context, settings)),
+        Framework::FlaskSqlalchemy => {
+            Box::new(flask_sqlalchemy::FlaskSqlalchemy::new(context, settings))
+        }
         Framework::Sphinx => Box::new(sphinx::Sphinx::new(context, settings)),
         Framework::Django => Box::new(django::Django::new(context, settings)),
         Framework::Drf => Box::new(rest_framework::RestFramework::new(context, settings)),
@@ -201,7 +208,7 @@ fn make(framework: Framework, context: &Context, settings: &Settings) -> Box<dyn
 /// dotted names that it resolves to, which are found once, when a framework first asks for them.
 struct Call<'c> {
     written: &'c str,
-    resolved: OnceCell<Names>,
+    resolved: OnceLock<Names>,
 }
 
 impl Call<'_> {
@@ -240,46 +247,39 @@ impl<'a> FrameworkRules<'a> {
             module_names,
             root_names,
             hierarchy,
-            fixtures: OnceCell::new(),
-            returning_functions: OnceCell::new(),
+            fixtures: OnceLock::new(),
+            returning_functions: OnceLock::new(),
         };
         let enabled: Vec<Framework> = Framework::ALL
             .iter()
             .copied()
             .filter(|framework| frameworks.contains(framework))
             .collect();
-        let mut rules: Vec<Box<dyn Rules>> = enabled
-            .iter()
-            .map(|&framework| make(framework, &context, settings))
-            .collect();
-        if !rules.is_empty() {
-            // One pass over the definitions serves every framework.
-            for (module, file) in files.iter().enumerate() {
-                for framework in &mut rules {
-                    framework.file(&context, module);
-                }
-                for definition in file.definitions {
-                    if definition.kind == Kind::Class {
-                        for framework in &mut rules {
-                            framework.class(&context, module, definition);
-                        }
-                    } else if definition.kind == Kind::Variable
-                        && let Some(written) = &definition.call
-                    {
-                        let call = Call {
-                            written,
-                            resolved: OnceCell::new(),
-                        };
-                        for framework in &mut rules {
-                            framework.variable_call(&context, module, definition, &call);
+        // Each framework reads the definitions on its own, so the frameworks are served at once.
+        let rules: Vec<Box<dyn Rules>> = enabled
+            .par_iter()
+            .map(|&framework| {
+                let mut rules = make(framework, &context, settings);
+                for (module, file) in files.iter().enumerate() {
+                    rules.file(&context, module);
+                    for definition in file.definitions {
+                        if definition.kind == Kind::Class {
+                            rules.class(&context, module, definition);
+                        } else if definition.kind == Kind::Variable
+                            && let Some(written) = &definition.call
+                        {
+                            let call = Call {
+                                written,
+                                resolved: OnceLock::new(),
+                            };
+                            rules.variable_call(&context, module, definition, &call);
                         }
                     }
                 }
-            }
-            for framework in &mut rules {
-                framework.finish(&context);
-            }
-        }
+                rules.finish(&context);
+                rules
+            })
+            .collect();
         let mut members = MemberIndex::default();
         let mut decorators = DecoratorIndex::default();
         for framework in &rules {

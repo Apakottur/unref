@@ -13,6 +13,7 @@ mod uses;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::classes::ClassHierarchy;
@@ -113,7 +114,11 @@ pub(crate) fn find_unused(
         .map(|path| resolve(path))
         .filter(|root| root.is_dir())
         .collect();
-    let mut names: Vec<ModuleName> = files.iter().map(|path| module_name(path, &roots)).collect();
+    // Naming a module reads the directories above it, which takes most of the time of this phase.
+    let mut names: Vec<ModuleName> = files
+        .par_iter()
+        .map(|path| module_name(path, &roots))
+        .collect();
     let mut files_by_name: FxHashMap<String, Vec<usize>> = FxHashMap::default();
     for (index, name) in names.iter().enumerate() {
         files_by_name
@@ -123,7 +128,7 @@ pub(crate) fn find_unused(
     }
     let project_root = resolve(&options.root);
     let root_names: Vec<Option<String>> = files
-        .iter()
+        .par_iter()
         .zip(&names)
         .map(|(path, name)| root_name(path, name, &project_root))
         .collect();

@@ -1,8 +1,9 @@
 //! The definitions that count as used whatever references them, and those that are ignored.
 
-use std::path::PathBuf;
-use std::sync::LazyLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 
+use rayon::prelude::*;
 use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -62,6 +63,9 @@ impl Root {
     }
 }
 
+/// The definitions of a file that are kept, each with why, and those that are ignored.
+type FileRoots = (Vec<(DefinitionId, Root)>, Vec<DefinitionId>);
+
 /// Find the definitions that count as used whatever references them, and those that are ignored.
 ///
 /// Returns the definitions that count as used by the options or as dunders, each with why, and the
@@ -88,9 +92,10 @@ pub(super) fn find_roots(
         .collect();
     let entry_objects = entry_objects(&options.entry_points, &project.files_by_name);
 
-    let mut kept = Vec::new();
-    let mut ignored = Vec::new();
-    for (file, path) in project.files.iter().enumerate() {
+    // The definitions of each file are checked on their own.
+    let file_roots = |(file, path): (usize, &Arc<Path>)| {
+        let mut kept = Vec::new();
+        let mut ignored = Vec::new();
         // An override with paths applies to the files under them.
         let file_overrides: Vec<_> = overrides
             .iter()
@@ -146,6 +151,19 @@ pub(super) fn find_roots(
                 ignored.push(id);
             }
         }
+        (kept, ignored)
+    };
+    let found: Vec<FileRoots> = project
+        .files
+        .par_iter()
+        .enumerate()
+        .map(file_roots)
+        .collect();
+    let mut kept = Vec::new();
+    let mut ignored = Vec::new();
+    for (file_kept, file_ignored) in found {
+        kept.extend(file_kept);
+        ignored.extend(file_ignored);
     }
     (kept, ignored)
 }

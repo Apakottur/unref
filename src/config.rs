@@ -469,10 +469,11 @@ fn parse_frameworks(options: &Table, place: &str) -> Result<Frameworks, String> 
     };
     for (name, value) in table {
         let Some(framework) = Framework::from_name(name) else {
-            let known: Vec<String> = Framework::ALL
+            let mut known: Vec<String> = Framework::ALL
                 .iter()
                 .map(|framework| format!("'{}'", framework.name()))
                 .collect();
+            known.sort_unstable();
             return Err(format!(
                 "Option 'frameworks' in {place} has an unknown framework '{name}', expected one of {}",
                 known.join(", ")

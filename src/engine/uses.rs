@@ -1,11 +1,16 @@
 //! What the code of each owner of a project uses: the names, attributes, keys and objects it reads.
 
+use std::sync::Arc;
+
+use rayon::prelude::*;
 use ruff_python_ast::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::definitions::property_name;
+use crate::files::FileFacts;
 use crate::references::{Owner, Receiver, WholeRead};
 use crate::resolver::{Resolver, imported_name, join};
+use crate::sync::Memo;
 
 use super::{Classes, CodeId, DefinitionId, Project, is_external, is_external_import};
 
@@ -63,6 +68,12 @@ impl AllUses {
         &mut self.uses[*slot as usize]
     }
 
+    /// Set the uses of a code that has none yet.
+    fn insert(&mut self, code: CodeId, uses: Uses) {
+        self.slots[code] = u32::try_from(self.uses.len()).expect("fewer codes than u32::MAX");
+        self.uses.push(uses);
+    }
+
     /// Get the modules that any code passes on as objects.
     pub(super) fn escaped_modules(&self) -> FxHashSet<usize> {
         self.uses
@@ -75,6 +86,24 @@ impl AllUses {
     pub(super) fn get(&self, code: CodeId) -> Option<&Uses> {
         let slot = self.slots[code];
         (slot != Self::NONE).then(|| &self.uses[slot as usize])
+    }
+}
+
+/// What the codes of one file use, in the order that each first uses something.
+#[derive(Default)]
+struct FileUses {
+    positions: FxHashMap<CodeId, usize>,
+    uses: Vec<(CodeId, Uses)>,
+}
+
+impl FileUses {
+    /// Get the uses of a code, to add to them.
+    fn entry(&mut self, code: CodeId) -> &mut Uses {
+        let position = *self.positions.entry(code).or_insert_with(|| {
+            self.uses.push((code, Uses::default()));
+            self.uses.len() - 1
+        });
+        &mut self.uses[position].1
     }
 }
 
@@ -92,7 +121,6 @@ pub(super) fn find_uses(
     classes: &Classes,
     framework_reads: &[(usize, Owner, String)],
 ) -> AllUses {
-    let mut uses = AllUses::new(project.files.len() + project.definitions.len());
     let resolver = classes.hierarchy.resolver();
     // The names of the TypedDicts, so that a value that cannot be one is not resolved.
     let mut typed_dict_names: FxHashSet<&str> = classes
@@ -113,9 +141,11 @@ pub(super) fn find_uses(
         .collect();
     typed_dict_names.extend(aliases);
     let returns = Returns::new(project, &typed_dict_names);
-    let mut whole_reads = WholeReads::default();
-    let mut star_imported_names: FxHashMap<usize, Vec<(usize, Name)>> = FxHashMap::default();
-    for (file, file_facts) in project.facts.iter().enumerate() {
+    let star_imported_names: Memo<usize, Arc<Vec<(usize, Name)>>> = Memo::default();
+    // Each file is read on its own, and its uses are those of its own codes.
+    let file_uses = |(file, file_facts): (usize, &FileFacts)| -> Vec<(CodeId, Uses)> {
+        let mut uses = FileUses::default();
+        let mut whole_reads = WholeReads::default();
         let references = &file_facts.references;
         let module = &project.names[file].name;
         for read in &references.reads {
@@ -190,9 +220,11 @@ pub(super) fn find_uses(
                 let owner_uses = uses.entry(project.code(file, import.owner));
                 if import.name == "*" {
                     owner_uses.stars.insert(imported);
-                    let names = star_imported_names
-                        .entry(imported)
-                        .or_insert_with(|| imported_public_names(project, resolver, imported));
+                    let names = star_imported_names.get(&imported).unwrap_or_else(|| {
+                        let names = Arc::new(imported_public_names(project, resolver, imported));
+                        star_imported_names.insert(imported, names.clone());
+                        names
+                    });
                     owner_uses.names.extend(names.iter().cloned());
                 }
             }
@@ -311,7 +343,19 @@ pub(super) fn find_uses(
                 .objects
                 .insert((file, parts));
         }
+        uses.uses
+    };
+    let found: Vec<Vec<(CodeId, Uses)>> = project
+        .facts
+        .par_iter()
+        .enumerate()
+        .map(file_uses)
+        .collect();
+    let mut uses = AllUses::new(project.files.len() + project.definitions.len());
+    for (code, code_uses) in found.into_iter().flatten() {
+        uses.insert(code, code_uses);
     }
+    let mut whole_reads = WholeReads::default();
     // A framework that validates or serializes a TypedDict reads the values of its fields whole too.
     for (file, owner, value) in framework_reads {
         let fields = whole_read_fields(

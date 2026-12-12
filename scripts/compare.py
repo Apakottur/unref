@@ -48,12 +48,14 @@ _PROJECTS: dict[str, tuple[str, str | None]] = {
         None,
     ),
     "mealie": ("https://github.com/mealie-recipes/mealie", None),
+    "odoo": ("https://github.com/odoo/odoo", None),
     "openlibrary": ("https://github.com/internetarchive/openlibrary", None),
     "prefect": ("https://github.com/PrefectHQ/prefect", None),
     "pydantic": ("https://github.com/pydantic/pydantic", None),
     "pytest": ("https://github.com/pytest-dev/pytest", None),
     "rich": ("https://github.com/Textualize/rich", None),
     "saleor": ("https://github.com/saleor/saleor", None),
+    "sentry": ("https://github.com/getsentry/sentry", None),
     "sphinx": ("https://github.com/sphinx-doc/sphinx", None),
     "sqlalchemy": ("https://github.com/sqlalchemy/sqlalchemy", None),
     "starlette": ("https://github.com/Kludex/starlette", None),
@@ -632,6 +634,12 @@ def compare(
 
 
 if __name__ == "__main__":
-    # unref reads the packages of the active environment, which is the one of this script.
+    # unref reads the packages of the active environment, or else of the Python on the `PATH`, which are
+    # the ones of this script.
     os.environ.pop("VIRTUAL_ENV", None)
+    os.environ.pop("CONDA_PREFIX", None)
+    own = Path(sys.executable).parent
+    os.environ["PATH"] = os.pathsep.join(
+        directory for directory in os.environ.get("PATH", "").split(os.pathsep) if Path(directory) != own
+    )
     app()

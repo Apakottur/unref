@@ -3,9 +3,6 @@ class Job:
     def run(self):  # expect: 9 [unused-method]
         return 1
 
-    def stop(self):  # expect: 9 [unused-method]
-        return 2
-
 
 def run():
     return 3

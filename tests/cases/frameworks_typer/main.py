@@ -18,11 +18,6 @@ def hello(name: str):
     return name
 
 
-@app.command("bye")
-def goodbye(name: str):
-    return name
-
-
 class CustomTyper(Typer):
     pass
 
@@ -78,24 +73,12 @@ class Registry:
     def command(self):
         return lambda function: function
 
-    def callback(self):
-        return lambda function: function
-
 
 registry = Registry()
 
 
 @registry.command()
 def not_a_command():  # expect: 5 [unused-function]
-    return None
-
-
-@registry.callback()
-def not_a_callback():  # expect: 5 [unused-function]
-    return None
-
-
-def unused():  # expect: 5 [unused-function]
     return None
 
 

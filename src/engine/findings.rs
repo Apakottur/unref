@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ignores::apply_ignore_comments;
@@ -60,8 +61,9 @@ pub(super) fn transitive_findings(
             .filter(move |&&file| file != own)
             .filter_map(|&file| module_position[file])
     };
+    // What each unused definition reaches is looked up on its own.
     let mut successors: Vec<Vec<usize>> = unused
-        .iter()
+        .par_iter()
         .map(|&id| {
             let reached = graph.reached(id);
             let definitions = reached.into_iter().filter_map(|other| position[other]);

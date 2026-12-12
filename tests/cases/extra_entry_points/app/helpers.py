@@ -1,10 +1,10 @@
 def greet():
-    print("hello")
+    return "hello"
 
 
 def run_pipeline():
-    print("pipeline")
+    return "pipeline"
 
 
 def only_orphans():  # expect: 5 [unused-function] transitive
-    print("only modules that do not run call this")
+    return "only modules that do not run call this"

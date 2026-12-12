@@ -16,9 +16,11 @@ mod references;
 mod resolver;
 mod reveals;
 mod symbols;
+mod sync;
 mod timings;
 mod transitive;
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
@@ -29,7 +31,7 @@ use clap::Parser;
 use crate::config::{OutputFormat, load_config};
 use crate::discover::{discover_for_listing, rebase};
 use crate::engine::find_unused;
-use crate::external::interpreter_environment;
+use crate::external::{interpreter_environment, path_environment};
 use crate::models::Finding;
 use crate::modules::resolve;
 use crate::timings::Timings;
@@ -60,7 +62,7 @@ struct Cli {
     #[arg(long, short, value_parser = parse_jobs)]
     jobs: Option<NonZeroUsize>,
 
-    /// Python environment or interpreter of the project. Defaults to the active one, or else the .venv of the project root, or else the one that unref is installed in.
+    /// Python environment or interpreter of the project. Defaults to the active virtual or Conda environment, or else the .venv of the project root, or else the one that unref is installed in, or else the Python on the PATH.
     #[arg(long)]
     python: Option<PathBuf>,
 
@@ -296,11 +298,14 @@ fn fail(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-/// Find the virtual environment that the project runs in: the active one, or else the `.venv` of the
-/// root of the project, or else the environment that the command is installed in, if it is one.
+/// Find the environment that the project runs in, in the order that ty looks for it: the active
+/// virtual environment, or else the active Conda environment, or else the `.venv` of the root of the
+/// project, or else the base Conda environment, or else the first Python on the `PATH`.
 ///
 /// A hook of prek or pre-commit runs in an environment of its own, which it activates, so an active
-/// environment that holds the command itself is not taken first.
+/// environment that holds the command itself is not taken first. The environment that the command is
+/// installed in, if it is a virtual one, comes before the Python on the `PATH`, which is seldom the
+/// one of the project.
 fn find_environment(root: &Path) -> Option<PathBuf> {
     let own = own_environment();
     if let Some(active) = std::env::var_os("VIRTUAL_ENV").filter(|active| !active.is_empty()) {
@@ -308,6 +313,10 @@ fn find_environment(root: &Path) -> Option<PathBuf> {
         if Some(resolve(&active)) != own {
             return Some(active);
         }
+    }
+    let conda = conda_environment();
+    if let Some((environment, false)) = &conda {
+        return Some(environment.clone());
     }
     let venv = if root == Path::new(".") {
         PathBuf::from(".venv")
@@ -317,7 +326,24 @@ fn find_environment(root: &Path) -> Option<PathBuf> {
     if venv.is_dir() {
         return Some(venv);
     }
+    if let Some((environment, true)) = conda {
+        return Some(environment);
+    }
     own.filter(|environment| environment.join("pyvenv.cfg").is_file())
+        .or_else(path_environment)
+}
+
+/// The active Conda environment, which Pixi sets as well, and whether it is the base one, which every
+/// shell of a default Conda installation activates.
+fn conda_environment() -> Option<(PathBuf, bool)> {
+    let variable = |name| std::env::var_os(name).filter(|value: &OsString| !value.is_empty());
+    let environment = PathBuf::from(variable("CONDA_PREFIX")?);
+    if !environment.is_dir() {
+        return None;
+    }
+    let base = variable("_CONDA_ROOT").is_some_and(|root| Path::new(&root) == environment)
+        || variable("CONDA_DEFAULT_ENV").is_some_and(|name| name == "base" || name == "root");
+    Some((environment, base))
 }
 
 /// The environment that the command is installed in, the one above its `bin` or `Scripts` directory.

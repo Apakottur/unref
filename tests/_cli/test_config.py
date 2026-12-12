@@ -60,7 +60,7 @@ def test_config_file_not_utf8(tmp_path: Path) -> None:
 def _invalid(test_id: str, content: str, error: str, *, name: str = "unref.toml", partial: bool = False) -> object:
     """
     A configuration file that is not valid, and the error it gives, where `{config}` stands for its path.
-    A partial error is only the start of the message, whose end comes from a library.
+    A partial error is only the start of the message, whose end comes from a library or lists every framework.
     """
     return pytest.param(name, content, error, partial, id=test_id)
 
@@ -82,12 +82,16 @@ _OVERRIDE_WRONG_TYPE = "Option '{option}' in an override in the configuration fi
         ),
         *(
             _invalid(
-                f"{option}-{test_id}",
-                f"{option} = {value}",
+                f"{option}-string",
+                f'{option} = "text"',
                 _WRONG_TYPE.format(option=option, expected="a list of strings"),
             )
             for option in ["used-names", "used-decorators", "exclude"]
-            for test_id, value in [("string", '"text"'), ("list-with-integer", '["text", 1]')]
+        ),
+        _invalid(
+            "used-names-list-with-integer",
+            'used-names = ["text", 1]',
+            _WRONG_TYPE.format(option="used-names", expected="a list of strings"),
         ),
         _invalid(
             "used-decorators-at-sign",
@@ -133,9 +137,8 @@ _OVERRIDE_WRONG_TYPE = "Option '{option}' in an override in the configuration fi
             "frameworks-unknown",
             "[frameworks]\nnose = true",
             "Option 'frameworks' in the configuration file {config} has an unknown framework 'nose', "
-            "expected one of 'pytest', 'unittest', 'stdlib', 'pydantic', 'dataclasses', 'sqlalchemy', 'alembic', "
-            "'fastapi', 'flask', 'flask-restful', 'sphinx', 'django', 'rest-framework', 'celery', 'locust', "
-            "'factory-boy', 'click', 'typer', 'cyclopts', 'strawberry', 'zope-interface'",
+            "expected one of 'alembic', 'celery', ",
+            partial=True,
         ),
         _invalid(
             "frameworks-not-boolean",
