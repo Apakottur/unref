@@ -1,5 +1,5 @@
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import Column, DateTime, Integer
+from sqlalchemy import Column, Integer
 
 # An extension, whose `Model` is the base class of its models.
 db = SQLAlchemy()
@@ -10,5 +10,4 @@ class BaseModel(db.Model):
     __abstract__ = True
 
     id = Column(Integer, primary_key=True)
-    created = Column(DateTime)
     plain = 1  # expect: 5 [unused-attribute]

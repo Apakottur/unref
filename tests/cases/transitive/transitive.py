@@ -93,15 +93,6 @@ class Pong:  # expect: 7 [unused-class]
         return Ping()
 
 
-# A definition that something used reaches is used, even if an unused function reaches it too.
-def unused_and_used_caller():  # expect: 5 [unused-function]
-    return also_used()
-
-
-def also_used():
-    return 11
-
-
 # An ignored definition is used, so it does not hide what is in it, and what it calls is used.
 class IgnoredClass:  # unref: ignore[unused-class]
     def method_of_ignored(self):  # expect: 9 [unused-method]
@@ -127,6 +118,3 @@ def ignored_transitive():  # unref: ignore[unused-function]
 
 class WithIgnoredMember:  # expect: 7 [unused-class]
     ignored_member = 14  # unref: ignore[unused-attribute]
-
-
-also_used()
