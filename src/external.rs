@@ -27,6 +27,8 @@ type Source = (Arc<Path>, bool);
 pub(crate) struct ExternalModules {
     /// The directories that modules are imported from, in order.
     search_path: Vec<PathBuf>,
+    /// How many of the first directories of the search path are those of the project.
+    project_directories: usize,
     modules: FxHashMap<String, Option<Arc<ModuleSymbols>>>,
     found: FxHashMap<String, Located>,
     /// The entries of each directory that was looked in, each with whether it is a directory.
@@ -34,9 +36,10 @@ pub(crate) struct ExternalModules {
 }
 
 impl ExternalModules {
-    pub(crate) fn new(search_path: Vec<PathBuf>) -> Self {
+    pub(crate) fn new(search_path: Vec<PathBuf>, project_directories: usize) -> Self {
         Self {
             search_path,
+            project_directories,
             modules: FxHashMap::default(),
             found: FxHashMap::default(),
             listings: FxHashMap::default(),
@@ -47,6 +50,14 @@ impl ExternalModules {
     /// compiled module or a namespace package.
     pub(crate) fn exists(&mut self, name: &str) -> bool {
         self.locate(name).is_some()
+    }
+
+    /// Tell whether a top-level module or package is in a directory that the modules of the project
+    /// are imported from, as a package of the project that is imported by a name the project does not
+    /// know it by, such as `odoo` for a project whose root is the `odoo` directory itself.
+    pub(crate) fn in_project_directories(&mut self, name: &str) -> bool {
+        let directories = self.search_path[..self.project_directories].to_vec();
+        self.find(name, &directories).is_some()
     }
 
     /// Get a module that was read already, by its dotted name, or else the source to read it from,

@@ -55,7 +55,9 @@ pub(super) fn is_external_import(
 /// A module from outside the project is looked for where the modules of the project are imported from
 /// first, as an excluded module is, then in the directories of `PYTHONPATH`, in the site-packages of
 /// the environment of the project, if there is one, and then in the standard library.
-pub(super) fn search_path(roots: Vec<PathBuf>, python: Option<&Path>) -> Vec<PathBuf> {
+///
+/// Returns the directories, with how many of the first of them are those of the project.
+pub(super) fn search_path(roots: Vec<PathBuf>, python: Option<&Path>) -> (Vec<PathBuf>, usize) {
     let mut search_path: Vec<PathBuf> = Vec::new();
     let mut seen: FxHashSet<PathBuf> = FxHashSet::default();
     // The directories of `PYTHONPATH` come before the installed packages, as Python puts them.
@@ -65,10 +67,15 @@ pub(super) fn search_path(roots: Vec<PathBuf>, python: Option<&Path>) -> Vec<Pat
             .map(|path| resolve(&path))
             .collect()
     });
+    for path in roots {
+        if seen.insert(path.clone()) {
+            search_path.push(path);
+        }
+    }
+    let project_directories = search_path.len();
     let installed = python.map_or_default(environment_paths);
-    for path in roots
+    for path in python_path
         .into_iter()
-        .chain(python_path)
         .chain(installed)
         .chain(standard_library(python))
     {
@@ -76,7 +83,7 @@ pub(super) fn search_path(roots: Vec<PathBuf>, python: Option<&Path>) -> Vec<Pat
             search_path.push(path);
         }
     }
-    search_path
+    (search_path, project_directories)
 }
 
 /// Make the absolute imports of the scripts in a package that only a module beside them can stand

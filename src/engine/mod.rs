@@ -143,7 +143,8 @@ pub(crate) fn find_unused(
             files_by_name.entry(other.clone()).or_default().push(index);
         }
     }
-    let mut external = ExternalModules::new(search_path(import_roots, options.python.as_deref()));
+    let (search_path, project_directories) = search_path(import_roots, options.python.as_deref());
+    let mut external = ExternalModules::new(search_path, project_directories);
     import_siblings(&mut facts, &names, &files_by_name, &mut external);
     timings.end("module names and sibling imports");
 

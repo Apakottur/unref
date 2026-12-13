@@ -41,6 +41,8 @@ pub(crate) struct Resolver {
     project_aliases: Memo<String, Names>,
     star_imported: Memo<String, Arc<StarImport>>,
     located: Memo<String, Located>,
+    /// Whether each top-level name is found where the modules of the project are imported from.
+    in_project_directories: Memo<String, bool>,
 }
 
 /// What names stand for, as they are followed: the dotted names on the way, and the classes and
@@ -93,6 +95,7 @@ impl Resolver {
             project_aliases: Memo::default(),
             star_imported: Memo::default(),
             located: Memo::default(),
+            in_project_directories: Memo::default(),
         }
     }
 
@@ -411,6 +414,20 @@ impl Resolver {
     fn holds(&self, name: &str) -> bool {
         name.match_indices('.')
             .any(|(index, _)| self.files_by_name.contains_key(&name[..index]))
+    }
+
+    /// Tell whether a dotted name can stand for a name of the project without the sources of the
+    /// modules outside it being read: whether a module of the project holds it, or its first part is
+    /// found where the modules of the project are imported from.
+    pub(crate) fn may_hold(&self, name: &str) -> bool {
+        self.holds(name)
+            || name.split_once('.').is_some_and(|(first, _)| {
+                self.in_project_directories.get(first).unwrap_or_else(|| {
+                    let found = lock(&self.external).in_project_directories(first);
+                    self.in_project_directories.insert(first.to_string(), found);
+                    found
+                })
+            })
     }
 
     /// Tell whether a module is found, in the project or outside it.
