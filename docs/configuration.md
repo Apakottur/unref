@@ -162,7 +162,7 @@ is the same either way.
 show-transitive = true
 ```
 
-### `extra-entry-points`
+### `strict-entry-points`
 
 By default, every Python file is an entry point: its code counts as run, so a module that nothing
 imports is not reported, and what it uses counts as used.
@@ -173,17 +173,27 @@ is one of these entry points, or if a module that runs imports it:
 - the [entry points](#entry-points) in `pyproject.toml`,
 - the files that Python and the [frameworks](frameworks.md) run by themselves, such as `__main__.py`,
   test files and migrations,
-- the files and directories that the patterns of the option match, with the syntax of
-  [`exclude`](#exclude).
+- the files and directories of [`extra-entry-points`](#extra-entry-points).
 
 ```toml
 [tool.unref]
-extra-entry-points = ["scripts", "examples/*.py"]
+strict-entry-points = true
 ```
 
-An empty list keeps only the first two. Checking `if __name__ == "__main__":` does not make a module
-an entry point. To keep a module without listing it, put `# unref: ignore[unused-module]` on its first
-line.
+Checking `if __name__ == "__main__":` does not make a module an entry point. To keep a module without
+listing it, put `# unref: ignore[unused-module]` on its first line.
+
+### `extra-entry-points`
+
+With [`strict-entry-points`](#strict-entry-points), the patterns of more files and directories that
+are entry points, such as scripts that are run by their paths, with the syntax of
+[`exclude`](#exclude). Setting it without `strict-entry-points` is an error.
+
+```toml
+[tool.unref]
+strict-entry-points = true
+extra-entry-points = ["scripts", "examples/*.py"]
+```
 
 ## Command line
 
