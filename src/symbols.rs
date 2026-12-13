@@ -18,13 +18,13 @@ pub(crate) struct ModuleSymbols {
     /// The name that the module is imported by.
     pub name: ModuleName,
     /// The names that the module imports at its top level.
-    pub bindings: Bindings,
+    pub bindings: Arc<Bindings>,
     /// The names that the functions of the module import, by the name of the function in the module.
     pub local_bindings: FxHashMap<String, Bindings>,
     /// The modules that the module star imports at its top level, by their dotted names, sorted.
     pub stars: Vec<String>,
     /// The names that the module gives out from its `__getattr__`, each with the imports of it.
-    pub lazy: FxHashMap<String, Vec<Binding>>,
+    pub lazy: Arc<FxHashMap<String, Vec<Binding>>>,
     /// The classes and functions of the module, by their name in the module (`Outer.Inner` for a
     /// nested class, `function.<locals>.Local` for a class in a function), with their base classes as
     /// they are written. A function has none. Classes of one name in one scope, such as the two of an
@@ -53,7 +53,7 @@ impl ModuleSymbols {
         name: ModuleName,
         definitions: &[Definition],
         references: &References,
-        lazy: FxHashMap<String, Vec<Binding>>,
+        lazy: Arc<FxHashMap<String, Vec<Binding>>>,
     ) -> Self {
         let mut stars: Vec<String> = references
             .imports
@@ -103,7 +103,10 @@ impl ModuleSymbols {
                     .or_default()
                     .extend(definition.bases.iter().cloned());
             }
-            if matches!(definition.kind, Kind::Class | Kind::Function) {
+            // Most classes and functions have no decorators, and are not kept without one.
+            if matches!(definition.kind, Kind::Class | Kind::Function)
+                && !definition.decorators.is_empty()
+            {
                 symbols
                     .decorators
                     .entry(definition.qualified_name.clone())

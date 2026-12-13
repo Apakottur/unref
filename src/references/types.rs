@@ -1,5 +1,7 @@
 //! What a Python module refers to, as the walk of its syntax tree finds it.
 
+use std::sync::Arc;
+
 use ruff_python_ast::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -196,7 +198,7 @@ pub(crate) struct References {
     /// Whether the module defines `__all__`.
     pub has_all: bool,
     /// The names that the module imports at its top level, each with what it stands for.
-    pub bindings: Bindings,
+    pub bindings: Arc<Bindings>,
     /// The names that the functions of the module import, by the index of the function in the
     /// definitions of the module, each with what it stands for.
     pub local_bindings: FxHashMap<Index, Bindings>,
@@ -221,6 +223,55 @@ pub(crate) struct References {
     /// Whether the module reads a name built when the code runs, as `getattr(self, f"visit_{kind}")`,
     /// whose literal parts are joined by `NAME_GAP`.
     pub has_name_patterns: bool,
+}
+
+/// The reads of a module that only the uses of its code are found from, taken out of its references
+/// so that they are freed once its uses are found. Each is as its field of `References`, in a list:
+/// the sets that they are gathered in hold room for more, which the lists that are kept do not.
+#[derive(Debug, Default)]
+pub(crate) struct FileReads {
+    pub reads: Vec<Read>,
+    pub imported_reads: Vec<ImportedRead>,
+    pub attributes: Vec<(Owner, Name)>,
+    pub members: Vec<(Owner, Receiver, Name)>,
+    pub keys: Vec<(Owner, String)>,
+    pub whole_reads: Vec<WholeRead>,
+    pub pattern_reads: Vec<(Owner, ModulePattern, Name)>,
+    pub passed_patterns: Vec<(Owner, ModulePattern)>,
+    pub passed_self: Vec<Owner>,
+    pub local_reads: Vec<(Owner, usize)>,
+    pub local_objects: Vec<(Owner, usize, Vec<Name>)>,
+    pub namespace_reads: FxHashSet<Owner>,
+}
+
+impl References {
+    /// Take the reads that only the uses are found from out of the references, which keep the rest.
+    pub(crate) fn take_reads(&mut self) -> FileReads {
+        FileReads {
+            reads: std::mem::take(&mut self.reads).into_iter().collect(),
+            imported_reads: std::mem::take(&mut self.imported_reads)
+                .into_iter()
+                .collect(),
+            attributes: std::mem::take(&mut self.attributes).into_iter().collect(),
+            members: std::mem::take(&mut self.members).into_iter().collect(),
+            keys: std::mem::take(&mut self.keys).into_iter().collect(),
+            whole_reads: std::mem::take(&mut self.whole_reads).into_iter().collect(),
+            pattern_reads: std::mem::take(&mut self.pattern_reads)
+                .into_iter()
+                .collect(),
+            passed_patterns: std::mem::take(&mut self.passed_patterns)
+                .into_iter()
+                .collect(),
+            passed_self: std::mem::take(&mut self.passed_self).into_iter().collect(),
+            local_reads: std::mem::take(&mut self.local_reads).into_iter().collect(),
+            local_objects: std::mem::take(&mut self.local_objects)
+                .into_iter()
+                .collect(),
+            namespace_reads: std::mem::take(&mut self.namespace_reads)
+                .into_iter()
+                .collect(),
+        }
+    }
 }
 
 /// What a Python module reveals about its values that only the rules of frameworks read, such as the
