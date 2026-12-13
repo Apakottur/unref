@@ -288,6 +288,12 @@ impl<'a> Classes<'a> {
     /// Returns None if the dotted name is not a class of the project, or if the class has no such
     /// member.
     pub(super) fn read_from(&self, written: &str, name: &str) -> Option<Vec<DefinitionId>> {
+        // A name outside the project is not followed: following it reads the sources of the modules
+        // outside the project, which can give out a class of the project only by importing it. The
+        // member is then read by its name alone, as one of an object that is not known.
+        if !self.hierarchy.resolver().may_hold(written) {
+            return None;
+        }
         let classes: Vec<ClassId> = self
             .hierarchy
             .follow_name(written)
@@ -306,10 +312,13 @@ impl<'a> Classes<'a> {
 
     /// Check whether a dotted name, as `read_from` takes it, is a class of the project.
     pub(super) fn is_class(&self, written: &str) -> bool {
-        self.hierarchy
-            .follow_name(written)
-            .iter()
-            .any(|dotted| self.by_dotted.contains_key(dotted))
+        // As in `read_from`, a name that no module of the project holds is not followed.
+        self.hierarchy.resolver().may_hold(written)
+            && self
+                .hierarchy
+                .follow_name(written)
+                .iter()
+                .any(|dotted| self.by_dotted.contains_key(dotted))
     }
 
     /// Check whether a method of the classes of some dotted names, those of a class with its base

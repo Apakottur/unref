@@ -16,6 +16,10 @@ impl Walker<'_, '_> {
     /// scope of the type, as when they are not quoted. A string that is not a valid expression reads
     /// nothing.
     pub(super) fn visit_type_strings(&mut self, expr: &Expr) {
+        // Only reads come of them.
+        if self.symbols_only {
+            return;
+        }
         let mut strings = Vec::new();
         type_strings(expr, &mut strings);
         for string in strings {

@@ -44,13 +44,18 @@ pub(crate) use types::{
 /// The definitions are the functions, classes, methods, variables and attributes of the module. Local
 /// variables and imports are left out.
 ///
+/// `symbols_only` leaves out the reads of names and attributes, for a module outside the project,
+/// whose definitions and imports are kept but whose code is not checked.
+///
 /// Returns the definitions, in the order of the file, the references, and the hints for frameworks.
 pub(crate) fn walk_module(
     module: &ast::ModModule,
     positions: &SourcePositions,
+    symbols_only: bool,
 ) -> (Vec<Definition>, References, Hints) {
     let mut walker = Walker {
         positions,
+        symbols_only,
         definitions: Vec::new(),
         classes: FxHashMap::default(),
         references: References::default(),
@@ -90,6 +95,8 @@ pub(crate) fn walk_module(
 struct Walker<'p, 'a> {
     /// The positions in the source of the module.
     positions: &'p SourcePositions<'a>,
+    /// Whether the reads of names and attributes are left out, as for `walk_module`.
+    symbols_only: bool,
     /// The definitions to add to.
     definitions: Vec<Definition>,
     /// The classes found so far, by their name in the module, each the first class of that name.
