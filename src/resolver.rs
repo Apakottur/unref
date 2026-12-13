@@ -9,7 +9,7 @@ use ruff_python_stdlib::builtins::is_python_builtin;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::definitions::LOCALS;
-use crate::external::{ExternalModules, read_source};
+use crate::external::ExternalModules;
 use crate::modules::ModuleName;
 use crate::references::Binding;
 use crate::symbols::ModuleSymbols;
@@ -438,15 +438,9 @@ impl Resolver {
     /// Get the module that is imported from outside the project by its name, and add its symbols to
     /// those of the project.
     fn read_external(&self, name: &str) -> Option<usize> {
-        let cached = lock(&self.external).cached_or_source(name);
-        let external = cached.or_else(|source| {
-            // The source is read without the lock, so that threads read different modules at once.
-            let module = source
-                .and_then(|(file, is_package)| read_source(name, file, is_package))
-                .map(Arc::new);
-            Ok::<_, ()>(lock(&self.external).keep(name, module))
-        });
-        let external = external.ok().flatten()?;
+        // The source is read without the lock, so that threads read different modules at once.
+        let module = lock(&self.external).module(name);
+        let external = module.symbols(name)?;
         let path = external.path.to_path_buf();
         // Held from the look to the push, so that two threads that read a module at once add it once.
         let mut by_path = lock(&self.by_path);
