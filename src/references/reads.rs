@@ -81,6 +81,9 @@ impl<'a> Walker<'_, '_> {
         passed: bool,
         reads_object: bool,
     ) {
+        if self.symbols_only {
+            return;
+        }
         let scope = &self.scopes[self.scope];
         if scope.kind == ScopeKind::Class
             && scope.bound.contains(root.as_str())
@@ -188,6 +191,9 @@ impl<'a> Walker<'_, '_> {
     /// Add a read of a name of the module itself, by a string literal that is looked up in its
     /// namespace. The read skips the scopes in between, since the namespace holds no local variable.
     pub(super) fn add_module_read(&mut self, key: &Expr) {
+        if self.symbols_only {
+            return;
+        }
         let Some(root) = self.name_of(key) else {
             return;
         };
@@ -244,6 +250,9 @@ impl<'a> Walker<'_, '_> {
 
     /// Add the names that are read as attributes of an object whose class is not known.
     pub(super) fn add_attributes(&mut self, names: impl IntoIterator<Item = Name>) {
+        if self.symbols_only {
+            return;
+        }
         let owner = self.owner;
         self.references
             .attributes
@@ -374,6 +383,9 @@ impl<'a> Walker<'_, '_> {
 
     /// Add the read of a string literal looked up in the `__dict__` of a value, as `value.name`.
     pub(super) fn add_dict_read(&mut self, mapping: &'a Expr, key: &Expr) {
+        if self.symbols_only {
+            return;
+        }
         if let Expr::Attribute(mapping) = mapping
             && mapping.attr.as_str() == "__dict__"
             && let Some(name) = self.attribute_name_of(key)

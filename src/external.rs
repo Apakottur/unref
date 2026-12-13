@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use rustc_hash::FxHashMap;
 
-use crate::files::analyze_file;
+use crate::files::analyze_symbols;
 use crate::modules::{ModuleName, resolve};
 use crate::symbols::ModuleSymbols;
 
@@ -209,7 +209,7 @@ impl ExternalModules {
 
 /// Read the symbols of a module outside the project from its source, or None if it does not parse.
 fn read_source(name: &str, file: Arc<Path>, is_package: bool) -> Option<ModuleSymbols> {
-    let facts = analyze_file(&file).ok()?;
+    let facts = analyze_symbols(&file)?;
     Some(ModuleSymbols::of(
         file,
         ModuleName {
