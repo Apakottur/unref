@@ -2,22 +2,23 @@
 
 ## What is reported
 
-| Code                          | Finding                                                               |
-| ----------------------------- | --------------------------------------------------------------------- |
-| `unused-function`             | A function, including a nested one.                                   |
-| `unused-class`                | A class.                                                              |
-| `unused-method`               | A function directly in a class.                                       |
-| `unused-variable`             | A module-level variable.                                              |
-| `unused-attribute`            | A class attribute, or an instance attribute (`self.value = ...`).     |
-| `unused-ignore-comment`       | An ignore comment, or a code of one, that ignores nothing.            |
-| `invalid-ignore-comment`      | An ignore comment that names no code, or that does not parse.         |
-| `ignore-comment-unknown-rule` | A code of an ignore comment that unref does not know.                 |
-| `revealed-usage`              | A definition with a `# unref: reveal` comment, see [below](#revealing-why-a-definition-is-used). |
-| `invalid-syntax`              | A file that does not parse. It is skipped, the rest is still checked. |
-| `io-error`                    | A file or directory that cannot be read, such as a given path that does not exist. |
-| `unresolved-import`           | A package that a class inherits from and that is not found in the [Python environment](configuration.md#python). A warning by default: one line that lists the packages. |
+| Code                          | Default | Finding |
+| ----------------------------- | ------- | ------- |
+| `unused-function`             | `error` | A function, including a nested one. |
+| `unused-class`                | `error` | A class. |
+| `unused-method`               | `error` | A function directly in a class. |
+| `unused-variable`             | `error` | A module-level variable. |
+| `unused-attribute`            | `error` | A class attribute, or an instance attribute (`self.value = ...`). |
+| `unused-ignore-comment`       | `error` | An ignore comment, or a code of one, that ignores nothing. |
+| `invalid-ignore-comment`      | `error` | An ignore comment that names no code, or that does not parse. |
+| `ignore-comment-unknown-rule` | `error` | A code of an ignore comment that unref does not know. |
+| `revealed-usage`              | always  | A definition with a `# unref: reveal` comment, see [below](#revealing-why-a-definition-is-used). |
+| `invalid-syntax`              | `error` | A file that does not parse. It is skipped, the rest is still checked. |
+| `io-error`                    | `error` | A file or directory that cannot be read, such as a given path that does not exist. |
+| `unresolved-import`           | `warn`  | A package that a class inherits from and that is not found in the [Python environment](configuration.md#python). As a warning, one line lists the packages. |
 
-The [`rules`](configuration.md#rules) option makes the findings of a rule errors, warnings or ignored.
+The [`rules`](configuration.md#rules) option changes the default of a rule, to `error`, `warn` or `ignore`.
+A revealed definition is always reported.
 
 Unused imports and local variables are left to [Ruff](https://docs.astral.sh/ruff/). The contracts between
 classes, such as a method marked `@override` that overrides nothing, are left to a type checker such as
