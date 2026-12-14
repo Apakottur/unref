@@ -38,10 +38,10 @@ jobs:
           path: ~/.cache/prek
           key: ci-prek-cache-${{ hashFiles('prek.toml') }}
 
-      # cargo-deny reads whether a version is yanked from the cached index, which the Rust cache restores
-      # as it was before the yank.
+      # cargo-deny reads whether a version is yanked from the crates.io index that prek keeps for its Rust
+      # hooks, which the prek cache restores as it was before the yank.
       - name: Drop the cached crates.io index
-        run: rm -rf ~/.cargo/registry/index/*/.cache
+        run: rm -rf ~/.cache/prek/cache/cargo/registry/index/*/.cache
 
       - name: Run prek
         run: prek run -v --show-diff-on-failure --color=always --all-files
