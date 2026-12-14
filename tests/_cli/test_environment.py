@@ -246,29 +246,8 @@ def test_missing_packages_without_environment(tmp_path: Path) -> None:
 
 
 def test_no_missing_packages(tmp_path: Path) -> None:
-    # A module of the project, of the standard library, or one of two that a name is imported from, as
-    # in an `except ImportError`, is not a missing package, nor is a package that no base class is
-    # imported from.
-    (tmp_path / "helpers.py").write_text("class Base:\n    pass\n")
-    (tmp_path / "main.py").write_text(
-        "import enum\n"
-        "import requests\n"
-        "from helpers import Base\n"
-        "try:\n"
-        "    import tomllib\n"
-        "except ImportError:\n"
-        "    import tomli as tomllib\n"
-        "class Color(enum.Enum):\n"
-        "    RED = 1\n"
-        "class Child(Base):\n"
-        "    pass\n"
-        "class Error(tomllib.TOMLDecodeError):\n"
-        "    pass\n"
-        "print(Color.RED, Child, Error, requests)\n"
-    )
+    case = CASES_DIR / "no_missing_packages"
 
-    result = run(
-        ["--config", str(write_config(tmp_path)), "main.py", "helpers.py"], env=_NO_ACTIVE_ENVIRONMENT, cwd=tmp_path
-    )
+    result = run(["--config", str(write_config(tmp_path)), str(case)], env=_NO_ACTIVE_ENVIRONMENT, cwd=tmp_path)
 
     assert result.output == ""
