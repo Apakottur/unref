@@ -223,7 +223,7 @@ fn main() -> ExitCode {
 
     options.python = environment;
     let mut timings = Timings::new(cli.timings);
-    let findings = pool.install(|| find_unused(&options, &paths, &mut timings));
+    let (findings, missing) = pool.install(|| find_unused(&options, &paths, &mut timings));
 
     let output_format = cli.output_format.unwrap_or(options.output_format);
     let show_transitive = flag(
@@ -245,6 +245,9 @@ fn main() -> ExitCode {
         }
     }
     let _ = stdout.flush();
+    if !missing.is_empty() {
+        warn_missing(&missing);
+    }
     timings.print();
 
     // A transitive finding is reached from another unused definition, so there are findings exactly
@@ -296,6 +299,16 @@ fn parse_jobs(value: &str) -> Result<NonZeroUsize, String> {
 fn fail(message: &str) -> ExitCode {
     eprintln!("Error: {message}");
     ExitCode::from(2)
+}
+
+/// Warn of the packages that base classes are imported from and that are not found.
+#[expect(clippy::print_stderr, reason = "the warning is for the user")]
+fn warn_missing(packages: &[String]) {
+    eprintln!(
+        "Warning: The following packages were not found in the Python environment: {}. Classes that \
+         inherit from them may get wrong results.",
+        packages.join(", ")
+    );
 }
 
 /// Find the environment that the project runs in, in the order that ty looks for it: the active

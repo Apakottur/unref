@@ -190,3 +190,46 @@ def test_python_on_path(tmp_path: Path) -> None:
     )
 
     assert result.stdout == _WITH_ENVIRONMENT
+
+
+def _missing(packages: str) -> str:
+    """The warning of the packages of base classes that are not found."""
+    return (
+        f"Warning: The following packages were not found in the Python environment: {packages}. Classes that "
+        "inherit from them may get wrong results.\n"
+    )
+
+
+def test_missing_packages(tmp_path: Path) -> None:
+    # A package that a base class is imported from and that the environment does not hold is warned of,
+    # which changes neither the findings nor the exit status.
+    environment = _CASE / ".venv"
+
+    result = run(_CASE, config=write_config(tmp_path), python=environment, env=_NO_ACTIVE_ENVIRONMENT, cwd=tmp_path)
+
+    assert result.exit_code == 1
+    assert result.stdout == _WITH_ENVIRONMENT
+    assert result.stderr == _missing("flask")
+
+
+def test_missing_packages_without_environment(tmp_path: Path) -> None:
+    binary = Path(shutil.copy2(UNREF, tmp_path / UNREF.name))
+
+    result = run(
+        _CASE,
+        config=write_config(tmp_path),
+        env={**_NO_ACTIVE_ENVIRONMENT, "PATH": str(tmp_path / "missing")},
+        cwd=tmp_path,
+        binary=binary,
+    )
+
+    assert result.stdout == _WITHOUT_ENVIRONMENT
+    assert result.stderr == _missing("editable_module, flask, project_only")
+
+
+def test_no_missing_packages(tmp_path: Path) -> None:
+    case = CASES_DIR / "no_missing_packages"
+
+    result = run(case, config=write_config(tmp_path), env=_NO_ACTIVE_ENVIRONMENT, cwd=tmp_path)
+
+    assert result.output == ""

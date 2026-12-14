@@ -431,7 +431,7 @@ impl Resolver {
     }
 
     /// Tell whether a module is found, in the project or outside it.
-    fn exists(&self, name: &str) -> bool {
+    pub(crate) fn exists(&self, name: &str) -> bool {
         self.files_by_name.contains_key(name) || lock(&self.external).exists(name)
     }
 
