@@ -173,14 +173,13 @@ unittest = false
 
 ### `rules`
 
-The level of each [rule](rules.md#what-is-reported), by its code, as
-[ty's `rules`](https://docs.astral.sh/ty/reference/configuration/#rules).
+The level of each [rule](rules.md#what-is-reported), by its code.
 
 - `error`: the findings are printed, and `unref` exits with status 1.
 - `warn`: the findings are printed as warnings, which do not change the exit status.
 - `ignore`: the findings are not printed.
 
-**Default value**: `"error"` for every rule, except `"warn"` for `unresolved-import`
+**Default value**: differs between rules, see [Rules](rules.md#what-is-reported)
 
 **Type**: `dict[str, "error" | "warn" | "ignore"]`
 
