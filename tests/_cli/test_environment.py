@@ -205,11 +205,7 @@ def test_missing_packages(tmp_path: Path) -> None:
     # which changes neither the findings nor the exit status.
     environment = _CASE / ".venv"
 
-    result = run(
-        ["--config", str(write_config(tmp_path)), "--python", str(environment), str(_CASE)],
-        env=_NO_ACTIVE_ENVIRONMENT,
-        cwd=tmp_path,
-    )
+    result = run(_CASE, config=write_config(tmp_path), python=environment, env=_NO_ACTIVE_ENVIRONMENT, cwd=tmp_path)
 
     assert result.exit_code == 1
     assert result.stdout == _WITH_ENVIRONMENT
@@ -220,7 +216,8 @@ def test_missing_packages_without_environment(tmp_path: Path) -> None:
     binary = Path(shutil.copy2(UNREF, tmp_path / UNREF.name))
 
     result = run(
-        ["--config", str(write_config(tmp_path)), str(_CASE)],
+        _CASE,
+        config=write_config(tmp_path),
         env={**_NO_ACTIVE_ENVIRONMENT, "PATH": str(tmp_path / "missing")},
         cwd=tmp_path,
         binary=binary,
@@ -233,6 +230,6 @@ def test_missing_packages_without_environment(tmp_path: Path) -> None:
 def test_no_missing_packages(tmp_path: Path) -> None:
     case = CASES_DIR / "no_missing_packages"
 
-    result = run(["--config", str(write_config(tmp_path)), str(case)], env=_NO_ACTIVE_ENVIRONMENT, cwd=tmp_path)
+    result = run(case, config=write_config(tmp_path), env=_NO_ACTIVE_ENVIRONMENT, cwd=tmp_path)
 
     assert result.output == ""
