@@ -19,7 +19,7 @@ uvx unref src scripts
 `unref` exits with status 1 when it reports findings at the `error` level. Warnings do not affect the
 exit status. Use `--exit-zero` to return status 0 even when findings are reported. See
 [rules](rules.md) for what it reports and how to suppress a finding, and the
-[command-line reference](configuration.md#command-line) for its options.
+[CLI reference](cli.md) for its options.
 
 ## pre-commit and prek
 
