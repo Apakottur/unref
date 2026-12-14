@@ -107,3 +107,54 @@ def test_show_transitive_option_over_config(tmp_path: Path) -> None:
 
     assert result.exit_code == 1
     assert result.stdout == f"{case}/main.py:1:7: unused-class 'Class'\n"
+
+
+def test_rule_warn(tmp_path: Path) -> None:
+    # A finding of a rule that is a warning is marked as one, and the command does not fail for it.
+    config = write_config(tmp_path, '[rules]\nunused-function = "warn"\n')
+    case = CASES_DIR / "function"
+
+    result = run(case, config=config)
+
+    assert result.exit_code == 0
+    assert result.stdout == f"{case}/main.py:1:5: warning: unused-function 'function'\n"
+
+
+def test_rule_warn_github(tmp_path: Path) -> None:
+    config = write_config(tmp_path, '[rules]\nunused-function = "warn"\n')
+    case = CASES_DIR / "function"
+
+    result = run(case, config=config, output_format="github")
+
+    assert result.exit_code == 0
+    assert result.stdout == (
+        f"::warning title=unref (unused-function),file={case}/main.py,line=1,col=5::"
+        f"{case}/main.py:1:5: unused-function 'function'\n"
+    )
+
+
+def test_rule_warn_with_error(tmp_path: Path) -> None:
+    # The command fails for the findings of the other rules.
+    config = write_config(tmp_path, '[rules]\nunused-method = "warn"\n')
+    case = CASES_DIR / "method"
+
+    result = run(case, config=config, show_transitive=True)
+
+    assert result.exit_code == 1
+    assert result.stdout == (
+        f"{case}/main.py:1:7: unused-class 'Class'\n"
+        f"{case}/main.py:2:9: warning: unused-method 'method'\n"
+        f"{case}/main.py:5:15: warning: unused-method 'async_method'\n"
+    )
+
+
+def test_rule_ignore(tmp_path: Path) -> None:
+    # The findings of a rule that is ignored are not printed. The methods of the class are reached only
+    # from it, so they are not printed either.
+    config = write_config(tmp_path, '[rules]\nunused-class = "ignore"\n')
+    case = CASES_DIR / "method"
+
+    result = run(case, config=config)
+
+    assert result.exit_code == 0
+    assert result.output == ""

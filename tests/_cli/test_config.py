@@ -125,6 +125,30 @@ _OVERRIDE_WRONG_TYPE = "Option '{option}' in an override in the configuration fi
             _invalid(f"{option}-string", f'{option} = "yes"', _WRONG_TYPE.format(option=option, expected="a boolean"))
             for option in ["show-transitive", "force-exclude", "respect-gitignore"]
         ),
+        _invalid("rules-list", 'rules = ["unused-function"]', _WRONG_TYPE.format(option="rules", expected="a table")),
+        _invalid(
+            "rules-unknown",
+            '[rules]\nunused-import = "ignore"',
+            "Option 'rules' in the configuration file {config} has an unknown rule 'unused-import', "
+            "expected one of 'ignore-comment-unknown-rule', 'invalid-ignore-comment', ",
+            partial=True,
+        ),
+        _invalid(
+            # A revealed definition is always reported.
+            "rules-revealed-usage",
+            '[rules]\nrevealed-usage = "ignore"',
+            "Option 'rules' in the configuration file {config} has an unknown rule 'revealed-usage', ",
+            partial=True,
+        ),
+        *(
+            _invalid(
+                f"rules-level-{test_id}",
+                f"[rules]\nunused-function = {level}",
+                "Option 'rules.unused-function' in the configuration file {config} must be one of 'error', 'warn', "
+                "'ignore'",
+            )
+            for test_id, level in [("unknown", '"off"'), ("boolean", "false")]
+        ),
         _invalid(
             "frameworks-list", 'frameworks = ["pytest"]', _WRONG_TYPE.format(option="frameworks", expected="a table")
         ),

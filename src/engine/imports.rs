@@ -10,6 +10,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::external::{ExternalModules, environment_paths, standard_library};
 use crate::files::FileFacts;
+use crate::models::{Finding, Rule};
 use crate::modules::{ModuleName, resolve};
 use crate::references::Binding;
 use crate::resolver::{Resolver, imported_name, join};
@@ -185,14 +186,19 @@ fn import_relative(
 }
 
 /// Find the packages that the base classes of the project are imported from and that are not found, in
-/// the project or outside it, by their top-level names, sorted.
+/// the project or outside it.
 ///
-/// The members of such a base class are not known, so a member that overrides one of them is reported
-/// as unused when nothing in the project uses it. A base class that is also imported from a module
-/// that is found, as in an `except ImportError`, is not counted, nor is a module of the standard
-/// library, which is not found when no Python is.
-pub(super) fn missing_packages(project: &Project, resolver: &Resolver) -> Vec<String> {
-    let mut missing = std::collections::BTreeSet::new();
+/// The members of such a base class are not known, so the results for a class that inherits from it
+/// can be wrong. A base class that is also imported from a module that is found, as in an `except
+/// ImportError`, is not counted, nor is a module of the standard library, which is not found when no
+/// Python is.
+///
+/// Returns a finding for each package, by its top-level name, at the first class that inherits from
+/// it, grouped by the file of the class.
+pub(super) fn missing_packages(
+    project: &Project,
+    resolver: &Resolver,
+) -> FxHashMap<usize, Vec<Finding>> {
     let mut found: FxHashMap<String, bool> = FxHashMap::default();
     // A module of the project can be imported by a shorter name than the one it has from the paths
     // that are checked, as a module next to a script is.
@@ -201,44 +207,69 @@ pub(super) fn missing_packages(project: &Project, resolver: &Resolver) -> Vec<St
         .iter()
         .flat_map(|name| name.name.split('.'))
         .collect();
+    // The first class of each package, by its file, line and column.
+    let mut first: FxHashMap<String, (&Path, u32, u32, usize)> = FxHashMap::default();
     for file in 0..project.files.len() {
         let symbols = resolver.module(file);
-        let written = symbols.bases.values().flatten().map(|base| {
-            base.split_once('.')
-                .map_or(base.as_str(), |(first, _)| first)
-        });
-        for first in written {
-            // A class of the module itself comes before an import of its name.
-            if symbols.bases.contains_key(first) {
-                continue;
-            }
-            let bindings = symbols.bindings.get(first).into_iter().chain(
-                symbols
-                    .local_bindings
-                    .values()
-                    .filter_map(|bindings| bindings.get(first)),
-            );
-            let packages: Vec<String> = bindings
-                .flatten()
-                .filter_map(|binding| imported_name(&symbols.name, binding))
-                .map(|name| {
-                    name.split_once('.')
-                        .map_or(name.as_str(), |(top, _)| top)
-                        .to_string()
-                })
-                .collect();
-            let is_found = |package: &String| {
-                *found.entry(package.clone()).or_insert_with(|| {
-                    project_names.contains(package.as_str())
-                        || resolver.exists(package)
-                        // In any version of Python.
-                        || (7..=15).any(|minor| is_known_standard_library(minor, package))
-                })
-            };
-            if !packages.iter().any(is_found) {
-                missing.extend(packages);
+        for definition in project.file_definitions(file) {
+            for base in &definition.bases {
+                let written = base
+                    .split_once('.')
+                    .map_or(base.as_str(), |(first, _)| first);
+                // A class of the module itself comes before an import of its name.
+                if symbols.bases.contains_key(written) {
+                    continue;
+                }
+                let bindings = symbols.bindings.get(written).into_iter().chain(
+                    symbols
+                        .local_bindings
+                        .values()
+                        .filter_map(|bindings| bindings.get(written)),
+                );
+                let packages: Vec<String> = bindings
+                    .flatten()
+                    .filter_map(|binding| imported_name(&symbols.name, binding))
+                    .map(|name| {
+                        name.split_once('.')
+                            .map_or(name.as_str(), |(top, _)| top)
+                            .to_string()
+                    })
+                    .collect();
+                let is_found = |package: &String| {
+                    *found.entry(package.clone()).or_insert_with(|| {
+                        project_names.contains(package.as_str())
+                            || resolver.exists(package)
+                            // In any version of Python.
+                            || (7..=15).any(|minor| is_known_standard_library(minor, package))
+                    })
+                };
+                if packages.iter().any(is_found) {
+                    continue;
+                }
+                let place = (
+                    &*project.files[file],
+                    definition.line,
+                    definition.column,
+                    file,
+                );
+                for package in packages {
+                    let earliest = first.entry(package).or_insert(place);
+                    if place < *earliest {
+                        *earliest = place;
+                    }
+                }
             }
         }
     }
-    missing.into_iter().collect()
+    let mut missing: FxHashMap<usize, Vec<Finding>> = FxHashMap::default();
+    for (package, (path, line, column, file)) in first {
+        missing.entry(file).or_default().push(Finding::new(
+            path.to_path_buf(),
+            line,
+            column,
+            Rule::UnresolvedImport,
+            package,
+        ));
+    }
+    missing
 }

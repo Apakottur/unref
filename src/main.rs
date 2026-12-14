@@ -32,7 +32,7 @@ use crate::config::{OutputFormat, load_config};
 use crate::discover::{discover_for_listing, rebase};
 use crate::engine::find_unused;
 use crate::external::{interpreter_environment, path_environment};
-use crate::models::Finding;
+use crate::models::{Finding, Level, Rule};
 use crate::modules::resolve;
 use crate::timings::Timings;
 
@@ -223,7 +223,7 @@ fn main() -> ExitCode {
 
     options.python = environment;
     let mut timings = Timings::new(cli.timings);
-    let (findings, missing) = pool.install(|| find_unused(&options, &paths, &mut timings));
+    let findings = pool.install(|| find_unused(&options, &paths, &mut timings));
 
     let output_format = cli.output_format.unwrap_or(options.output_format);
     let show_transitive = flag(
@@ -232,13 +232,22 @@ fn main() -> ExitCode {
         options.show_transitive,
     );
     let mut stdout = std::io::BufWriter::new(std::io::stdout().lock());
+    let mut failed = false;
+    let mut missing = Vec::new();
     for finding in &findings {
-        if finding.transitive && !show_transitive {
+        let level = options.level(finding.code);
+        if level == Level::Ignore || (finding.transitive && !show_transitive) {
             continue;
         }
+        // The packages that are not found are one warning, after the findings.
+        if finding.code == Rule::UnresolvedImport && level == Level::Warn {
+            missing.push(finding.name.as_str());
+            continue;
+        }
+        failed |= level == Level::Error;
         let line = match output_format {
-            OutputFormat::Concise => finding.to_string(),
-            OutputFormat::Github => github(finding),
+            OutputFormat::Concise => concise(finding, level),
+            OutputFormat::Github => github(finding, level),
         };
         if writeln!(stdout, "{line}").is_err() {
             break;
@@ -246,16 +255,16 @@ fn main() -> ExitCode {
     }
     let _ = stdout.flush();
     if !missing.is_empty() {
+        missing.sort_unstable();
         warn_missing(&missing);
     }
     timings.print();
 
-    // A transitive finding is reached from another unused definition, so there are findings exactly
-    // when some are printed.
-    if findings.is_empty() || cli.exit_zero {
-        ExitCode::SUCCESS
-    } else {
+    // The command fails for the findings that are printed as errors.
+    if failed && !cli.exit_zero {
         ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
@@ -303,7 +312,7 @@ fn fail(message: &str) -> ExitCode {
 
 /// Warn of the packages that base classes are imported from and that are not found.
 #[expect(clippy::print_stderr, reason = "the warning is for the user")]
-fn warn_missing(packages: &[String]) {
+fn warn_missing(packages: &[&str]) {
     eprintln!(
         "Warning: The following packages were not found in the Python environment: {}. Classes that \
          inherit from them may get wrong results.",
@@ -365,14 +374,35 @@ fn own_environment() -> Option<PathBuf> {
     Some(resolve(&interpreter_environment(&executable)))
 }
 
+/// Format a finding as one line, `path:line:column: code 'name'`, with `warning:` before the code of a
+/// finding that is a warning.
+fn concise(finding: &Finding, level: Level) -> String {
+    let line = finding.to_string();
+    if level != Level::Warn {
+        return line;
+    }
+    let place = format!(
+        "{}:{}:{}: ",
+        finding.path.display(),
+        finding.line,
+        finding.column
+    );
+    format!("{place}warning: {}", &line[place.len()..])
+}
+
 /// Format a finding as a GitHub Actions workflow command, which shows it as an annotation, laid out as
 /// ruff's `github` output format lays out its diagnostics. A finding has no end, so the command has no
 /// `endLine` and `endColumn`.
-fn github(finding: &Finding) -> String {
+fn github(finding: &Finding, level: Level) -> String {
+    let command = if level == Level::Warn {
+        "warning"
+    } else {
+        "error"
+    };
     let title = escape_property(&format!("unref ({})", finding.code));
     let file = escape_property(&finding.path.display().to_string());
     format!(
-        "::error title={title},file={file},line={},col={}::{}",
+        "::{command} title={title},file={file},line={},col={}::{}",
         finding.line,
         finding.column,
         escape_data(&finding.to_string())

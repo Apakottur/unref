@@ -15,8 +15,14 @@
 | `revealed-usage`              | A definition with a `# unref: reveal` comment, see [below](#revealing-why-a-definition-is-used). |
 | `invalid-syntax`              | A file that does not parse. It is skipped, the rest is still checked. |
 | `io-error`                    | A file or directory that cannot be read, such as a given path that does not exist. |
+| `unresolved-import`           | A package that a class inherits from and that is not found in the [Python environment](configuration.md#python). A warning by default: one line that lists the packages. |
 
-Unused imports and local variables are left to [Ruff](https://docs.astral.sh/ruff/).
+The [`rules`](configuration.md#rules) option makes the findings of a rule errors, warnings or ignored.
+
+Unused imports and local variables are left to [Ruff](https://docs.astral.sh/ruff/). The contracts between
+classes, such as a method marked `@override` that overrides nothing, are left to a type checker such as
+[ty](https://docs.astral.sh/ty/), [mypy](https://mypy-lang.org/) or
+[Pyright](https://microsoft.github.io/pyright/). `unref` only adds what these leave out.
 
 ## What counts as used
 

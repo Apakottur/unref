@@ -27,6 +27,7 @@ top level. Its paths are relative to the current directory, as in Ruff.
 | `python`             | Python environment or interpreter that the project runs in.       |
 | `dummy-variable-rgx` | Names of the variables that are unused on purpose.                |
 | `frameworks`         | Frameworks whose built-in rules apply.                            |
+| `rules`              | Whether the findings of each rule are errors, warnings or ignored. |
 | `output-format`      | How the findings are printed.                                     |
 | `show-transitive`    | Also print what only other unused definitions reach.              |
 | `overrides`          | Options for some of the definitions, see [Overrides](#overrides). |
@@ -115,7 +116,7 @@ Defaults to the first of these that exists, in this order:
 This is the order of ty, with the fifth added.
 
 A package that a class inherits from and that is not found there is listed in a warning, as the results
-may then be wrong.
+may then be wrong. The [`unresolved-import`](rules.md#what-is-reported) rule makes it an error.
 
 ### `dummy-variable-rgx`
 
@@ -137,6 +138,26 @@ keeps its default. In a file that is not `pyproject.toml`, the table is `[framew
 [tool.unref.frameworks]
 unittest = false
 ```
+
+### `rules`
+
+The level of each [rule](rules.md#what-is-reported), by its code, as
+[ty's `rules`](https://docs.astral.sh/ty/reference/configuration/#rules).
+
+```toml
+[tool.unref.rules]
+unresolved-import = "error"
+unused-variable = "warn"
+unused-ignore-comment = "ignore"
+```
+
+| Level    | Findings of the rule                                    |
+| -------- | ------------------------------------------------------- |
+| `error`  | Printed, and `unref` exits with status 1.               |
+| `warn`   | Printed as warnings, which do not change the exit status. |
+| `ignore` | Not printed.                                            |
+
+Every rule is `error` by default, except `unresolved-import`, which is `warn`.
 
 ### `output-format`
 

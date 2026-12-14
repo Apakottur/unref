@@ -74,13 +74,11 @@ struct Project {
 /// Returns a finding for each unused definition, for each problem with an ignore comment, and for each
 /// file that does not parse or path that cannot be read, sorted by path, line and column. Measures the
 /// wall time of each phase in the timings.
-///
-/// Returns as well the packages that base classes are imported from and that are not found, sorted.
 pub(crate) fn find_unused(
     options: &Config,
     paths: &[PathBuf],
     timings: &mut Timings,
-) -> (Vec<Finding>, Vec<String>) {
+) -> Vec<Finding> {
     let enabled: FxHashSet<Framework> = Framework::ALL
         .iter()
         .copied()
@@ -262,8 +260,10 @@ pub(crate) fn find_unused(
 
     let revealer =
         reveals.then(|| Revealer::new(&project, &graph, &all_used, &rules, &kept, &needed));
+    let missing = missing_packages(&project, hierarchy.resolver());
     let mut findings = findings(
         &project,
+        &missing,
         &discovered,
         &syntax_errors,
         &all_used,
@@ -278,7 +278,6 @@ pub(crate) fn find_unused(
             (&left.path, left.line, left.column).cmp(&(&right.path, right.line, right.column))
         });
     }
-    let missing = missing_packages(&project, hierarchy.resolver());
     timings.end("findings");
 
     // The command exits after the check, and the system frees its memory at once, which is faster than
@@ -292,7 +291,7 @@ pub(crate) fn find_unused(
     std::mem::forget(hierarchy);
     std::mem::forget(project);
 
-    (findings, missing)
+    findings
 }
 
 impl Project {

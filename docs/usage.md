@@ -62,6 +62,15 @@ version.
 The hook checks the whole project, not only the changed files: a definition is unused only if no file
 references it.
 
+The hook runs in an environment of its own, and reads the packages of the project from the `.venv` of the
+project root, or from the [`python`](configuration.md#python) option. In the CI, install the dependencies of
+the project before the hooks run. To fail when a package is not found, rather than warn:
+
+```toml
+[tool.unref.rules]
+unresolved-import = "error"
+```
+
 ## GitHub Actions
 
 With `--output-format github`, the findings show as annotations on the files of a pull request:

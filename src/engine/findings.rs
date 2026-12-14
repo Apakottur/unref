@@ -57,6 +57,7 @@ pub(super) fn transitive_definitions(
 /// at the definition that stands for it in `overloads`.
 pub(super) fn findings(
     project: &Project,
+    missing: &FxHashMap<usize, Vec<Finding>>,
     discovered: &[Arc<Path>],
     syntax_errors: &FxHashMap<Arc<Path>, Finding>,
     used: &[bool],
@@ -107,10 +108,17 @@ pub(super) fn findings(
             })
             .collect();
         let file_facts = &project.facts[file];
+        // A package that is not found can be ignored at the class that its finding is at.
+        let ignorable: Vec<Finding> = file_facts
+            .ignore_findings
+            .iter()
+            .chain(missing.get(&file).into_iter().flatten())
+            .cloned()
+            .collect();
         file_findings.extend(apply_ignore_comments(
             path,
             &file_facts.ignore_comments,
-            &file_facts.ignore_findings,
+            &ignorable,
             &ignored,
         ));
         // An ignore comment cannot ignore a revealed definition, which is reported so that the reveal
