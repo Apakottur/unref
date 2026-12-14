@@ -21,9 +21,8 @@
 ## Introduction
 
 `unref` finds the functions, classes, methods, variables and attributes that nothing in a Python project
-uses. Unused code piles up in every codebase, faster than ever now that AI tools write much of it, and
-[Ruff](https://docs.astral.sh/ruff/) does not find it yet, see
-[astral-sh/ruff#872](https://github.com/astral-sh/ruff/issues/872). The name is short for "unreferenced".
+uses. It complements [Ruff](https://docs.astral.sh/ruff/), which checks for unused imports and local
+variables. The name is short for "unreferenced".
 
 - **Fast**: 20x faster than [vulture](https://github.com/jendrikseipp/vulture), it checks all of CPython's Python
   code in under a second.
@@ -38,7 +37,9 @@ uses. Unused code piles up in every codebase, faster than ever now that AI tools
   <img alt="Time to check CPython with unref and other dead code finders" src="https://raw.githubusercontent.com/Apakottur/unref/main/assets/benchmark.svg">
 </p>
 
-## Example
+## Getting started
+
+Run `unref` with [`uvx`](https://docs.astral.sh/uv/guides/tools/#running-tools):
 
 ```shell
 $ uvx unref

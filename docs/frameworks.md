@@ -1,7 +1,7 @@
 # Frameworks
 
-What a framework finds and calls by itself counts as used, such as pytest's tests or Django's settings.
-All frameworks are on by default, and each can be turned off in the
+Definitions discovered by a framework count as used, such as pytest tests or Django settings.
+All framework integrations are enabled by default. Disable individual integrations in the
 [configuration](configuration.md#frameworks):
 
 ```toml
@@ -40,7 +40,7 @@ Covers click, rich-click and asyncclick.
 - Handlers of class-based views, management commands and template tags.
 - Signal receivers, custom lookups, admin options and classes that `admin.register` decorates.
 
-Settings modules are found automatically. When they are not, name them:
+Settings modules are discovered automatically. To specify them explicitly:
 
 ```toml
 [tool.unref.frameworks.django]
@@ -73,10 +73,10 @@ Covers Flask-RESTful and Flask-RESTX.
 
 ## `flask-sqlalchemy`
 
-- Mapped columns and relationships of the models of `db.Model` and their mixins, also written with the
-  names of SQLAlchemy that `db` gives out, such as `db.Column`.
+- Mapped columns and relationships of `db.Model` subclasses and their mixins, including SQLAlchemy
+  names exposed through `db`, such as `db.Column`.
 - `query_class` of models.
-- Functions with SQLAlchemy's decorators that `db` gives out, such as `db.validates`.
+- Functions with SQLAlchemy decorators exposed through `db`, such as `db.validates`.
 
 ## `locust`
 
@@ -101,8 +101,8 @@ Covers Flask-RESTful and Flask-RESTX.
 - Tests, test classes, and setup and teardown functions in test files.
 - Fixtures, `pytest_*` hooks and `pytest_plugins`.
 
-A project that sets `python_files`, `python_classes` or `python_functions` adds its own names with an
-[override](configuration.md#overrides).
+If your project customizes `python_files`, `python_classes` or `python_functions`, add the custom
+names with an [override](configuration.md#overrides).
 
 ## `rest-framework`
 
@@ -113,7 +113,7 @@ A project that sets `python_files`, `python_classes` or `python_functions` adds 
 
 - Settings and the `setup` function of Sphinx's `conf.py`.
 
-Configuration files are found automatically. When they are not, name them:
+Configuration files are discovered automatically. To specify them explicitly:
 
 ```toml
 [tool.unref.frameworks.sphinx]
