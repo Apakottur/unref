@@ -2,21 +2,185 @@
 
 ## What is reported
 
-| Code                          | Finding                                                               |
-| ----------------------------- | --------------------------------------------------------------------- |
-| `unused-function`             | A function, including a nested one.                                   |
-| `unused-class`                | A class.                                                              |
-| `unused-method`               | A function directly in a class.                                       |
-| `unused-variable`             | A module-level variable.                                              |
-| `unused-attribute`            | A class attribute, or an instance attribute (`self.value = ...`).     |
-| `unused-ignore-comment`       | An ignore comment, or a code of one, that ignores nothing.            |
-| `invalid-ignore-comment`      | An ignore comment that names no code, or that does not parse.         |
-| `ignore-comment-unknown-rule` | A code of an ignore comment that unref does not know.                 |
-| `revealed-usage`              | A definition with a `# unref: reveal` comment, see [below](#revealing-why-a-definition-is-used). |
-| `invalid-syntax`              | A file that does not parse. It is skipped, the rest is still checked. |
-| `io-error`                    | A file or directory that cannot be read, such as a given path that does not exist. |
+Each rule has a code, which an [ignore comment](#ignoring-a-finding) names, and a level, which the
+[`rules`](configuration.md#rules) option sets.
 
-Unused imports and local variables are left to [Ruff](https://docs.astral.sh/ruff/).
+Unused imports and local variables are left to [Ruff](https://docs.astral.sh/ruff/). The contracts between
+classes, such as a method marked `@override` that overrides nothing, are left to a type checker such as
+[ty](https://docs.astral.sh/ty/), [mypy](https://mypy-lang.org/) or
+[Pyright](https://microsoft.github.io/pyright/). `unref` only adds what these leave out.
+
+### `unused-function`
+
+Default level: `error`
+
+**What it does**
+
+Reports a function that nothing uses, including a nested one.
+
+**Example**
+
+```python
+def parse_date(text):  # unused-function
+    return text.strip()
+```
+
+### `unused-class`
+
+Default level: `error`
+
+**What it does**
+
+Reports a class that nothing uses.
+
+**Example**
+
+```python
+class Parser:  # unused-class
+    pass
+```
+
+### `unused-method`
+
+Default level: `error`
+
+**What it does**
+
+Reports a function directly in a class that nothing uses.
+
+**Example**
+
+```python
+class Parser:
+    def reset(self):  # unused-method
+        self.position = 0
+```
+
+### `unused-variable`
+
+Default level: `error`
+
+**What it does**
+
+Reports a module-level variable that nothing uses.
+
+**Example**
+
+```python
+TIMEOUT = 30  # unused-variable
+```
+
+### `unused-attribute`
+
+Default level: `error`
+
+**What it does**
+
+Reports a class attribute, or an instance attribute, that nothing uses.
+
+**Example**
+
+```python
+class Parser:
+    strict = False  # unused-attribute
+
+    def __init__(self):
+        self.position = 0  # unused-attribute
+```
+
+### `unused-ignore-comment`
+
+Default level: `error`
+
+**What it does**
+
+Reports an ignore comment, or a code of one, that ignores nothing.
+
+**Example**
+
+```python
+def main():  # unref: ignore[unused-function]
+    ...
+
+
+main()
+```
+
+### `invalid-ignore-comment`
+
+Default level: `error`
+
+**What it does**
+
+Reports an ignore comment that names no code, or that does not parse.
+
+**Example**
+
+```python
+TIMEOUT = 30  # unref: ignore
+```
+
+### `ignore-comment-unknown-rule`
+
+Default level: `error`
+
+**What it does**
+
+Reports a code of an ignore comment that `unref` does not know.
+
+**Example**
+
+```python
+TIMEOUT = 30  # unref: ignore[unused-constant]
+```
+
+### `invalid-syntax`
+
+Default level: `error`
+
+**What it does**
+
+Reports a file that does not parse. It is skipped, and the rest is still checked.
+
+### `io-error`
+
+Default level: `error`
+
+**What it does**
+
+Reports a file or directory that cannot be read, such as a given path that does not exist.
+
+### `import-not-found`
+
+Default level: `warn`
+
+**What it does**
+
+Reports a package that a class inherits from and that is not found in the
+[Python environment](configuration.md#python). The members of its classes are not known, so the results
+for the classes that inherit from them may be wrong.
+
+As a warning, one line lists the packages after the findings. As an error, each package is a finding at
+the first class that inherits from it.
+
+**Example**
+
+```python
+from rich.prompt import PromptBase
+
+
+class Ask(PromptBase):  # import-not-found 'rich'
+    ...
+```
+
+### `revealed-usage`
+
+Default level: always reported
+
+**What it does**
+
+Reports a definition with a `# unref: reveal` comment, see
+[below](#revealing-why-a-definition-is-used).
 
 ## What counts as used
 

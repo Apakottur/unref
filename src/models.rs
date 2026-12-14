@@ -80,11 +80,12 @@ pub(crate) enum Rule {
     RevealedUsage,
     InvalidSyntax,
     IoError,
+    ImportNotFound,
 }
 
 impl Rule {
     /// Every rule.
-    pub(crate) const ALL: [Rule; 11] = [
+    pub(crate) const ALL: [Rule; 12] = [
         Rule::UnusedFunction,
         Rule::UnusedClass,
         Rule::UnusedMethod,
@@ -96,6 +97,7 @@ impl Rule {
         Rule::RevealedUsage,
         Rule::InvalidSyntax,
         Rule::IoError,
+        Rule::ImportNotFound,
     ];
 
     /// The code of the rule, such as `unused-function`.
@@ -112,12 +114,55 @@ impl Rule {
             Rule::RevealedUsage => "revealed-usage",
             Rule::InvalidSyntax => "invalid-syntax",
             Rule::IoError => "io-error",
+            Rule::ImportNotFound => "import-not-found",
+        }
+    }
+
+    /// The rule of a code, or None if no rule has it.
+    pub(crate) fn from_name(code: &str) -> Option<Rule> {
+        Rule::ALL.into_iter().find(|rule| rule.name() == code)
+    }
+
+    /// Whether the `rules` option can set the level of the rule. A revealed definition is always
+    /// reported, so that the reveal comment is not left in the code.
+    pub(crate) fn has_level(self) -> bool {
+        self != Rule::RevealedUsage
+    }
+
+    /// The level of the rule when the `rules` option does not set it.
+    pub(crate) fn default_level(self) -> Level {
+        match self {
+            Rule::ImportNotFound => Level::Warn,
+            _ => Level::Error,
         }
     }
 
     /// Whether a code that an ignore comment names is the code of a rule.
     pub(crate) fn is_known(code: &str) -> bool {
-        Rule::ALL.into_iter().any(|rule| rule.name() == code)
+        Rule::from_name(code).is_some()
+    }
+}
+
+/// What the findings of a rule do, as the `rules` option sets it, with the levels of ty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Level {
+    /// The findings are printed, and the command fails.
+    Error,
+    /// The findings are printed as warnings, and the command does not fail for them.
+    Warn,
+    /// The findings are not printed.
+    Ignore,
+}
+
+impl Level {
+    /// The level of a name in the `rules` option.
+    pub(crate) fn from_name(name: &str) -> Option<Level> {
+        match name {
+            "error" => Some(Level::Error),
+            "warn" => Some(Level::Warn),
+            "ignore" => Some(Level::Ignore),
+            _ => None,
+        }
     }
 }
 

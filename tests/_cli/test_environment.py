@@ -233,3 +233,36 @@ def test_no_missing_packages(tmp_path: Path) -> None:
     result = run(case, config=write_config(tmp_path), env=_NO_ACTIVE_ENVIRONMENT, cwd=tmp_path)
 
     assert result.output == ""
+
+
+def test_import_not_found_warning(tmp_path: Path) -> None:
+    # A package that an ignore comment names at its class is left out of the warning.
+    case = CASES_DIR / "import_not_found"
+
+    result = run(case, config=write_config(tmp_path), env=_NO_ACTIVE_ENVIRONMENT, cwd=tmp_path)
+
+    assert result.exit_code == 0
+    assert result.stdout == ""
+    assert result.stderr == _missing("not_installed")
+
+
+def test_import_not_found_error(tmp_path: Path) -> None:
+    # As an error, each package is a finding at the first class that inherits from it, and not a warning.
+    config = write_config(tmp_path, '[rules]\nimport-not-found = "error"\n')
+
+    result = run(_CASE, config=config, python=_CASE / ".venv", env=_NO_ACTIVE_ENVIRONMENT, cwd=tmp_path)
+
+    assert result.exit_code == 1
+    assert result.stdout == _WITH_ENVIRONMENT.replace(
+        f"{_CASE}/main.py:28:9:", f"{_CASE}/main.py:27:7: import-not-found 'flask'\n{_CASE}/main.py:28:9:"
+    )
+    assert result.stderr == ""
+
+
+def test_import_not_found_ignore(tmp_path: Path) -> None:
+    config = write_config(tmp_path, '[rules]\nimport-not-found = "ignore"\n')
+
+    result = run(_CASE, config=config, python=_CASE / ".venv", env=_NO_ACTIVE_ENVIRONMENT, cwd=tmp_path)
+
+    assert result.stdout == _WITH_ENVIRONMENT
+    assert result.stderr == ""
