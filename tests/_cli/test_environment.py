@@ -29,11 +29,7 @@ _NO_ACTIVE_ENVIRONMENT: dict[str, str | None] = {"VIRTUAL_ENV": None, "CONDA_PRE
 # As with ty, the environment is given by its directory or by its interpreter.
 @pytest.mark.parametrize("python", [".venv", ".venv/bin/python"])
 def test_option(tmp_path: Path, python: str) -> None:
-    result = run(
-        ["--config", str(write_config(tmp_path)), "--python", str(_CASE / python), str(_CASE)],
-        env=_NO_ACTIVE_ENVIRONMENT,
-        cwd=tmp_path,
-    )
+    result = run(_CASE, config=write_config(tmp_path), python=_CASE / python, env=_NO_ACTIVE_ENVIRONMENT, cwd=tmp_path)
 
     assert result.stdout == _WITH_ENVIRONMENT
 
@@ -46,9 +42,7 @@ def test_option_windows_system_python(tmp_path: Path) -> None:
     (prefix / "python.exe").touch()
 
     result = run(
-        ["--config", str(write_config(tmp_path)), "--python", str(prefix / "python.exe"), str(_CASE)],
-        env=_NO_ACTIVE_ENVIRONMENT,
-        cwd=tmp_path,
+        _CASE, config=write_config(tmp_path), python=prefix / "python.exe", env=_NO_ACTIVE_ENVIRONMENT, cwd=tmp_path
     )
 
     # The `.pth` file of the copy lists a directory that is not next to it.
@@ -62,7 +56,7 @@ def test_option_windows_system_python(tmp_path: Path) -> None:
 def test_option_missing(tmp_path: Path) -> None:
     missing = tmp_path / "missing"
 
-    result = run(["--config", str(write_config(tmp_path)), "--python", str(missing), str(_CASE)])
+    result = run(_CASE, config=write_config(tmp_path), python=missing)
 
     assert result.exit_code == 2
     assert result.stderr == f"Error: The Python environment {missing} does not exist\n"
@@ -73,15 +67,13 @@ def test_config(tmp_path: Path) -> None:
     # to the configuration file.
     config = write_config(tmp_path, f'python = "{_CASE.name}/.venv"\n')
 
-    result = run(["--config", str(config), str(_CASE)], env=_NO_ACTIVE_ENVIRONMENT, cwd=_CASE.parent)
+    result = run(_CASE, config=config, env=_NO_ACTIVE_ENVIRONMENT, cwd=_CASE.parent)
 
     assert result.stdout == _WITH_ENVIRONMENT
 
 
 def test_active_environment(tmp_path: Path) -> None:
-    result = run(
-        ["--config", str(write_config(tmp_path)), str(_CASE)], env={"VIRTUAL_ENV": str(_CASE / ".venv")}, cwd=tmp_path
-    )
+    result = run(_CASE, config=write_config(tmp_path), env={"VIRTUAL_ENV": str(_CASE / ".venv")}, cwd=tmp_path)
 
     assert result.stdout == _WITH_ENVIRONMENT
 
@@ -94,15 +86,13 @@ def test_venv_of_current_directory(tmp_path: Path) -> None:
     (hook / "bin").mkdir(parents=True)
     binary = Path(shutil.copy2(UNREF, hook / "bin" / UNREF.name))
 
-    result = run(
-        ["--config", str(write_config(tmp_path)), str(_CASE)], env={"VIRTUAL_ENV": str(hook)}, cwd=_CASE, binary=binary
-    )
+    result = run(_CASE, config=write_config(tmp_path), env={"VIRTUAL_ENV": str(hook)}, cwd=_CASE, binary=binary)
 
     assert result.stdout == _WITH_ENVIRONMENT
 
 
 def test_no_environment(tmp_path: Path) -> None:
-    result = run(["--config", str(write_config(tmp_path)), str(_CASE)], env=_NO_ACTIVE_ENVIRONMENT, cwd=tmp_path)
+    result = run(_CASE, config=write_config(tmp_path), env=_NO_ACTIVE_ENVIRONMENT, cwd=tmp_path)
 
     assert result.stdout == _WITHOUT_ENVIRONMENT
 
@@ -112,9 +102,7 @@ def test_python_path(tmp_path: Path) -> None:
     python_path = os.pathsep.join([str(tmp_path / "missing"), str(_CASE / ".venv" / "src")])
 
     result = run(
-        ["--config", str(write_config(tmp_path)), str(_CASE)],
-        env={**_NO_ACTIVE_ENVIRONMENT, "PYTHONPATH": python_path},
-        cwd=tmp_path,
+        _CASE, config=write_config(tmp_path), env={**_NO_ACTIVE_ENVIRONMENT, "PYTHONPATH": python_path}, cwd=tmp_path
     )
 
     assert result.stdout == _WITHOUT_ENVIRONMENT.replace(f"{_CASE}/main.py:21:9: unused-method 'hook'\n", "")
@@ -124,7 +112,9 @@ def test_python_path_before_environment(tmp_path: Path) -> None:
     # As in Python, a package on `PYTHONPATH` comes before the one of the same name that is installed:
     # the `TypeDecorator` there has no base class with members.
     result = run(
-        ["--config", str(write_config(tmp_path)), "--python", str(_CASE / ".venv"), str(_CASE)],
+        _CASE,
+        config=write_config(tmp_path),
+        python=_CASE / ".venv",
         env={**_NO_ACTIVE_ENVIRONMENT, "PYTHONPATH": str(_CASE / ".venv" / "pythonpath")},
         cwd=tmp_path,
     )
@@ -141,11 +131,7 @@ def test_standard_library_version(tmp_path: Path, key: str) -> None:
     environment.mkdir()
     (environment / "pyvenv.cfg").write_text(f"home = {case / '.venv' / 'bin'}\n{key} = 3.13.1\n")
 
-    result = run(
-        ["--config", str(write_config(tmp_path)), "--python", str(environment), str(case)],
-        env=_NO_ACTIVE_ENVIRONMENT,
-        cwd=tmp_path,
-    )
+    result = run(case, config=write_config(tmp_path), python=environment, env=_NO_ACTIVE_ENVIRONMENT, cwd=tmp_path)
 
     assert result.stdout == f"{case}/main.py:7:9: unused-method 'newest'\n"
 
@@ -157,7 +143,7 @@ def test_extended_environment(tmp_path: Path) -> None:
     overlay.mkdir()
     (overlay / "pyvenv.cfg").write_text(f"home = /usr/bin\nextends-environment = {_CASE / '.venv'}\n")
 
-    result = run(["--config", str(write_config(tmp_path)), str(_CASE)], env={"VIRTUAL_ENV": str(overlay)}, cwd=tmp_path)
+    result = run(_CASE, config=write_config(tmp_path), env={"VIRTUAL_ENV": str(overlay)}, cwd=tmp_path)
 
     assert result.stdout == _WITH_ENVIRONMENT
 
@@ -167,7 +153,8 @@ def test_conda_environment(tmp_path: Path) -> None:
     (tmp_path / ".venv").mkdir()
 
     result = run(
-        ["--config", str(write_config(tmp_path)), str(_CASE)],
+        _CASE,
+        config=write_config(tmp_path),
         env={**_NO_ACTIVE_ENVIRONMENT, "CONDA_PREFIX": str(_CASE / ".venv"), "CONDA_DEFAULT_ENV": "project"},
         cwd=tmp_path,
     )
@@ -184,7 +171,8 @@ def test_conda_base_environment(tmp_path: Path, base: dict[str, str], venv: bool
         (tmp_path / ".venv").mkdir()
 
     result = run(
-        ["--config", str(write_config(tmp_path)), str(_CASE)],
+        _CASE,
+        config=write_config(tmp_path),
         env={**_NO_ACTIVE_ENVIRONMENT, "CONDA_PREFIX": str(_CASE / ".venv"), **base},
         cwd=tmp_path,
     )
@@ -198,10 +186,7 @@ def test_python_on_path(tmp_path: Path) -> None:
     path = os.pathsep.join([str(tmp_path / "missing"), str(_CASE / ".venv" / "bin")])
 
     result = run(
-        ["--config", str(write_config(tmp_path)), str(_CASE)],
-        env={**_NO_ACTIVE_ENVIRONMENT, "PATH": path},
-        cwd=tmp_path,
-        binary=binary,
+        _CASE, config=write_config(tmp_path), env={**_NO_ACTIVE_ENVIRONMENT, "PATH": path}, cwd=tmp_path, binary=binary
     )
 
     assert result.stdout == _WITH_ENVIRONMENT

@@ -12,7 +12,7 @@ from tests._unref import run
 def test_findings() -> None:
     case = CASES_DIR / "method"
 
-    result = run([str(case)])
+    result = run(case)
 
     assert result.exit_code == 1
     # The methods of the unused class are transitive, and not shown by default.
@@ -23,7 +23,7 @@ def test_findings() -> None:
 def test_exit_zero(option: str) -> None:
     case = CASES_DIR / "function"
 
-    result = run([option, str(case)])
+    result = run(case, args=[option])
 
     # The findings are still printed.
     assert result.exit_code == 0
@@ -32,7 +32,7 @@ def test_exit_zero(option: str) -> None:
 
 def test_exit_zero_error() -> None:
     # An error still exits with its own status.
-    result = run(["--exit-zero", "--jobs", "0", str(CASES_DIR / "function")])
+    result = run(CASES_DIR / "function", exit_zero=True, jobs=0)
 
     assert result.exit_code == 2
 
@@ -41,7 +41,7 @@ def test_file_path() -> None:
     # Only the given file is checked, not the other files next to it.
     case = CASES_DIR / "package" / "pkg"
 
-    result = run([str(case / "module.py")])
+    result = run(case / "module.py")
 
     assert result.exit_code == 1
     assert result.stdout == f"{case}/module.py:1:5: unused-function 'function'\n"
@@ -49,17 +49,23 @@ def test_file_path() -> None:
 
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX directory permissions")
 @pytest.mark.parametrize(
-    ("args", "exit_code"),
+    ("paths", "show_files", "exit_zero", "exit_code"),
     [
-        (["."], 1),
-        (["private"], 1),
-        ([".", "private"], 1),
-        (["--exit-zero", "."], 0),
-        (["--show-files", "."], 1),
-        (["--show-files", "--exit-zero", "."], 0),
+        (["."], False, False, 1),
+        (["private"], False, False, 1),
+        ([".", "private"], False, False, 1),
+        (["."], False, True, 0),
+        (["."], True, False, 1),
+        (["."], True, True, 0),
     ],
 )
-def test_unreadable_directory(tmp_path: Path, args: list[str], exit_code: int) -> None:
+def test_unreadable_directory(
+    tmp_path: Path,
+    paths: list[str],
+    show_files: bool,  # noqa: FBT001
+    exit_zero: bool,  # noqa: FBT001
+    exit_code: int,
+) -> None:
     private = tmp_path / "private"
     private.mkdir()
     (private / "hidden.py").write_text("def hidden(): pass\n")
@@ -73,23 +79,23 @@ def test_unreadable_directory(tmp_path: Path, args: list[str], exit_code: int) -
         else:
             pytest.skip("the current process can enumerate the directory")
 
-        result = run(args, cwd=tmp_path)
+        result = run(*paths, show_files=show_files, exit_zero=exit_zero, cwd=tmp_path)
     finally:
         private.chmod(0o700)
 
     assert result.exit_code == exit_code
-    if "--show-files" in args:
+    if show_files:
         assert result.stdout == "visible.py\n"
         assert result.stderr == diagnostic
     else:
-        visible_finding = "visible.py:1:5: unused-function 'visible'\n" if "." in args else ""
+        visible_finding = "visible.py:1:5: unused-function 'visible'\n" if "." in paths else ""
         assert result.stdout == diagnostic + visible_finding
         assert result.stderr == ""
 
 
 def test_gitignored_given_directory() -> None:
     # A directory that git ignores is still checked when it is given directly, as with ruff and ty.
-    result = run(["main.py", "generated"], cwd=CASES_DIR / "gitignore")
+    result = run("main.py", "generated", cwd=CASES_DIR / "gitignore")
 
     # `used_by_ignored` is used by the ignored file.
     assert result.exit_code == 1
@@ -104,7 +110,7 @@ def test_gitignored_given_directory_parent(tmp_path: Path) -> None:
     (tmp_path / ".gitignore").write_text("/ignored\n")
     shutil.copytree(CASES_DIR / "function", tmp_path / "ignored" / "function")
 
-    result = run([str(tmp_path / "ignored" / "function")])
+    result = run(tmp_path / "ignored" / "function")
 
     assert result.exit_code == 1
     assert result.stdout == f"{tmp_path}/ignored/function/main.py:1:5: unused-function 'function'\n"
@@ -112,7 +118,7 @@ def test_gitignored_given_directory_parent(tmp_path: Path) -> None:
 
 def test_default_excluded_given_directory() -> None:
     # A directory that is excluded by default is still checked when it is given directly.
-    result = run(["main.py", "node_modules"], cwd=CASES_DIR / "default_excluded")
+    result = run("main.py", "node_modules", cwd=CASES_DIR / "default_excluded")
 
     assert result.exit_code == 0
     assert result.stdout == ""
@@ -122,7 +128,7 @@ def test_syntax_error() -> None:
     # A file that does not parse is reported, and the rest of the project is still checked.
     case = CASES_DIR / "syntax_error"
 
-    result = run([str(case)])
+    result = run(case)
 
     assert result.exit_code == 1
     assert result.stdout == (
@@ -145,7 +151,7 @@ def test_undecodable(name: str, error: str) -> None:
     # name.
     path = CASES_DIR / "syntax_error" / name
 
-    result = run([str(path)])
+    result = run(path)
 
     assert result.exit_code == 1
     assert result.stdout == f"{path}:1:1: invalid-syntax '{error}'\n"
@@ -161,7 +167,7 @@ def test_linked_module(tmp_path: Path) -> None:
         pytest.skip("the file system does not support links")
     (tmp_path / "main.py").write_text("from api import run\n\nrun()\n")
 
-    result = run(["."], cwd=tmp_path)
+    result = run(".", cwd=tmp_path)
 
     assert result.exit_code == 1
     assert result.stdout == "api.py:5:5: unused-function 'unused'\nimpl.py:5:5: unused-function 'unused'\n"
@@ -175,7 +181,7 @@ def test_missing_path(name: str) -> None:
     case = CASES_DIR / "method"
     missing = case / name
 
-    result = run([str(missing), str(case)])
+    result = run(missing, case)
 
     assert result.exit_code == 1
     assert result.stdout == (
@@ -190,7 +196,7 @@ def test_syntax_warning() -> None:
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        result = run([str(case)])
+        result = run(case)
 
     assert result.exit_code == 1
     assert result.stdout == f"{case}/main.py:1:1: unused-variable 'PATTERN'\n"
@@ -202,14 +208,14 @@ def test_jobs_short_option() -> None:
     # Every run of a case passes `--jobs`, so only the short option is left to check.
     case = CASES_DIR / "function"
 
-    result = run(["-j", "1", str(case)])
+    result = run(case, args=["-j", "1"])
 
     assert result.exit_code == 1
     assert result.stdout == f"{case}/main.py:1:5: unused-function 'function'\n"
 
 
 def test_invalid_jobs() -> None:
-    result = run(["--jobs", "0", str(CASES_DIR / "function")])
+    result = run(CASES_DIR / "function", jobs=0)
 
     assert result.exit_code == 2
     assert result.stdout == ""
@@ -222,8 +228,8 @@ def test_several_threads(tmp_path: Path) -> None:
     for index in range(4):
         shutil.copytree(CASES_DIR, tmp_path / f"copy_{index}")
 
-    one = run(["--jobs", "1", "--show-transitive", str(tmp_path)])
-    several = run(["--jobs", "4", "--show-transitive", str(tmp_path)])
+    one = run(tmp_path, jobs=1, show_transitive=True)
+    several = run(tmp_path, jobs=4, show_transitive=True)
 
     assert one.exit_code == 1
     assert one.stdout
@@ -243,8 +249,8 @@ def test_pattern_through_given_directory(tmp_path: Path, ignore_file: str, confi
     (tmp_path / "generated").mkdir()
     (tmp_path / "generated" / "module.py").write_text("def function():\n    pass\n")
 
-    given = run(["generated"], cwd=tmp_path)
-    whole = run([], cwd=tmp_path)
+    given = run("generated", cwd=tmp_path)
+    whole = run(cwd=tmp_path)
 
     assert given.stdout == "generated/module.py:1:5: unused-function 'function'\n"
     assert whole.stdout == ""
@@ -254,7 +260,7 @@ def test_timings() -> None:
     # The hidden option prints the wall time of each phase to the standard error, and changes nothing else.
     case = CASES_DIR / "method"
 
-    result = run(["--timings", str(case)])
+    result = run(case, timings=True)
 
     assert result.exit_code == 1
     assert result.stdout == f"{case}/main.py:1:7: unused-class 'Class'\n"

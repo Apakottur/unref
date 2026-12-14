@@ -20,7 +20,7 @@ def _files(*names: str) -> str:
 
 
 def test_show_files() -> None:
-    result = run(["--show-files"], cwd=_EXCLUDE)
+    result = run(show_files=True, cwd=_EXCLUDE)
 
     # The files are printed even though some of them have findings.
     assert result.exit_code == 0
@@ -28,7 +28,7 @@ def test_show_files() -> None:
 
 
 def test_show_files_given_paths() -> None:
-    result = run(["--show-files", "single.py", "pkg"], cwd=_EXCLUDE)
+    result = run("single.py", "pkg", show_files=True, cwd=_EXCLUDE)
 
     assert result.exit_code == 0
     assert result.stdout == _files("pkg/generated/module.py", "single.py")
@@ -36,7 +36,7 @@ def test_show_files_given_paths() -> None:
 
 def test_show_files_missing_path() -> None:
     # A given path that does not exist is reported, as by a check, rather than listed.
-    result = run(["--show-files", "missing.py", "single.py"], cwd=_EXCLUDE)
+    result = run("missing.py", "single.py", show_files=True, cwd=_EXCLUDE)
 
     assert result.exit_code == 1
     assert result.stdout == _files("single.py")
@@ -45,7 +45,7 @@ def test_show_files_missing_path() -> None:
 
 def test_show_files_force_excluded_missing_path() -> None:
     # A path that is excluded is left out before it is looked up.
-    result = run(["--show-files", "--force-exclude", "--exclude", "missing.py", "missing.py"], cwd=_EXCLUDE)
+    result = run("missing.py", show_files=True, force_exclude=True, exclude=["missing.py"], cwd=_EXCLUDE)
 
     assert result.exit_code == 0
     assert result.stdout == ""
@@ -53,28 +53,28 @@ def test_show_files_force_excluded_missing_path() -> None:
 
 
 @pytest.mark.parametrize(
-    "args",
+    "exclude",
     [
-        pytest.param(["--exclude", "pkg,missing"], id="comma-separated"),
-        pytest.param(["--exclude", "pkg", "--exclude", "missing"], id="repeated"),
+        pytest.param(["pkg,missing"], id="comma-separated"),
+        pytest.param(["pkg", "missing"], id="repeated"),
     ],
 )
-def test_exclude_replaces_config(args: list[str]) -> None:
-    result = run(["--show-files", *args], cwd=_EXCLUDE)
+def test_exclude_replaces_config(exclude: list[str]) -> None:
+    result = run(show_files=True, exclude=exclude, cwd=_EXCLUDE)
 
     assert result.exit_code == 0
     assert result.stdout == _files("generated/deep/module.py", "generated/module.py", "main.py", "single.py")
 
 
 def test_extend_exclude_adds_to_config() -> None:
-    result = run(["--show-files", "--extend-exclude", "pkg"], cwd=_EXCLUDE)
+    result = run(show_files=True, extend_exclude=["pkg"], cwd=_EXCLUDE)
 
     assert result.exit_code == 0
     assert result.stdout == _files("main.py")
 
 
 def test_exclude_and_extend_exclude() -> None:
-    result = run(["--show-files", "--exclude", "generated", "--extend-exclude", "**/deep"], cwd=_EXCLUDE)
+    result = run(show_files=True, exclude=["generated"], extend_exclude=["**/deep"], cwd=_EXCLUDE)
 
     assert result.exit_code == 0
     assert result.stdout == _files("main.py", "pkg/generated/module.py", "single.py")
@@ -82,7 +82,7 @@ def test_exclude_and_extend_exclude() -> None:
 
 def test_extend_exclude_negation() -> None:
     # A `!` pattern brings back what the configuration excludes.
-    result = run(["--show-files", "--extend-exclude", "!single.py"], cwd=_EXCLUDE)
+    result = run(show_files=True, extend_exclude=["!single.py"], cwd=_EXCLUDE)
 
     assert result.exit_code == 0
     assert result.stdout == _files("main.py", "pkg/generated/module.py", "single.py")
@@ -91,7 +91,7 @@ def test_extend_exclude_negation() -> None:
 def test_exclude_relative_to_current_directory() -> None:
     # The patterns of the configuration are relative to the project root, those of the command line to
     # the current directory: `generated` is the one under `pkg`.
-    result = run(["--show-files", "--extend-exclude", "generated"], cwd=_EXCLUDE / "pkg")
+    result = run(show_files=True, extend_exclude=["generated"], cwd=_EXCLUDE / "pkg")
 
     assert result.exit_code == 0
     assert result.stdout == _files("../main.py")
@@ -116,14 +116,14 @@ def test_exclude_relative_to_current_directory() -> None:
 )
 def test_exclude_absolute_path(pattern: str, cwd: Path, expected: list[str]) -> None:
     # An absolute path under the project root is taken as that path, wherever it is given from.
-    result = run(["--show-files", "--exclude", pattern.format(root=_EXCLUDE.resolve())], cwd=cwd)
+    result = run(show_files=True, exclude=[pattern.format(root=_EXCLUDE.resolve())], cwd=cwd)
 
     assert result.exit_code == 0
     assert result.stdout == _files(*expected)
 
 
 def test_exclude_references_do_not_count() -> None:
-    result = run(["--exclude", "single.py"], cwd=_EXCLUDE)
+    result = run(exclude=["single.py"], cwd=_EXCLUDE)
 
     # `used_by_excluded` is only used by the excluded `generated/module.py`.
     assert result.exit_code == 1
@@ -136,17 +136,23 @@ def test_exclude_references_do_not_count() -> None:
 
 
 @pytest.mark.parametrize(
-    ("args", "content"),
+    ("force_exclude", "content"),
     [
-        pytest.param(["--force-exclude"], "", id="option"),
-        pytest.param([], "force-exclude = true\n", id="config"),
+        pytest.param(True, "", id="option"),
+        pytest.param(None, "force-exclude = true\n", id="config"),
     ],
 )
-def test_force_exclude(tmp_path: Path, args: list[str], content: str) -> None:
+def test_force_exclude(tmp_path: Path, force_exclude: bool | None, content: str) -> None:  # noqa: FBT001
     config = write_config(tmp_path, 'exclude = ["generated", "single.py"]\n' + content)
 
     result = run(
-        ["--config", str(config), "--show-files", *args, "single.py", "generated/deep", "main.py"], cwd=_EXCLUDE
+        "single.py",
+        "generated/deep",
+        "main.py",
+        config=config,
+        show_files=True,
+        force_exclude=force_exclude,
+        cwd=_EXCLUDE,
     )
 
     # `generated/deep` is left out through the excluded directory above it.
@@ -157,7 +163,7 @@ def test_force_exclude(tmp_path: Path, args: list[str], content: str) -> None:
 def test_no_force_exclude_over_config(tmp_path: Path) -> None:
     config = write_config(tmp_path, 'exclude = ["single.py"]\nforce-exclude = true\n')
 
-    result = run(["--config", str(config), "--show-files", "--no-force-exclude", "single.py"], cwd=_EXCLUDE)
+    result = run("single.py", config=config, show_files=True, force_exclude=False, cwd=_EXCLUDE)
 
     assert result.exit_code == 0
     assert result.stdout == _files("single.py")
@@ -167,16 +173,13 @@ def test_force_exclude_gitignored(tmp_path: Path) -> None:
     config = write_config(tmp_path)
 
     result = run(
-        [
-            "--config",
-            str(config),
-            "--show-files",
-            "--force-exclude",
-            "generated",
-            "scratch_one.py",
-            "scratch_kept.py",
-            "nested/scratch_nested.py",
-        ],
+        "generated",
+        "scratch_one.py",
+        "scratch_kept.py",
+        "nested/scratch_nested.py",
+        config=config,
+        show_files=True,
+        force_exclude=True,
         cwd=_GITIGNORE,
     )
 
@@ -185,23 +188,23 @@ def test_force_exclude_gitignored(tmp_path: Path) -> None:
 
 
 def test_force_exclude_default_excluded() -> None:
-    result = run(["--show-files", "--force-exclude", "main.py", "node_modules"], cwd=CASES_DIR / "default_excluded")
+    result = run("main.py", "node_modules", show_files=True, force_exclude=True, cwd=CASES_DIR / "default_excluded")
 
     assert result.exit_code == 0
     assert result.stdout == _files("main.py")
 
 
 @pytest.mark.parametrize(
-    ("args", "content"),
+    ("respect_gitignore", "content"),
     [
-        pytest.param(["--no-respect-gitignore"], "", id="option"),
-        pytest.param([], "respect-gitignore = false\n", id="config"),
+        pytest.param(False, "", id="option"),
+        pytest.param(None, "respect-gitignore = false\n", id="config"),
     ],
 )
-def test_no_respect_gitignore(tmp_path: Path, args: list[str], content: str) -> None:
+def test_no_respect_gitignore(tmp_path: Path, respect_gitignore: bool | None, content: str) -> None:  # noqa: FBT001
     config = write_config(tmp_path, content)
 
-    result = run(["--config", str(config), "--show-files", *args], cwd=_GITIGNORE)
+    result = run(config=config, show_files=True, respect_gitignore=respect_gitignore, cwd=_GITIGNORE)
 
     assert result.exit_code == 0
     assert result.stdout == _files(
@@ -212,7 +215,7 @@ def test_no_respect_gitignore(tmp_path: Path, args: list[str], content: str) -> 
 def test_respect_gitignore_over_config(tmp_path: Path) -> None:
     config = write_config(tmp_path, "respect-gitignore = false\n")
 
-    result = run(["--config", str(config), "--show-files", "--respect-gitignore"], cwd=_GITIGNORE)
+    result = run(config=config, show_files=True, respect_gitignore=True, cwd=_GITIGNORE)
 
     assert result.exit_code == 0
     assert result.stdout == _files("main.py", "nested/scratch_nested.py", "scratch_kept.py")
@@ -222,8 +225,7 @@ def test_force_exclude_without_respect_gitignore(tmp_path: Path) -> None:
     config = write_config(tmp_path)
 
     result = run(
-        ["--config", str(config), "--show-files", "--force-exclude", "--no-respect-gitignore", "scratch_one.py"],
-        cwd=_GITIGNORE,
+        "scratch_one.py", config=config, show_files=True, force_exclude=True, respect_gitignore=False, cwd=_GITIGNORE
     )
 
     assert result.exit_code == 0
@@ -274,7 +276,7 @@ def test_respect_info_exclude(tmp_path: Path, pattern: str, expected: list[str])
     root = _repository(tmp_path)
     (root / ".git/info/exclude").write_text(pattern)
 
-    result = run(["--show-files"], env=_global_ignore(tmp_path, ""), cwd=root)
+    result = run(show_files=True, env=_global_ignore(tmp_path, ""), cwd=root)
 
     assert result.exit_code == 0
     assert result.stdout == _files(*expected)
@@ -291,7 +293,7 @@ def test_respect_info_exclude_of_worktree(tmp_path: Path) -> None:
     (root / ".git").write_text(f"gitdir: {own}\n")
     (common / "info/exclude").write_text("scratch.py\n")
 
-    result = run(["--show-files"], env=_global_ignore(tmp_path, ""), cwd=root)
+    result = run(show_files=True, env=_global_ignore(tmp_path, ""), cwd=root)
 
     assert result.exit_code == 0
     assert result.stdout == _files("main.py")
@@ -300,7 +302,7 @@ def test_respect_info_exclude_of_worktree(tmp_path: Path) -> None:
 def test_respect_global_ignore(tmp_path: Path) -> None:
     root = _repository(tmp_path)
 
-    result = run(["--show-files"], env=_global_ignore(tmp_path, "scratch.py\n"), cwd=root)
+    result = run(show_files=True, env=_global_ignore(tmp_path, "scratch.py\n"), cwd=root)
 
     assert result.exit_code == 0
     assert result.stdout == _files("main.py")
@@ -312,7 +314,7 @@ def test_gitignore_overrides_info_exclude_and_global_ignore(tmp_path: Path) -> N
     (root / ".git/info/exclude").write_text("!scratch.py\nmain.py\n")
     (root / "pkg/.gitignore").write_text("!scratch.py\n")
 
-    result = run(["--show-files"], env=_global_ignore(tmp_path, "*.py\n"), cwd=root)
+    result = run(show_files=True, env=_global_ignore(tmp_path, "*.py\n"), cwd=root)
 
     assert result.exit_code == 0
     assert result.stdout == _files("pkg/scratch.py", "scratch.py")
