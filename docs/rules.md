@@ -116,7 +116,10 @@ Reports an unused method defined directly in a class.
 ```python
 class Parser:
     def reset(self):  # unused-method
-        self.position = 0
+        pass
+
+
+Parser()
 ```
 
 ### `unused-variable`
@@ -149,6 +152,9 @@ class Parser:
 
     def __init__(self):
         self.position = 0  # unused-attribute
+
+
+Parser()
 ```
 
 ### `unused-ignore-comment`

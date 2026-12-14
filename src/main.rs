@@ -47,14 +47,15 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 /// An extremely fast Python dead code finder, written in Rust.
 ///
-/// Exits with a non-zero status if anything is found.
+/// Exits with status 1 when findings are reported as errors. Warnings do not affect the exit status.
 #[derive(Parser)]
 #[command(name = "unref", version, about)]
 struct Cli {
     /// Files and directories to check. Defaults to the root of the project.
     paths: Vec<PathBuf>,
 
-    /// Configuration file. Defaults to the closest pyproject.toml, from the current directory up.
+    /// Configuration file. Searches from the current directory up for the closest pyproject.toml
+    /// with a [tool.unref] table, falling back to the closest pyproject.toml.
     #[arg(long)]
     config: Option<PathBuf>,
 
