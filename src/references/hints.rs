@@ -59,6 +59,9 @@ impl Walker<'_, '_> {
     /// positional arguments that are string literals, and the pattern of its first argument if it is
     /// a string with values in it, such as an f-string.
     pub(super) fn add_string_call(&mut self, call: &ast::ExprCall) {
+        if self.symbols_only {
+            return;
+        }
         // The last name is checked first, as most calls are of other functions.
         let mut func = &*call.func;
         while let Expr::Call(inner) = func {
@@ -92,6 +95,9 @@ impl Walker<'_, '_> {
 
     /// Add a string literal that is a dotted name, if it is at the top level of the module.
     pub(super) fn add_dotted_string(&mut self, literal: &ast::ExprStringLiteral) {
+        if self.symbols_only {
+            return;
+        }
         if self.owner.is_none() {
             let value = literal.value.to_str();
             if is_dotted_name(value) {
@@ -104,6 +110,9 @@ impl Walker<'_, '_> {
     /// of its keyword arguments, in lists and dictionaries among them, each with its keyword, and its
     /// keyword arguments that are string literals.
     pub(super) fn add_settings_call(&mut self, call: &ast::ExprCall) {
+        if self.symbols_only {
+            return;
+        }
         let last = match &*call.func {
             Expr::Name(name) => name.id.as_str(),
             Expr::Attribute(attribute) => attribute.attr.as_str(),
@@ -137,6 +146,9 @@ impl Walker<'_, '_> {
 
     /// Add a call of `config.from_object`, such as `app.config.from_object(Config)`, with its argument.
     pub(super) fn add_config_object(&mut self, call: &ast::ExprCall) {
+        if self.symbols_only {
+            return;
+        }
         let Expr::Attribute(func) = &*call.func else {
             return;
         };
@@ -166,6 +178,9 @@ impl Walker<'_, '_> {
 
     /// Add a call of `TypeAdapter`, such as `TypeAdapter(Movie)`, with the types of its type.
     pub(super) fn add_type_adapter(&mut self, call: &ast::ExprCall) {
+        if self.symbols_only {
+            return;
+        }
         let last = match &*call.func {
             Expr::Name(name) => name.id.as_str(),
             Expr::Attribute(attribute) => attribute.attr.as_str(),
@@ -189,6 +204,9 @@ impl Walker<'_, '_> {
     /// Add the decorators of a class that can declare the interfaces that it implements or provides,
     /// such as `@implementer(IClock)`.
     pub(super) fn add_interface_decorators(&mut self, class: Index, decorators: &[ast::Decorator]) {
+        if self.symbols_only {
+            return;
+        }
         for decorator in decorators {
             if let Expr::Call(call) = &decorator.expression
                 && let Some((called, interfaces)) = interface_call(call, &INTERFACE_DECORATORS)
@@ -205,6 +223,9 @@ impl Walker<'_, '_> {
     /// Add a call at the top level of the module that can declare the interfaces that a class
     /// implements, such as `classImplements(Clock, IClock)`.
     pub(super) fn add_interface_call(&mut self, call: &ast::ExprCall) {
+        if self.symbols_only {
+            return;
+        }
         if self.owner.is_some() {
             return;
         }
@@ -219,6 +240,9 @@ impl Walker<'_, '_> {
     /// Add a variable that `with` binds to the result of calling a context manager, such as `stack`
     /// in `with ExitStack() as stack`, at the top level of the module or in a function.
     pub(super) fn add_with_call(&mut self, item: &ast::WithItem) {
+        if self.symbols_only {
+            return;
+        }
         if let (Some(Expr::Name(target)), Expr::Call(call)) =
             (item.optional_vars.as_deref(), &item.context_expr)
             && self.scopes[self.binder].kind != ScopeKind::Class
@@ -235,6 +259,9 @@ impl Walker<'_, '_> {
     /// Add a variable that is assigned a list display, such as `handlers = []`, at the top level of
     /// the module or in a function.
     pub(super) fn add_list(&mut self, targets: &[Expr], value: Option<&Expr>) {
+        if self.symbols_only {
+            return;
+        }
         if let ([Expr::Name(target)], Some(Expr::List(_))) = (targets, value)
             && self.scopes[self.binder].kind != ScopeKind::Class
         {
@@ -245,6 +272,9 @@ impl Walker<'_, '_> {
     /// Add the strings that an assignment in a class body names members by: those of an option of
     /// Django's admin, in a tuple, list, set or dict, and those that a call names methods by.
     pub(super) fn add_class_strings(&mut self, targets: &[Expr], value: Option<&Expr>) {
+        if self.symbols_only {
+            return;
+        }
         let ([Expr::Name(target)], Some(value)) = (targets, value) else {
             return;
         };
@@ -298,6 +328,9 @@ impl Walker<'_, '_> {
     /// Add the values that a call reads as a whole, `f(**value)` and `value.items()`, and those that
     /// it passes to a function, which reads them whole if it is from outside the project.
     pub(super) fn add_whole_reads(&mut self, call: &ast::ExprCall) {
+        if self.symbols_only {
+            return;
+        }
         if let Expr::Attribute(func) = &*call.func
             && WHOLE_METHODS.contains(&func.attr.as_str())
             && call.arguments.is_empty()
@@ -333,6 +366,9 @@ impl Walker<'_, '_> {
     /// Add a read of a value as a whole, by the types that `whole_read_types` gets for it, or for an
     /// attribute of the instance, by those of the attribute once its class is walked.
     pub(super) fn add_whole_read(&mut self, value: &Expr, reader: Option<&str>) {
+        if self.symbols_only {
+            return;
+        }
         let local_import = reader
             .and_then(|reader| self.local_import(reader.split('.').next().unwrap_or(reader)))
             .cloned();
@@ -380,6 +416,9 @@ impl Walker<'_, '_> {
 
     /// Add a value that the function the walker is in returns or yields, if it is the result of a call.
     pub(super) fn add_returned(&mut self, value: &Expr) {
+        if self.symbols_only {
+            return;
+        }
         let calls = self.value_calls(value);
         if let Some(function) = self.owner
             && !calls.is_empty()
@@ -419,6 +458,9 @@ impl Walker<'_, '_> {
 
     /// Add a read of a key, if it is a string literal.
     pub(super) fn add_key(&mut self, key: &Expr) {
+        if self.symbols_only {
+            return;
+        }
         if let Expr::StringLiteral(literal) = key {
             self.references
                 .keys

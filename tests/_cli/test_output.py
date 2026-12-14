@@ -10,7 +10,7 @@ from tests._unref import run
 
 def test_version() -> None:
     # The version is printed without checking anything, as with ruff and ty.
-    result = run(["--version", str(CASES_DIR / "function")])
+    result = run(CASES_DIR / "function", version=True)
 
     assert result.exit_code == 0
     assert result.stdout == f"unref {importlib.metadata.version('unref')}\n"
@@ -19,7 +19,7 @@ def test_version() -> None:
 def test_output_format_github() -> None:
     case = CASES_DIR / "syntax_error"
 
-    result = run(["--output-format", "github", str(case)])
+    result = run(case, output_format="github")
 
     assert result.exit_code == 1
     assert result.stdout == (
@@ -37,7 +37,7 @@ def test_output_format_github_escaped(tmp_path: Path) -> None:
     shutil.copytree(CASES_DIR / "function", case)
     escaped = str(case).replace("%", "%25").replace(":", "%3A").replace(",", "%2C")
 
-    result = run(["--output-format", "github", str(case)])
+    result = run(case, output_format="github")
 
     assert result.exit_code == 1
     assert result.stdout == (
@@ -47,7 +47,7 @@ def test_output_format_github_escaped(tmp_path: Path) -> None:
 
 
 def test_output_format_unknown() -> None:
-    result = run(["--output-format", "json", str(CASES_DIR / "function")])
+    result = run(CASES_DIR / "function", output_format="json")
 
     assert result.exit_code == 2
     assert result.stdout == ""
@@ -59,7 +59,7 @@ def test_output_format_config(tmp_path: Path) -> None:
     config = write_config(tmp_path, 'output-format = "github"\n')
     case = CASES_DIR / "function"
 
-    result = run(["--config", str(config), str(case)])
+    result = run(case, config=config)
 
     assert result.exit_code == 1
     assert result.stdout == (
@@ -73,7 +73,7 @@ def test_output_format_option_over_config(tmp_path: Path) -> None:
     config = write_config(tmp_path, 'output-format = "github"\n')
     case = CASES_DIR / "function"
 
-    result = run(["--config", str(config), "--output-format", "concise", str(case)])
+    result = run(case, config=config, output_format="concise")
 
     assert result.exit_code == 1
     assert result.stdout == f"{case}/main.py:1:5: unused-function 'function'\n"
@@ -81,14 +81,14 @@ def test_output_format_option_over_config(tmp_path: Path) -> None:
 
 # The option or the configuration file shows the methods of the unused class, which are reached only from it.
 @pytest.mark.parametrize(
-    ("option", "content"),
-    [pytest.param(["--show-transitive"], "", id="option"), pytest.param([], "show-transitive = true\n", id="config")],
+    ("show_transitive", "content"),
+    [pytest.param(True, "", id="option"), pytest.param(None, "show-transitive = true\n", id="config")],
 )
-def test_show_transitive(tmp_path: Path, option: list[str], content: str) -> None:
+def test_show_transitive(tmp_path: Path, show_transitive: bool | None, content: str) -> None:  # noqa: FBT001
     config = write_config(tmp_path, content)
     case = CASES_DIR / "method"
 
-    result = run(["--config", str(config), *option, str(case)])
+    result = run(case, config=config, show_transitive=show_transitive)
 
     assert result.exit_code == 1
     assert result.stdout == (
@@ -103,7 +103,58 @@ def test_show_transitive_option_over_config(tmp_path: Path) -> None:
     config = write_config(tmp_path, "show-transitive = true\n")
     case = CASES_DIR / "method"
 
-    result = run(["--config", str(config), "--no-show-transitive", str(case)])
+    result = run(case, config=config, show_transitive=False)
 
     assert result.exit_code == 1
     assert result.stdout == f"{case}/main.py:1:7: unused-class 'Class'\n"
+
+
+def test_rule_warn(tmp_path: Path) -> None:
+    # A finding of a rule that is a warning is marked as one, and the command does not fail for it.
+    config = write_config(tmp_path, '[rules]\nunused-function = "warn"\n')
+    case = CASES_DIR / "function"
+
+    result = run(case, config=config)
+
+    assert result.exit_code == 0
+    assert result.stdout == f"{case}/main.py:1:5: warning: unused-function 'function'\n"
+
+
+def test_rule_warn_github(tmp_path: Path) -> None:
+    config = write_config(tmp_path, '[rules]\nunused-function = "warn"\n')
+    case = CASES_DIR / "function"
+
+    result = run(case, config=config, output_format="github")
+
+    assert result.exit_code == 0
+    assert result.stdout == (
+        f"::warning title=unref (unused-function),file={case}/main.py,line=1,col=5::"
+        f"{case}/main.py:1:5: unused-function 'function'\n"
+    )
+
+
+def test_rule_warn_with_error(tmp_path: Path) -> None:
+    # The command fails for the findings of the other rules.
+    config = write_config(tmp_path, '[rules]\nunused-method = "warn"\n')
+    case = CASES_DIR / "method"
+
+    result = run(case, config=config, show_transitive=True)
+
+    assert result.exit_code == 1
+    assert result.stdout == (
+        f"{case}/main.py:1:7: unused-class 'Class'\n"
+        f"{case}/main.py:2:9: warning: unused-method 'method'\n"
+        f"{case}/main.py:5:15: warning: unused-method 'async_method'\n"
+    )
+
+
+def test_rule_ignore(tmp_path: Path) -> None:
+    # The findings of a rule that is ignored are not printed. The methods of the class are reached only
+    # from it, so they are not printed either.
+    config = write_config(tmp_path, '[rules]\nunused-class = "ignore"\n')
+    case = CASES_DIR / "method"
+
+    result = run(case, config=config)
+
+    assert result.exit_code == 0
+    assert result.output == ""

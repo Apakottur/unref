@@ -2,11 +2,11 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rustc_hash::FxHashMap;
 
-use crate::files::analyze_file;
+use crate::files::analyze_symbols;
 use crate::modules::{ModuleName, resolve};
 use crate::symbols::ModuleSymbols;
 
@@ -19,6 +19,26 @@ type Located = Option<(Option<PathBuf>, bool)>;
 /// The source file of a module, with whether the module is a package.
 type Source = (Arc<Path>, bool);
 
+/// A module outside the project, whose symbols are read from its source once.
+pub(crate) struct ExternalModule {
+    /// The source to read, or None for a module without one, such as a compiled module.
+    source: Option<Source>,
+    symbols: OnceLock<Option<Arc<ModuleSymbols>>>,
+}
+
+impl ExternalModule {
+    /// Get the symbols of the module, by its dotted name, or None if it has no source or does not
+    /// parse. The first thread that asks reads the source, and the others wait for it: reading it in
+    /// each of them takes as much time and memory again, and a generated module can be megabytes.
+    pub(crate) fn symbols(&self, name: &str) -> Option<Arc<ModuleSymbols>> {
+        let read = || {
+            let (file, is_package) = self.source.clone()?;
+            read_source(name, file, is_package).map(Arc::new)
+        };
+        self.symbols.get_or_init(read).clone()
+    }
+}
+
 /// The modules that are imported from outside the project.
 ///
 /// A module is found on a search path the way Python finds it, and read from its source, but it is
@@ -27,16 +47,19 @@ type Source = (Arc<Path>, bool);
 pub(crate) struct ExternalModules {
     /// The directories that modules are imported from, in order.
     search_path: Vec<PathBuf>,
-    modules: FxHashMap<String, Option<Arc<ModuleSymbols>>>,
+    /// How many of the first directories of the search path are those of the project.
+    project_directories: usize,
+    modules: FxHashMap<String, Arc<ExternalModule>>,
     found: FxHashMap<String, Located>,
     /// The entries of each directory that was looked in, each with whether it is a directory.
     listings: FxHashMap<PathBuf, FxHashMap<OsString, bool>>,
 }
 
 impl ExternalModules {
-    pub(crate) fn new(search_path: Vec<PathBuf>) -> Self {
+    pub(crate) fn new(search_path: Vec<PathBuf>, project_directories: usize) -> Self {
         Self {
             search_path,
+            project_directories,
             modules: FxHashMap::default(),
             found: FxHashMap::default(),
             listings: FxHashMap::default(),
@@ -49,15 +72,18 @@ impl ExternalModules {
         self.locate(name).is_some()
     }
 
-    /// Get a module that was read already, by its dotted name, or else the source to read it from,
-    /// with whether it is a package. A module that is not found or does not parse is read as None,
-    /// and one without a source has none to read.
-    pub(crate) fn cached_or_source(
-        &mut self,
-        name: &str,
-    ) -> Result<Option<Arc<ModuleSymbols>>, Option<Source>> {
+    /// Tell whether a top-level module or package is in a directory that the modules of the project
+    /// are imported from, as a package of the project that is imported by a name the project does not
+    /// know it by, such as `odoo` for a project whose root is the `odoo` directory itself.
+    pub(crate) fn in_project_directories(&mut self, name: &str) -> bool {
+        let directories = self.search_path[..self.project_directories].to_vec();
+        self.find(name, &directories).is_some()
+    }
+
+    /// Get the module of a dotted name, which is read when it is first asked for.
+    pub(crate) fn module(&mut self, name: &str) -> Arc<ExternalModule> {
         if let Some(module) = self.modules.get(name) {
-            return Ok(module.clone());
+            return module.clone();
         }
         // A module that is not found has no file, as a namespace package.
         let source = self.locate(name).and_then(|(file, is_package)| {
@@ -65,19 +91,12 @@ impl ExternalModules {
             let is_python = file.extension().is_some_and(|extension| extension == "py");
             is_python.then(|| (Arc::from(file), is_package))
         });
-        Err(source)
-    }
-
-    /// Keep a module that was read, unless another thread read it first, and get the one that is kept.
-    pub(crate) fn keep(
-        &mut self,
-        name: &str,
-        module: Option<Arc<ModuleSymbols>>,
-    ) -> Option<Arc<ModuleSymbols>> {
-        self.modules
-            .entry(name.to_string())
-            .or_insert(module)
-            .clone()
+        let module = Arc::new(ExternalModule {
+            source,
+            symbols: OnceLock::new(),
+        });
+        self.modules.insert(name.to_string(), module.clone());
+        module
     }
 
     /// Find a module, with its file and whether it is a package.
@@ -189,8 +208,8 @@ impl ExternalModules {
 }
 
 /// Read the symbols of a module outside the project from its source, or None if it does not parse.
-pub(crate) fn read_source(name: &str, file: Arc<Path>, is_package: bool) -> Option<ModuleSymbols> {
-    let facts = analyze_file(&file).ok()?;
+fn read_source(name: &str, file: Arc<Path>, is_package: bool) -> Option<ModuleSymbols> {
+    let facts = analyze_symbols(&file)?;
     Some(ModuleSymbols::of(
         file,
         ModuleName {

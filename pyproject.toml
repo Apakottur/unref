@@ -6,16 +6,16 @@ requires = ["maturin>=1.9,<2.0"]
 dev = [
   "httpx==0.29.0",
   "mypy==2.4.1",
-  "prek==0.5.12",
+  "prek==0.6.1",
   "pytest==9.2.0",
   "ruff==0.17.6",
   "shpyx==1.0.4",
-  "ty==0.0.115",
+  "ty==1.2.0",
   "typer==0.29.3",
 ]
 docs = [
   #
-  "zensical==0.1.4",
+  "zensical==0.1.5",
 ]
 
 [project]

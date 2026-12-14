@@ -9,7 +9,7 @@ use ruff_python_stdlib::builtins::is_python_builtin;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::definitions::LOCALS;
-use crate::external::{ExternalModules, read_source};
+use crate::external::ExternalModules;
 use crate::modules::ModuleName;
 use crate::references::Binding;
 use crate::symbols::ModuleSymbols;
@@ -41,6 +41,8 @@ pub(crate) struct Resolver {
     project_aliases: Memo<String, Names>,
     star_imported: Memo<String, Arc<StarImport>>,
     located: Memo<String, Located>,
+    /// Whether each top-level name is found where the modules of the project are imported from.
+    in_project_directories: Memo<String, bool>,
 }
 
 /// What names stand for, as they are followed: the dotted names on the way, and the classes and
@@ -93,6 +95,7 @@ impl Resolver {
             project_aliases: Memo::default(),
             star_imported: Memo::default(),
             located: Memo::default(),
+            in_project_directories: Memo::default(),
         }
     }
 
@@ -413,23 +416,31 @@ impl Resolver {
             .any(|(index, _)| self.files_by_name.contains_key(&name[..index]))
     }
 
+    /// Tell whether a dotted name can stand for a name of the project without the sources of the
+    /// modules outside it being read: whether a module of the project holds it, or its first part is
+    /// found where the modules of the project are imported from.
+    pub(crate) fn may_hold(&self, name: &str) -> bool {
+        self.holds(name)
+            || name.split_once('.').is_some_and(|(first, _)| {
+                self.in_project_directories.get(first).unwrap_or_else(|| {
+                    let found = lock(&self.external).in_project_directories(first);
+                    self.in_project_directories.insert(first.to_string(), found);
+                    found
+                })
+            })
+    }
+
     /// Tell whether a module is found, in the project or outside it.
-    fn exists(&self, name: &str) -> bool {
+    pub(crate) fn exists(&self, name: &str) -> bool {
         self.files_by_name.contains_key(name) || lock(&self.external).exists(name)
     }
 
     /// Get the module that is imported from outside the project by its name, and add its symbols to
     /// those of the project.
     fn read_external(&self, name: &str) -> Option<usize> {
-        let cached = lock(&self.external).cached_or_source(name);
-        let external = cached.or_else(|source| {
-            // The source is read without the lock, so that threads read different modules at once.
-            let module = source
-                .and_then(|(file, is_package)| read_source(name, file, is_package))
-                .map(Arc::new);
-            Ok::<_, ()>(lock(&self.external).keep(name, module))
-        });
-        let external = external.ok().flatten()?;
+        // The source is read without the lock, so that threads read different modules at once.
+        let module = lock(&self.external).module(name);
+        let external = module.symbols(name)?;
         let path = external.path.to_path_buf();
         // Held from the look to the push, so that two threads that read a module at once add it once.
         let mut by_path = lock(&self.by_path);

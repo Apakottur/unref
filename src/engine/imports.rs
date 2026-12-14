@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ruff_python_stdlib::builtins::is_python_builtin;
+use ruff_python_stdlib::sys::is_known_standard_library;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::external::{ExternalModules, environment_paths, standard_library};
 use crate::files::FileFacts;
+use crate::models::{Finding, Rule};
 use crate::modules::{ModuleName, resolve};
 use crate::references::Binding;
 use crate::resolver::{Resolver, imported_name, join};
@@ -55,7 +57,9 @@ pub(super) fn is_external_import(
 /// A module from outside the project is looked for where the modules of the project are imported from
 /// first, as an excluded module is, then in the directories of `PYTHONPATH`, in the site-packages of
 /// the environment of the project, if there is one, and then in the standard library.
-pub(super) fn search_path(roots: Vec<PathBuf>, python: Option<&Path>) -> Vec<PathBuf> {
+///
+/// Returns the directories, with how many of the first of them are those of the project.
+pub(super) fn search_path(roots: Vec<PathBuf>, python: Option<&Path>) -> (Vec<PathBuf>, usize) {
     let mut search_path: Vec<PathBuf> = Vec::new();
     let mut seen: FxHashSet<PathBuf> = FxHashSet::default();
     // The directories of `PYTHONPATH` come before the installed packages, as Python puts them.
@@ -65,10 +69,15 @@ pub(super) fn search_path(roots: Vec<PathBuf>, python: Option<&Path>) -> Vec<Pat
             .map(|path| resolve(&path))
             .collect()
     });
+    for path in roots {
+        if seen.insert(path.clone()) {
+            search_path.push(path);
+        }
+    }
+    let project_directories = search_path.len();
     let installed = python.map_or_default(environment_paths);
-    for path in roots
+    for path in python_path
         .into_iter()
-        .chain(python_path)
         .chain(installed)
         .chain(standard_library(python))
     {
@@ -76,7 +85,7 @@ pub(super) fn search_path(roots: Vec<PathBuf>, python: Option<&Path>) -> Vec<Pat
             search_path.push(path);
         }
     }
-    search_path
+    (search_path, project_directories)
 }
 
 /// Make the absolute imports of the scripts in a package that only a module beside them can stand
@@ -174,4 +183,93 @@ fn import_relative(
             binding.level = 1;
         }
     }
+}
+
+/// Find the packages that the base classes of the project are imported from and that are not found, in
+/// the project or outside it.
+///
+/// The members of such a base class are not known, so the results for a class that inherits from it
+/// can be wrong. A base class that is also imported from a module that is found, as in an `except
+/// ImportError`, is not counted, nor is a module of the standard library, which is not found when no
+/// Python is.
+///
+/// Returns a finding for each package, by its top-level name, at the first class that inherits from
+/// it, grouped by the file of the class.
+pub(super) fn missing_packages(
+    project: &Project,
+    resolver: &Resolver,
+) -> FxHashMap<usize, Vec<Finding>> {
+    let mut found: FxHashMap<String, bool> = FxHashMap::default();
+    // A module of the project can be imported by a shorter name than the one it has from the paths
+    // that are checked, as a module next to a script is.
+    let project_names: FxHashSet<&str> = project
+        .names
+        .iter()
+        .flat_map(|name| name.name.split('.'))
+        .collect();
+    // The first class of each package, by its file, line and column.
+    let mut first: FxHashMap<String, (&Path, u32, u32, usize)> = FxHashMap::default();
+    for file in 0..project.files.len() {
+        let symbols = resolver.module(file);
+        for definition in project.file_definitions(file) {
+            for base in &definition.bases {
+                let written = base
+                    .split_once('.')
+                    .map_or(base.as_str(), |(first, _)| first);
+                // A class of the module itself comes before an import of its name.
+                if symbols.bases.contains_key(written) {
+                    continue;
+                }
+                let bindings = symbols.bindings.get(written).into_iter().chain(
+                    symbols
+                        .local_bindings
+                        .values()
+                        .filter_map(|bindings| bindings.get(written)),
+                );
+                let packages: Vec<String> = bindings
+                    .flatten()
+                    .filter_map(|binding| imported_name(&symbols.name, binding))
+                    .map(|name| {
+                        name.split_once('.')
+                            .map_or(name.as_str(), |(top, _)| top)
+                            .to_string()
+                    })
+                    .collect();
+                let is_found = |package: &String| {
+                    *found.entry(package.clone()).or_insert_with(|| {
+                        project_names.contains(package.as_str())
+                            || resolver.exists(package)
+                            // In any version of Python.
+                            || (7..=15).any(|minor| is_known_standard_library(minor, package))
+                    })
+                };
+                if packages.iter().any(is_found) {
+                    continue;
+                }
+                let place = (
+                    &*project.files[file],
+                    definition.line,
+                    definition.column,
+                    file,
+                );
+                for package in packages {
+                    let earliest = first.entry(package).or_insert(place);
+                    if place < *earliest {
+                        *earliest = place;
+                    }
+                }
+            }
+        }
+    }
+    let mut missing: FxHashMap<usize, Vec<Finding>> = FxHashMap::default();
+    for (package, (path, line, column, file)) in first {
+        missing.entry(file).or_default().push(Finding::new(
+            path.to_path_buf(),
+            line,
+            column,
+            Rule::ImportNotFound,
+            package,
+        ));
+    }
+    missing
 }

@@ -68,3 +68,18 @@ an attribute of another object with the same name.
 To see which, add an [`# unref: reveal`](rules.md#revealing-why-a-definition-is-used) comment to its
 line. If the use is wrong, report it in an
 [issue](https://github.com/Apakottur/unref/issues/new?template=bug_report.yml).
+
+## How do I resolve the warning that packages were not found in the Python environment?
+
+A class of the project inherits from a class of each package that the warning lists, and `unref` reads
+what that class defines from the [Python environment](configuration.md#python) of the project. Either
+the package is not installed there, or `unref` found another environment:
+
+- Install the dependencies of the project before `unref` runs, in the CI as well.
+- If the environment is not the `.venv` of the project root, give it with the
+  [`python`](configuration.md#python) option. A pre-commit or prek hook runs in an environment of its
+  own, and reads the packages of the project from there.
+- For a package that cannot be installed, add `# unref: ignore[import-not-found]` to the line of the
+  class.
+
+The [`import-not-found`](rules.md#import-not-found) rule can also be an error, or ignored.

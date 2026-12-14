@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use rustc_hash::FxHashMap;
 use toml::{Table, Value};
 
-use crate::models::{DEFAULT_DUMMY_VARIABLE_RGX, Framework, Override};
+use crate::models::{DEFAULT_DUMMY_VARIABLE_RGX, Framework, Level, Override, Rule};
 
 const PYPROJECT: &str = "pyproject.toml";
 
@@ -45,6 +45,8 @@ pub(crate) struct Config {
     pub entry_points: Vec<String>,
     /// Whether the rules of each framework apply, for the frameworks that the file sets.
     pub frameworks: FxHashMap<Framework, bool>,
+    /// The level of each rule that the file sets.
+    pub rules: FxHashMap<Rule, Level>,
     /// The configuration files of Sphinx, or None to find them by their contents.
     pub sphinx_configuration: Option<Vec<PathBuf>>,
     /// The settings modules of Django that are given, besides those that are found.
@@ -67,6 +69,16 @@ pub(crate) struct Config {
     pub root: PathBuf,
 }
 
+impl Config {
+    /// The level of a rule: the one that the `rules` option sets, or else its default.
+    pub(crate) fn level(&self, rule: Rule) -> Level {
+        self.rules
+            .get(&rule)
+            .copied()
+            .unwrap_or_else(|| rule.default_level())
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -80,6 +92,7 @@ impl Default for Config {
             dummy_variable_rgx: DEFAULT_DUMMY_VARIABLE_RGX.to_string(),
             entry_points: Vec::new(),
             frameworks: FxHashMap::default(),
+            rules: FxHashMap::default(),
             sphinx_configuration: None,
             django_settings: Vec::new(),
             pytest_django_settings: Vec::new(),
@@ -332,6 +345,7 @@ fn parse(options: &Table, path: &Path) -> Result<Config, String> {
             "python",
             "dummy-variable-rgx",
             "frameworks",
+            "rules",
             "output-format",
             "show-transitive",
             "strict-entry-points",
@@ -401,6 +415,7 @@ fn parse(options: &Table, path: &Path) -> Result<Config, String> {
         python,
         dummy_variable_rgx,
         frameworks,
+        rules: parse_rules(options, &place)?,
         sphinx_configuration,
         django_settings,
         output_format,
@@ -513,6 +528,37 @@ fn parse_frameworks(options: &Table, place: &str) -> Result<Frameworks, String> 
         }
     }
     Ok(frameworks)
+}
+
+/// Get the `rules` table, which maps the code of a rule to its level, as in ty.
+fn parse_rules(options: &Table, place: &str) -> Result<FxHashMap<Rule, Level>, String> {
+    let mut rules = FxHashMap::default();
+    let table = match options.get("rules") {
+        None => return Ok(rules),
+        Some(Value::Table(table)) => table,
+        Some(_) => return Err(format!("Option 'rules' in {place} must be a table")),
+    };
+    for (name, value) in table {
+        let Some(rule) = Rule::from_name(name).filter(|rule| rule.has_level()) else {
+            let mut known: Vec<String> = Rule::ALL
+                .into_iter()
+                .filter(|rule| rule.has_level())
+                .map(|rule| format!("'{}'", rule.name()))
+                .collect();
+            known.sort_unstable();
+            return Err(format!(
+                "Option 'rules' in {place} has an unknown rule '{name}', expected one of {}",
+                known.join(", ")
+            ));
+        };
+        let Some(level) = value.as_str().and_then(Level::from_name) else {
+            return Err(format!(
+                "Option 'rules.{name}' in {place} must be one of 'error', 'warn', 'ignore'"
+            ));
+        };
+        rules.insert(rule, level);
+    }
+    Ok(rules)
 }
 
 /// Get the `configuration` option of the `frameworks.sphinx` table: the configuration files of Sphinx,

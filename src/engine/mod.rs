@@ -34,7 +34,7 @@ use crate::timings::Timings;
 use class_members::Classes;
 use findings::{MODULE_LINE, findings, transitive_findings};
 use graph::{Graph, Reachable};
-use imports::{import_siblings, is_external, is_external_import, search_path};
+use imports::{import_siblings, is_external, is_external_import, missing_packages, search_path};
 use name_patterns::expand_name_patterns;
 use reveals::Revealer;
 use roots::{Root, entry_modules, find_roots};
@@ -148,7 +148,8 @@ pub(crate) fn find_unused(
             files_by_name.entry(other.clone()).or_default().push(index);
         }
     }
-    let mut external = ExternalModules::new(search_path(import_roots, options.python.as_deref()));
+    let (search_path, project_directories) = search_path(import_roots, options.python.as_deref());
+    let mut external = ExternalModules::new(search_path, project_directories);
     import_siblings(&mut facts, &names, &files_by_name, &mut external);
     timings.end("module names and sibling imports");
 
@@ -288,8 +289,10 @@ pub(crate) fn find_unused(
 
     let revealer =
         reveals.then(|| Revealer::new(&project, &graph, &all_used, &rules, &kept, &needed));
+    let missing = missing_packages(&project, hierarchy.resolver());
     let mut findings = findings(
         &project,
+        &missing,
         &discovered,
         &syntax_errors,
         &all_used,
