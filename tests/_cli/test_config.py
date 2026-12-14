@@ -18,7 +18,7 @@ from tests._unref import run
 def test_config_file(tmp_path: Path, name: str, content: str) -> None:
     config = write_config(tmp_path, content, name)
 
-    result = run(["--config", str(config), str(CASES_DIR / "decorated_function")])
+    result = run(["--config", config, CASES_DIR / "decorated_function"])
 
     assert result.exit_code == 0
     assert result.stdout == ""
@@ -28,7 +28,7 @@ def test_config_file_pyproject_without_table(tmp_path: Path) -> None:
     config = write_config(tmp_path, '[project]\nname = "project"\n', "pyproject.toml")
     case = CASES_DIR / "decorated_function"
 
-    result = run(["--config", str(config), str(case)])
+    result = run(["--config", config, case])
 
     assert result.exit_code == 1
     assert result.stdout == f"{case}/main.py:5:5: unused-function 'function'\n"
@@ -37,7 +37,7 @@ def test_config_file_pyproject_without_table(tmp_path: Path) -> None:
 def test_config_file_missing(tmp_path: Path) -> None:
     config = tmp_path / "missing.toml"
 
-    result = run(["--config", str(config)])
+    result = run(["--config", config])
 
     assert result.exit_code == 2
     assert result.stdout == ""
@@ -49,7 +49,7 @@ def test_config_file_not_utf8(tmp_path: Path) -> None:
     config = tmp_path / "unref.toml"
     config.write_bytes(b"# \xe9\n")
 
-    result = run(["--config", str(config)])
+    result = run(["--config", config])
 
     assert result.exit_code == 2
     assert result.stdout == ""
@@ -278,7 +278,7 @@ def test_config_invalid(tmp_path: Path, name: str, content: str, error: str, *, 
     config = write_config(tmp_path, f"{content}\n", name)
 
     # The run is in the directory of the file, so that nothing else would be checked if it were valid.
-    result = run(["--config", str(config)], cwd=tmp_path)
+    result = run(["--config", config], cwd=tmp_path)
 
     assert result.exit_code == 2
     assert result.stdout == ""
@@ -294,7 +294,7 @@ def test_config_exclude_is_relative_to_current_directory() -> None:
     # file: `generated` is the one under `pkg`, and the one at the top of the case is checked.
     case = CASES_DIR / "exclude"
 
-    result = run(["--config", str(case / "pyproject.toml"), str(case)], cwd=case / "pkg")
+    result = run(["--config", case / "pyproject.toml", case], cwd=case / "pkg")
 
     assert result.exit_code == 1
     assert result.stdout == (
@@ -309,7 +309,7 @@ def test_config_exclude_given_file() -> None:
     # A file that is excluded is still checked when it is given directly, as with ruff and ty.
     case = CASES_DIR / "exclude"
 
-    result = run(["--config", str(case / "pyproject.toml"), str(case / "single.py")])
+    result = run(["--config", case / "pyproject.toml", case / "single.py"])
 
     assert result.exit_code == 1
     assert result.stdout == f"{case}/single.py:1:5: unused-function 'function'\n"
@@ -320,7 +320,7 @@ def test_config_exclude_given_directory(tmp_path: Path) -> None:
     # patterns that match below it still count.
     config = write_config(tmp_path, 'exclude = ["generated", "**/deep"]\n')
 
-    result = run(["--config", str(config), "generated"], cwd=CASES_DIR / "exclude")
+    result = run(["--config", config, "generated"], cwd=CASES_DIR / "exclude")
 
     assert result.exit_code == 1
     assert result.stdout == "generated/module.py:4:5: unused-function 'function'\n"
@@ -341,7 +341,7 @@ def test_config_overrides(tmp_path: Path) -> None:
     config = tmp_path / "pyproject.toml"
     shutil.copy(case / "pyproject.toml", config)
 
-    result = run(["--config", str(config), str(case / "tests")], cwd=case)
+    result = run(["--config", config, case / "tests"], cwd=case)
 
     assert result.exit_code == 1
     assert result.stdout == (
@@ -355,7 +355,7 @@ def test_entry_points_from_config_file(tmp_path: Path) -> None:
     # A `pyproject.toml` given with `--config` gives the entry points.
     config = write_config(tmp_path, '[project.scripts]\ntool = "pkg.gui:stop"\n', "pyproject.toml")
 
-    result = run(["--config", str(config), str(CASES_DIR / "entry_points" / "pkg" / "gui.py")])
+    result = run(["--config", config, CASES_DIR / "entry_points" / "pkg" / "gui.py"])
 
     assert result.exit_code == 1
     assert result.stdout.endswith("gui.py:2:5: unused-function 'start'\n")
@@ -365,7 +365,7 @@ def test_entry_points_not_from_other_file(tmp_path: Path) -> None:
     # With another configuration file, the `pyproject.toml` of the current directory is not read.
     config = write_config(tmp_path)
 
-    result = run(["--config", str(config), "main.py"], cwd=CASES_DIR / "entry_points")
+    result = run(["--config", config, "main.py"], cwd=CASES_DIR / "entry_points")
 
     assert result.exit_code == 1
     assert result.stdout == ("main.py:2:5: unused-function 'run'\nmain.py:10:5: unused-function 'unused'\n")

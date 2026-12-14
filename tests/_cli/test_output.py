@@ -10,7 +10,7 @@ from tests._unref import run
 
 def test_version() -> None:
     # The version is printed without checking anything, as with ruff and ty.
-    result = run(["--version", str(CASES_DIR / "function")])
+    result = run(["--version", CASES_DIR / "function"])
 
     assert result.exit_code == 0
     assert result.stdout == f"unref {importlib.metadata.version('unref')}\n"
@@ -19,7 +19,7 @@ def test_version() -> None:
 def test_output_format_github() -> None:
     case = CASES_DIR / "syntax_error"
 
-    result = run(["--output-format", "github", str(case)])
+    result = run(["--output-format", "github", case])
 
     assert result.exit_code == 1
     assert result.stdout == (
@@ -37,7 +37,7 @@ def test_output_format_github_escaped(tmp_path: Path) -> None:
     shutil.copytree(CASES_DIR / "function", case)
     escaped = str(case).replace("%", "%25").replace(":", "%3A").replace(",", "%2C")
 
-    result = run(["--output-format", "github", str(case)])
+    result = run(["--output-format", "github", case])
 
     assert result.exit_code == 1
     assert result.stdout == (
@@ -47,7 +47,7 @@ def test_output_format_github_escaped(tmp_path: Path) -> None:
 
 
 def test_output_format_unknown() -> None:
-    result = run(["--output-format", "json", str(CASES_DIR / "function")])
+    result = run(["--output-format", "json", CASES_DIR / "function"])
 
     assert result.exit_code == 2
     assert result.stdout == ""
@@ -59,7 +59,7 @@ def test_output_format_config(tmp_path: Path) -> None:
     config = write_config(tmp_path, 'output-format = "github"\n')
     case = CASES_DIR / "function"
 
-    result = run(["--config", str(config), str(case)])
+    result = run(["--config", config, case])
 
     assert result.exit_code == 1
     assert result.stdout == (
@@ -73,7 +73,7 @@ def test_output_format_option_over_config(tmp_path: Path) -> None:
     config = write_config(tmp_path, 'output-format = "github"\n')
     case = CASES_DIR / "function"
 
-    result = run(["--config", str(config), "--output-format", "concise", str(case)])
+    result = run(["--config", config, "--output-format", "concise", case])
 
     assert result.exit_code == 1
     assert result.stdout == f"{case}/main.py:1:5: unused-function 'function'\n"
@@ -88,7 +88,7 @@ def test_show_transitive(tmp_path: Path, option: list[str], content: str) -> Non
     config = write_config(tmp_path, content)
     case = CASES_DIR / "method"
 
-    result = run(["--config", str(config), *option, str(case)])
+    result = run(["--config", config, *option, case])
 
     assert result.exit_code == 1
     assert result.stdout == (
@@ -103,7 +103,7 @@ def test_show_transitive_option_over_config(tmp_path: Path) -> None:
     config = write_config(tmp_path, "show-transitive = true\n")
     case = CASES_DIR / "method"
 
-    result = run(["--config", str(config), "--no-show-transitive", str(case)])
+    result = run(["--config", config, "--no-show-transitive", case])
 
     assert result.exit_code == 1
     assert result.stdout == f"{case}/main.py:1:7: unused-class 'Class'\n"

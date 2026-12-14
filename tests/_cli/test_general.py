@@ -12,7 +12,7 @@ from tests._unref import run
 def test_findings() -> None:
     case = CASES_DIR / "method"
 
-    result = run([str(case)])
+    result = run([case])
 
     assert result.exit_code == 1
     # The methods of the unused class are transitive, and not shown by default.
@@ -23,7 +23,7 @@ def test_findings() -> None:
 def test_exit_zero(option: str) -> None:
     case = CASES_DIR / "function"
 
-    result = run([option, str(case)])
+    result = run([option, case])
 
     # The findings are still printed.
     assert result.exit_code == 0
@@ -32,7 +32,7 @@ def test_exit_zero(option: str) -> None:
 
 def test_exit_zero_error() -> None:
     # An error still exits with its own status.
-    result = run(["--exit-zero", "--jobs", "0", str(CASES_DIR / "function")])
+    result = run(["--exit-zero", "--jobs", "0", CASES_DIR / "function"])
 
     assert result.exit_code == 2
 
@@ -41,7 +41,7 @@ def test_file_path() -> None:
     # Only the given file is checked, not the other files next to it.
     case = CASES_DIR / "package" / "pkg"
 
-    result = run([str(case / "module.py")])
+    result = run([case / "module.py"])
 
     assert result.exit_code == 1
     assert result.stdout == f"{case}/module.py:1:5: unused-function 'function'\n"
@@ -104,7 +104,7 @@ def test_gitignored_given_directory_parent(tmp_path: Path) -> None:
     (tmp_path / ".gitignore").write_text("/ignored\n")
     shutil.copytree(CASES_DIR / "function", tmp_path / "ignored" / "function")
 
-    result = run([str(tmp_path / "ignored" / "function")])
+    result = run([tmp_path / "ignored" / "function"])
 
     assert result.exit_code == 1
     assert result.stdout == f"{tmp_path}/ignored/function/main.py:1:5: unused-function 'function'\n"
@@ -122,7 +122,7 @@ def test_syntax_error() -> None:
     # A file that does not parse is reported, and the rest of the project is still checked.
     case = CASES_DIR / "syntax_error"
 
-    result = run([str(case)])
+    result = run([case])
 
     assert result.exit_code == 1
     assert result.stdout == (
@@ -145,7 +145,7 @@ def test_undecodable(name: str, error: str) -> None:
     # name.
     path = CASES_DIR / "syntax_error" / name
 
-    result = run([str(path)])
+    result = run([path])
 
     assert result.exit_code == 1
     assert result.stdout == f"{path}:1:1: invalid-syntax '{error}'\n"
@@ -175,7 +175,7 @@ def test_missing_path(name: str) -> None:
     case = CASES_DIR / "method"
     missing = case / name
 
-    result = run([str(missing), str(case)])
+    result = run([missing, case])
 
     assert result.exit_code == 1
     assert result.stdout == (
@@ -190,7 +190,7 @@ def test_syntax_warning() -> None:
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        result = run([str(case)])
+        result = run([case])
 
     assert result.exit_code == 1
     assert result.stdout == f"{case}/main.py:1:1: unused-variable 'PATTERN'\n"
@@ -202,14 +202,14 @@ def test_jobs_short_option() -> None:
     # Every run of a case passes `--jobs`, so only the short option is left to check.
     case = CASES_DIR / "function"
 
-    result = run(["-j", "1", str(case)])
+    result = run(["-j", "1", case])
 
     assert result.exit_code == 1
     assert result.stdout == f"{case}/main.py:1:5: unused-function 'function'\n"
 
 
 def test_invalid_jobs() -> None:
-    result = run(["--jobs", "0", str(CASES_DIR / "function")])
+    result = run(["--jobs", "0", CASES_DIR / "function"])
 
     assert result.exit_code == 2
     assert result.stdout == ""
@@ -222,8 +222,8 @@ def test_several_threads(tmp_path: Path) -> None:
     for index in range(4):
         shutil.copytree(CASES_DIR, tmp_path / f"copy_{index}")
 
-    one = run(["--jobs", "1", "--show-transitive", str(tmp_path)])
-    several = run(["--jobs", "4", "--show-transitive", str(tmp_path)])
+    one = run(["--jobs", "1", "--show-transitive", tmp_path])
+    several = run(["--jobs", "4", "--show-transitive", tmp_path])
 
     assert one.exit_code == 1
     assert one.stdout
@@ -254,7 +254,7 @@ def test_timings() -> None:
     # The hidden option prints the wall time of each phase to the standard error, and changes nothing else.
     case = CASES_DIR / "method"
 
-    result = run(["--timings", str(case)])
+    result = run(["--timings", case])
 
     assert result.exit_code == 1
     assert result.stdout == f"{case}/main.py:1:7: unused-class 'Class'\n"

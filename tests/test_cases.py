@@ -88,11 +88,11 @@ def _actual_findings(
     # An environment that is active in the shell that runs the tests is not the one of the case.
     monkeypatch.delenv("VIRTUAL_ENV", raising=False)
 
-    args = ["--jobs", "1", "--show-transitive" if show_transitive else "--no-show-transitive"]
+    args: list[str | Path] = ["--jobs", "1", "--show-transitive" if show_transitive else "--no-show-transitive"]
     if not (case / "pyproject.toml").is_file():
         config = tmp_path / "unref.toml"
         config.write_text("")
-        args += ["--config", str(config)]
+        args += ["--config", config]
 
     result = run(args)
 

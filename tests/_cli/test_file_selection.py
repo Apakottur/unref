@@ -145,9 +145,7 @@ def test_exclude_references_do_not_count() -> None:
 def test_force_exclude(tmp_path: Path, args: list[str], content: str) -> None:
     config = write_config(tmp_path, 'exclude = ["generated", "single.py"]\n' + content)
 
-    result = run(
-        ["--config", str(config), "--show-files", *args, "single.py", "generated/deep", "main.py"], cwd=_EXCLUDE
-    )
+    result = run(["--config", config, "--show-files", *args, "single.py", "generated/deep", "main.py"], cwd=_EXCLUDE)
 
     # `generated/deep` is left out through the excluded directory above it.
     assert result.exit_code == 0
@@ -157,7 +155,7 @@ def test_force_exclude(tmp_path: Path, args: list[str], content: str) -> None:
 def test_no_force_exclude_over_config(tmp_path: Path) -> None:
     config = write_config(tmp_path, 'exclude = ["single.py"]\nforce-exclude = true\n')
 
-    result = run(["--config", str(config), "--show-files", "--no-force-exclude", "single.py"], cwd=_EXCLUDE)
+    result = run(["--config", config, "--show-files", "--no-force-exclude", "single.py"], cwd=_EXCLUDE)
 
     assert result.exit_code == 0
     assert result.stdout == _files("single.py")
@@ -169,7 +167,7 @@ def test_force_exclude_gitignored(tmp_path: Path) -> None:
     result = run(
         [
             "--config",
-            str(config),
+            config,
             "--show-files",
             "--force-exclude",
             "generated",
@@ -201,7 +199,7 @@ def test_force_exclude_default_excluded() -> None:
 def test_no_respect_gitignore(tmp_path: Path, args: list[str], content: str) -> None:
     config = write_config(tmp_path, content)
 
-    result = run(["--config", str(config), "--show-files", *args], cwd=_GITIGNORE)
+    result = run(["--config", config, "--show-files", *args], cwd=_GITIGNORE)
 
     assert result.exit_code == 0
     assert result.stdout == _files(
@@ -212,7 +210,7 @@ def test_no_respect_gitignore(tmp_path: Path, args: list[str], content: str) -> 
 def test_respect_gitignore_over_config(tmp_path: Path) -> None:
     config = write_config(tmp_path, "respect-gitignore = false\n")
 
-    result = run(["--config", str(config), "--show-files", "--respect-gitignore"], cwd=_GITIGNORE)
+    result = run(["--config", config, "--show-files", "--respect-gitignore"], cwd=_GITIGNORE)
 
     assert result.exit_code == 0
     assert result.stdout == _files("main.py", "nested/scratch_nested.py", "scratch_kept.py")
@@ -222,7 +220,7 @@ def test_force_exclude_without_respect_gitignore(tmp_path: Path) -> None:
     config = write_config(tmp_path)
 
     result = run(
-        ["--config", str(config), "--show-files", "--force-exclude", "--no-respect-gitignore", "scratch_one.py"],
+        ["--config", config, "--show-files", "--force-exclude", "--no-respect-gitignore", "scratch_one.py"],
         cwd=_GITIGNORE,
     )
 

@@ -40,7 +40,7 @@ class Result:
 
 
 def run(
-    args: Sequence[str],
+    args: Sequence[str | Path],
     *,
     env: Mapping[str, str | None] | None = None,
     cwd: Path | None = None,
