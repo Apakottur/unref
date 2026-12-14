@@ -17,20 +17,20 @@ top level. Its paths are relative to the current directory, as in Ruff.
 
 ## Options
 
-| Option               | Description                                                       |
-| -------------------- | ----------------------------------------------------------------- |
-| `used-names`         | Names of the definitions that count as used.                      |
-| `used-decorators`    | Decorators that make the definitions they decorate count as used. |
-| `exclude`            | Files and directories that are not part of the project.           |
-| `force-exclude`      | Leave out excluded paths even when they are given directly.       |
-| `respect-gitignore`  | Leave out the files that git ignores.                             |
-| `python`             | Python environment or interpreter that the project runs in.       |
-| `dummy-variable-rgx` | Names of the variables that are unused on purpose.                |
-| `frameworks`         | Frameworks whose built-in rules apply.                            |
-| `rules`              | Whether the findings of each rule are errors, warnings or ignored. |
-| `output-format`      | How the findings are printed.                                     |
-| `show-transitive`    | Also print what only other unused definitions reach.              |
-| `overrides`          | Options for some of the definitions, see [Overrides](#overrides). |
+| Option               | Default | Description |
+| -------------------- | ------- | ----------- |
+| `used-names`         | `[]` | Names of the definitions that count as used. |
+| `used-decorators`    | `[]` | Decorators that make the definitions they decorate count as used. |
+| `exclude`            | `[]` | Files and directories that are not part of the project. |
+| `force-exclude`      | `false` | Leave out excluded paths even when they are given directly. |
+| `respect-gitignore`  | `true` | Leave out the files that git ignores. |
+| `python`             | found, see [`python`](#python) | Python environment or interpreter that the project runs in. |
+| `dummy-variable-rgx` | Ruff's default | Names of the variables that are unused on purpose. |
+| `frameworks`         | all apply | Frameworks whose built-in rules apply. |
+| `rules`              | `error`, except `unresolved-import` | Whether the findings of each rule are errors, warnings or ignored. |
+| `output-format`      | `"concise"` | How the findings are printed. |
+| `show-transitive`    | `false` | Also print what only other unused definitions reach. |
+| `overrides`          | `[]` | Options for some of the definitions, see [Overrides](#overrides). |
 
 ### `used-names`
 
@@ -179,7 +179,7 @@ By default, only the top of each unused chain is printed: a definition that only
 definitions call, read or contain is left out. Definitions that only reach each other, such as two
 functions that call each other, are all printed. Set it to print every finding, as
 [Ruff's `show-fixes`](https://docs.astral.sh/ruff/settings/#show-fixes) prints every fix. The exit code
-is the same either way.
+is the same either way, while every rule has its default level.
 
 ```toml
 [tool.unref]
