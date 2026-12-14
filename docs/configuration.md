@@ -114,8 +114,8 @@ Defaults to the first of these that exists, in this order:
 
 This is the order of ty, with the fifth added.
 
-A package that a base class is imported from and that is not found there is listed in a warning, as a
-member that overrides one of that class may then be reported as unused.
+A package that a class inherits from and that is not found there is listed in a warning, as the results
+may then be wrong.
 
 ### `dummy-variable-rgx`
 

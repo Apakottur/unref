@@ -192,11 +192,11 @@ def test_python_on_path(tmp_path: Path) -> None:
     assert result.stdout == _WITH_ENVIRONMENT
 
 
-def _missing(packages: str, environment: str) -> str:
+def _missing(packages: str) -> str:
     """The warning of the packages of base classes that are not found."""
     return (
-        f"Warning: Base classes are imported from packages that are not found: {packages}. A member that overrides "
-        f"one of theirs may be reported as unused. The packages are {environment}.\n"
+        f"Warning: The following packages were not found in the Python environment: {packages}. Classes that "
+        "inherit from them may get wrong results.\n"
     )
 
 
@@ -209,7 +209,7 @@ def test_missing_packages(tmp_path: Path) -> None:
 
     assert result.exit_code == 1
     assert result.stdout == _WITH_ENVIRONMENT
-    assert result.stderr == _missing("flask", f"not in the Python environment {environment}")
+    assert result.stderr == _missing("flask")
 
 
 def test_missing_packages_without_environment(tmp_path: Path) -> None:
@@ -224,7 +224,7 @@ def test_missing_packages_without_environment(tmp_path: Path) -> None:
     )
 
     assert result.stdout == _WITHOUT_ENVIRONMENT
-    assert result.stderr == _missing("editable_module, flask, project_only", "no Python environment is found")
+    assert result.stderr == _missing("editable_module, flask, project_only")
 
 
 def test_no_missing_packages(tmp_path: Path) -> None:
