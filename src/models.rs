@@ -80,7 +80,7 @@ pub(crate) enum Rule {
     RevealedUsage,
     InvalidSyntax,
     IoError,
-    UnresolvedImport,
+    ImportNotFound,
 }
 
 impl Rule {
@@ -97,7 +97,7 @@ impl Rule {
         Rule::RevealedUsage,
         Rule::InvalidSyntax,
         Rule::IoError,
-        Rule::UnresolvedImport,
+        Rule::ImportNotFound,
     ];
 
     /// The code of the rule, such as `unused-function`.
@@ -114,7 +114,7 @@ impl Rule {
             Rule::RevealedUsage => "revealed-usage",
             Rule::InvalidSyntax => "invalid-syntax",
             Rule::IoError => "io-error",
-            Rule::UnresolvedImport => "unresolved-import",
+            Rule::ImportNotFound => "import-not-found",
         }
     }
 
@@ -132,7 +132,7 @@ impl Rule {
     /// The level of the rule when the `rules` option does not set it.
     pub(crate) fn default_level(self) -> Level {
         match self {
-            Rule::UnresolvedImport => Level::Warn,
+            Rule::ImportNotFound => Level::Warn,
             _ => Level::Error,
         }
     }

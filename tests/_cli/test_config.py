@@ -130,7 +130,7 @@ _OVERRIDE_WRONG_TYPE = "Option '{option}' in an override in the configuration fi
             "rules-unknown",
             '[rules]\nunused-import = "ignore"',
             "Option 'rules' in the configuration file {config} has an unknown rule 'unused-import', "
-            "expected one of 'ignore-comment-unknown-rule', 'invalid-ignore-comment', ",
+            "expected one of 'ignore-comment-unknown-rule', 'import-not-found', ",
             partial=True,
         ),
         _invalid(

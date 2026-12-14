@@ -136,7 +136,7 @@ Without it, the environment is the first of these that exists, in this order:
 This is the order of ty, with the fifth added.
 
 A package that a class inherits from and that is not found there is listed in a warning, as the results
-may then be wrong. The [`unresolved-import`](rules.md#unresolved-import) rule makes it an error.
+may then be wrong. The [`import-not-found`](rules.md#import-not-found) rule makes it an error.
 
 ### `dummy-variable-rgx`
 
@@ -187,7 +187,7 @@ The level of each [rule](rules.md#what-is-reported), by its code.
 
 ```toml
 [tool.unref.rules]
-unresolved-import = "error"
+import-not-found = "error"
 unused-variable = "warn"
 unused-ignore-comment = "ignore"
 ```

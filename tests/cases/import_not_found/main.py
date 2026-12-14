@@ -8,7 +8,7 @@ class Reported(not_installed.Base):
 
 
 # An ignore comment at the class leaves the package out, and is not reported as unused.
-class Ignored(also_not_installed.Base):  # unref: ignore[unresolved-import]
+class Ignored(also_not_installed.Base):  # unref: ignore[import-not-found]
     pass
 
 

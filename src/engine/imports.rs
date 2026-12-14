@@ -267,7 +267,7 @@ pub(super) fn missing_packages(
             path.to_path_buf(),
             line,
             column,
-            Rule::UnresolvedImport,
+            Rule::ImportNotFound,
             package,
         ));
     }

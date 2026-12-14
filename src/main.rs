@@ -240,7 +240,7 @@ fn main() -> ExitCode {
             continue;
         }
         // The packages that are not found are one warning, after the findings.
-        if finding.code == Rule::UnresolvedImport && level == Level::Warn {
+        if finding.code == Rule::ImportNotFound && level == Level::Warn {
             missing.push(finding.name.as_str());
             continue;
         }

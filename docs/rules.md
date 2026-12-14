@@ -150,7 +150,7 @@ Default level: `error`
 
 Reports a file or directory that cannot be read, such as a given path that does not exist.
 
-### `unresolved-import`
+### `import-not-found`
 
 Default level: `warn`
 
@@ -169,7 +169,7 @@ the first class that inherits from it.
 from rich.prompt import PromptBase
 
 
-class Ask(PromptBase):  # unresolved-import 'rich'
+class Ask(PromptBase):  # import-not-found 'rich'
     ...
 ```
 

@@ -79,7 +79,7 @@ the package is not installed there, or `unref` found another environment:
 - If the environment is not the `.venv` of the project root, give it with the
   [`python`](configuration.md#python) option. A pre-commit or prek hook runs in an environment of its
   own, and reads the packages of the project from there.
-- For a package that cannot be installed, add `# unref: ignore[unresolved-import]` to the line of the
+- For a package that cannot be installed, add `# unref: ignore[import-not-found]` to the line of the
   class.
 
-The [`unresolved-import`](rules.md#unresolved-import) rule can also be an error, or ignored.
+The [`import-not-found`](rules.md#import-not-found) rule can also be an error, or ignored.
