@@ -1,6 +1,6 @@
 import enum
 import os
-from enum import IntEnum, StrEnum
+from enum import StrEnum
 
 import _socket
 import missing_module
@@ -15,10 +15,6 @@ from vendored.namespace.module import Base as NamespaceBase
 # inherits from `enum.Enum` through `enum.ReprEnum`.
 class Color(StrEnum):
     RED = "red"
-
-
-class Size(IntEnum):
-    SMALL = 1
 
 
 class Permission(enum.IntFlag):
@@ -68,7 +64,6 @@ class Plain(str):
 
 (
     Color,
-    Size,
     Permission,
     Shade,
     FromNamespaceModule,

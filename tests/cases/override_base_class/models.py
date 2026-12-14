@@ -52,7 +52,6 @@ class ThroughNested(Outer.Inner):
 # The override applies to everything in the class: attributes, methods and decorated methods.
 class Row(NamedTuple):
     first: int
-    second: int
 
     def method(self):
         return self

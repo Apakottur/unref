@@ -6,9 +6,6 @@ from django.core.management.commands import runserver
 class Command(runserver.Command):
     help = "Runs the server"
 
-    def add_arguments(self, parser):
-        super().add_arguments(parser)
-
     def handle(self, *args, **options):
         super().handle(*args, **options)
 

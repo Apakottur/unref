@@ -17,7 +17,7 @@ use super::{Call, Context, Rules, Settings};
 
 /// SQLAlchemy's names are matched anywhere under `sqlalchemy`, by their end from a dot, as it gives
 /// most of them out from several modules, such as `sqlalchemy.Column` and `sqlalchemy.schema.Column`.
-const SQLALCHEMY: &str = "sqlalchemy";
+pub(super) const SQLALCHEMY: &str = "sqlalchemy";
 /// The base classes of declarative models, and of classes of typed columns.
 const SQLALCHEMY_BASES: Dotted = Dotted::Ends(
     SQLALCHEMY,
@@ -35,11 +35,11 @@ const SQLALCHEMY_BASE_DECORATORS: Dotted = Dotted::Ends(SQLALCHEMY, &[".as_decla
 const SQLALCHEMY_REGISTRIES: Dotted = Dotted::Ends(SQLALCHEMY, &[".registry"]);
 const SQLALCHEMY_REGISTRY_DECORATORS: [&str; 2] = ["mapped", "mapped_as_dataclass"];
 /// The annotations and constructs of mapped attributes.
-const SQLALCHEMY_ANNOTATIONS: Dotted = Dotted::Ends(
+pub(super) const SQLALCHEMY_ANNOTATIONS: Dotted = Dotted::Ends(
     SQLALCHEMY,
     &[".Mapped", ".WriteOnlyMapped", ".DynamicMapped", ".Named"],
 );
-const SQLALCHEMY_CONSTRUCTS: Dotted = Dotted::Ends(
+pub(super) const SQLALCHEMY_CONSTRUCTS: Dotted = Dotted::Ends(
     SQLALCHEMY,
     &[
         ".Column",
@@ -54,7 +54,7 @@ const SQLALCHEMY_CONSTRUCTS: Dotted = Dotted::Ends(
     ],
 );
 /// The decorators that register a function with SQLAlchemy.
-const SQLALCHEMY_DECORATORS: Dotted = Dotted::Ends(
+pub(super) const SQLALCHEMY_DECORATORS: Dotted = Dotted::Ends(
     SQLALCHEMY,
     &[
         ".compiles",
@@ -130,7 +130,7 @@ impl Rules for Sqlalchemy {
                 self.made.insert(context.dotted_name(*module, name));
             }
         }
-        self.mapped_classes = mapped_classes(context, &self.classes, &self.made);
+        self.mapped_classes = mapped_classes(context, &self.classes, &SQLALCHEMY_BASES, &self.made);
     }
 
     fn decorators(&self) -> &'static [Decorators] {
@@ -156,25 +156,25 @@ impl Rules for Sqlalchemy {
     }
 }
 
-/// Get the dotted names of the declarative models of SQLAlchemy, and of the classes that they inherit
-/// from, given the classes of the project and the base classes that it makes.
-fn mapped_classes(
+/// Get the dotted names of the declarative models, the classes that inherit from one of some base
+/// classes outside the project or from a base class that the project makes, and of the classes that
+/// they inherit from, given the classes of the project.
+pub(super) fn mapped_classes(
     context: &Context,
     classes: &[(usize, String)],
+    bases: &Dotted,
     made: &FxHashSet<String>,
 ) -> FxHashSet<String> {
-    // A variable that a class inherits from in its own module is among its base classes by its name
-    // alone.
+    // A base class that the project makes in the module of a class, or an attribute of a variable of
+    // it, such as `db.Model`, is among the base classes of the class as it is written.
     let mut models = made.clone();
     for (module, name) in classes {
         let ancestors = context.hierarchy.ancestors(*module, name);
-        let local = ancestors
-            .iter()
-            .filter(|ancestor| !ancestor.contains('.'))
-            .map(|ancestor| context.dotted_name(*module, ancestor));
-        let inherits_made = ancestors.iter().any(|ancestor| made.contains(ancestor))
-            || local.into_iter().any(|ancestor| made.contains(&ancestor));
-        if SQLALCHEMY_BASES.matches(&ancestors) || inherits_made {
+        let inherits_made = !made.is_empty()
+            && ancestors.iter().any(|ancestor| {
+                made.contains(ancestor) || made.contains(&context.dotted_name(*module, ancestor))
+            });
+        if bases.matches(&ancestors) || inherits_made {
             models.insert(context.dotted_name(*module, name));
         }
     }

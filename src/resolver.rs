@@ -1,11 +1,9 @@
 //! What a name stands for, as it is written in a module of a project, through the imports of the
 //! modules of the project and of the modules outside it.
 
-use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, RwLock};
 
 use ruff_python_stdlib::builtins::is_python_builtin;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -15,12 +13,13 @@ use crate::external::ExternalModules;
 use crate::modules::ModuleName;
 use crate::references::Binding;
 use crate::symbols::ModuleSymbols;
+use crate::sync::{Memo, lock, read, write};
 
 /// The most parts of a dotted name that is followed, far more than a name in real code has.
 const MAX_PARTS: usize = 32;
 
 /// A set of dotted names that is cached and shared.
-pub(crate) type Names = Rc<FxHashSet<String>>;
+pub(crate) type Names = Arc<FxHashSet<String>>;
 
 /// The name resolver of a project: what a name, as it is written in a module, stands for.
 ///
@@ -35,13 +34,15 @@ pub(crate) type Names = Rc<FxHashSet<String>>;
 /// and the modules outside the project that are read are added after them.
 pub(crate) struct Resolver {
     project_count: usize,
-    modules: RefCell<Vec<Arc<ModuleSymbols>>>,
-    by_path: RefCell<FxHashMap<PathBuf, usize>>,
+    modules: RwLock<Vec<Arc<ModuleSymbols>>>,
+    by_path: Mutex<FxHashMap<PathBuf, usize>>,
     files_by_name: FxHashMap<String, Vec<usize>>,
-    external: RefCell<ExternalModules>,
-    project_aliases: RefCell<FxHashMap<String, Names>>,
-    star_imported: RefCell<FxHashMap<String, Rc<StarImport>>>,
-    located: RefCell<FxHashMap<String, Located>>,
+    external: Mutex<ExternalModules>,
+    project_aliases: Memo<String, Names>,
+    star_imported: Memo<String, Arc<StarImport>>,
+    located: Memo<String, Located>,
+    /// Whether each top-level name is found where the modules of the project are imported from.
+    in_project_directories: Memo<String, bool>,
 }
 
 /// What names stand for, as they are followed: the dotted names on the way, and the classes and
@@ -70,7 +71,7 @@ struct StarImport {
 }
 
 /// The modules that a dotted name is in, each with the rest of the name in the module.
-type Located = Rc<[(usize, String)]>;
+type Located = Arc<[(usize, String)]>;
 
 impl Resolver {
     /// Make the resolver from the symbols of each module of the project, by the index of its file, the
@@ -87,19 +88,20 @@ impl Resolver {
             .collect();
         Self {
             project_count: modules.len(),
-            modules: RefCell::new(modules),
-            by_path: RefCell::new(by_path),
+            modules: RwLock::new(modules),
+            by_path: Mutex::new(by_path),
             files_by_name,
-            external: RefCell::new(external),
-            project_aliases: RefCell::default(),
-            star_imported: RefCell::default(),
-            located: RefCell::default(),
+            external: Mutex::new(external),
+            project_aliases: Memo::default(),
+            star_imported: Memo::default(),
+            located: Memo::default(),
+            in_project_directories: Memo::default(),
         }
     }
 
     /// Get the symbols of a module, of the project or outside it, by its index.
     pub(crate) fn module(&self, index: usize) -> Arc<ModuleSymbols> {
-        self.modules.borrow()[index].clone()
+        read(&self.modules)[index].clone()
     }
 
     /// Tell whether a module, by its index, is a module of the project.
@@ -112,18 +114,16 @@ impl Resolver {
     /// a name that no module of the project holds, such as `os.path.join`, as reading the sources of
     /// the modules outside the project for each such name takes time.
     pub(crate) fn project_aliases(&self, name: &str) -> Names {
-        if let Some(found) = self.project_aliases.borrow().get(name) {
-            return found.clone();
+        if let Some(found) = self.project_aliases.get(name) {
+            return found;
         }
         let mut trace = Trace {
             within_project: true,
             ..Trace::default()
         };
         self.trace(name.to_string(), &mut trace);
-        let found = Rc::new(trace.names);
-        self.project_aliases
-            .borrow_mut()
-            .insert(name.to_string(), found.clone());
+        let found = Arc::new(trace.names);
+        self.project_aliases.insert(name.to_string(), found.clone());
         found
     }
 
@@ -297,9 +297,9 @@ impl Resolver {
     ///
     /// The star imports of a package often import the package back, so they are followed through
     /// their cycles once for each name, rather than once for each class that reads the name.
-    fn star_imported(&self, name: &str) -> Rc<StarImport> {
-        if let Some(found) = self.star_imported.borrow().get(name) {
-            return found.clone();
+    fn star_imported(&self, name: &str) -> Arc<StarImport> {
+        if let Some(found) = self.star_imported.get(name) {
+            return found;
         }
 
         // The name that each name is first star imported by, which is on the shortest way to it. The
@@ -358,10 +358,8 @@ impl Resolver {
             }
         }
 
-        let found = Rc::new(StarImport { names, sources });
-        self.star_imported
-            .borrow_mut()
-            .insert(name.to_string(), found.clone());
+        let found = Arc::new(StarImport { names, sources });
+        self.star_imported.insert(name.to_string(), found.clone());
         found
     }
 
@@ -375,12 +373,9 @@ impl Resolver {
         let Some((module, last)) = name.rsplit_once('.') else {
             return Vec::new();
         };
-        let cached = self.located.borrow().get(module).cloned();
-        let located = cached.unwrap_or_else(|| {
+        let located = self.located.get(module).unwrap_or_else(|| {
             let located: Located = self.locate_module(module).into();
-            self.located
-                .borrow_mut()
-                .insert(module.to_string(), located.clone());
+            self.located.insert(module.to_string(), located.clone());
             located
         });
         located
@@ -403,7 +398,7 @@ impl Resolver {
             }
         }
         for (module, rest) in starts {
-            if self.external.borrow_mut().exists(&module) {
+            if lock(&self.external).exists(&module) {
                 return self
                     .read_external(&module)
                     .into_iter()
@@ -421,23 +416,41 @@ impl Resolver {
             .any(|(index, _)| self.files_by_name.contains_key(&name[..index]))
     }
 
+    /// Tell whether a dotted name can stand for a name of the project without the sources of the
+    /// modules outside it being read: whether a module of the project holds it, or its first part is
+    /// found where the modules of the project are imported from.
+    pub(crate) fn may_hold(&self, name: &str) -> bool {
+        self.holds(name)
+            || name.split_once('.').is_some_and(|(first, _)| {
+                self.in_project_directories.get(first).unwrap_or_else(|| {
+                    let found = lock(&self.external).in_project_directories(first);
+                    self.in_project_directories.insert(first.to_string(), found);
+                    found
+                })
+            })
+    }
+
     /// Tell whether a module is found, in the project or outside it.
     pub(crate) fn exists(&self, name: &str) -> bool {
-        self.files_by_name.contains_key(name) || self.external.borrow_mut().exists(name)
+        self.files_by_name.contains_key(name) || lock(&self.external).exists(name)
     }
 
     /// Get the module that is imported from outside the project by its name, and add its symbols to
     /// those of the project.
     fn read_external(&self, name: &str) -> Option<usize> {
-        let external = self.external.borrow_mut().get(name)?;
+        // The source is read without the lock, so that threads read different modules at once.
+        let module = lock(&self.external).module(name);
+        let external = module.symbols(name)?;
         let path = external.path.to_path_buf();
-        if let Some(&index) = self.by_path.borrow().get(&path) {
+        // Held from the look to the push, so that two threads that read a module at once add it once.
+        let mut by_path = lock(&self.by_path);
+        if let Some(&index) = by_path.get(&path) {
             return Some(index);
         }
-        let mut modules = self.modules.borrow_mut();
+        let mut modules = write(&self.modules);
         modules.push(external);
         let index = modules.len() - 1;
-        self.by_path.borrow_mut().insert(path, index);
+        by_path.insert(path, index);
         Some(index)
     }
 }

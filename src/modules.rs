@@ -2,6 +2,8 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use crate::sync::Memo;
+
 const INIT: &str = "__init__.py";
 
 /// The name that a Python file is imported by.
@@ -70,6 +72,35 @@ fn resolve_relative(
     Some(package.join("."))
 }
 
+/// What is known of the directories of a project, which every file of a directory asks alike: where a
+/// directory leads, after its links, and whether it has an `__init__.py`.
+#[derive(Default)]
+pub(crate) struct Directories {
+    resolved: Memo<PathBuf, PathBuf>,
+    packages: Memo<PathBuf, bool>,
+}
+
+impl Directories {
+    /// Resolve a directory, as `resolve` does.
+    fn resolve(&self, directory: &Path) -> PathBuf {
+        self.resolved.get(directory).unwrap_or_else(|| {
+            let resolved = resolve(directory);
+            self.resolved
+                .insert(directory.to_path_buf(), resolved.clone());
+            resolved
+        })
+    }
+
+    /// Check whether a directory has an `__init__.py`.
+    fn is_package(&self, directory: &Path) -> bool {
+        self.packages.get(directory).unwrap_or_else(|| {
+            let is_package = directory.join(INIT).is_file();
+            self.packages.insert(directory.to_path_buf(), is_package);
+            is_package
+        })
+    }
+}
+
 /// Get the name that a Python file is imported by.
 ///
 /// The name is made of the file and of the directories above it that are packages. A directory is a
@@ -79,10 +110,10 @@ fn resolve_relative(
 ///
 /// `roots` are the directories given to the check, resolved. A namespace package is only looked for
 /// under them, so that a package outside the project does not pull directories in.
-pub(crate) fn module_name(path: &Path, roots: &[PathBuf]) -> ModuleName {
+pub(crate) fn module_name(path: &Path, roots: &[PathBuf], directories: &Directories) -> ModuleName {
     // A link to a file is imported by its own name, so only the directory above it is resolved.
     let path = match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => resolve(parent).join(name),
+        (Some(parent), Some(name)) => directories.resolve(parent).join(name),
         _ => resolve(path),
     };
     let is_package = path.file_name().is_some_and(|name| name == INIT);
@@ -95,11 +126,11 @@ pub(crate) fn module_name(path: &Path, roots: &[PathBuf]) -> ModuleName {
     let mut below_is_package = false;
     let mut directory = path.parent();
     while let Some(current) = directory {
-        let is_regular_package = current.join(INIT).is_file();
+        let is_regular_package = directories.is_package(current);
         if !is_regular_package && below_is_package && inner.is_none() {
             inner = Some(parts.iter().rev().cloned().collect::<Vec<_>>().join("."));
         }
-        if !(is_regular_package || is_namespace_package(current, roots)) {
+        if !(is_regular_package || is_namespace_package(current, roots, directories)) {
             break;
         }
         let Some(name) = current.file_name() else {
@@ -122,23 +153,24 @@ pub(crate) fn module_name(path: &Path, roots: &[PathBuf]) -> ModuleName {
 
 /// Check whether a directory without an `__init__.py` is a namespace package of the project, which is
 /// to say that it is below a package with one, both under one of the given directories.
-fn is_namespace_package(directory: &Path, roots: &[PathBuf]) -> bool {
+fn is_namespace_package(directory: &Path, roots: &[PathBuf], directories: &Directories) -> bool {
     roots.iter().any(|root| {
         directory.starts_with(root)
             && directory
                 .ancestors()
                 .skip(1)
                 .take_while(|ancestor| ancestor.starts_with(root))
-                .any(|ancestor| ancestor.join(INIT).is_file())
+                .any(|ancestor| directories.is_package(ancestor))
     })
 }
 
 /// Get the directory on the import path that a Python file is imported from: the directory that holds
-/// the first package of the name, or the directory of the file if it is not in a package.
-pub(crate) fn import_root(path: &Path, name: &ModuleName) -> PathBuf {
+/// the first package of the name, or the directory of the file if it is not in a package. The file is
+/// given resolved.
+pub(crate) fn import_root(source: &Path, name: &ModuleName) -> PathBuf {
     let depth = name.name.matches('.').count() + usize::from(name.is_package);
-    let path = resolve(path);
-    path.ancestors()
+    source
+        .ancestors()
         .nth(depth + 1)
         .unwrap_or(Path::new("/"))
         .to_path_buf()
@@ -152,8 +184,7 @@ pub(crate) fn import_root(path: &Path, name: &ModuleName) -> PathBuf {
 ///
 /// Returns None for a file that is imported from the root itself, outside it, or through a directory
 /// whose name is not an identifier.
-pub(crate) fn root_name(path: &Path, name: &ModuleName, root: &Path) -> Option<String> {
-    let import_root = import_root(path, name);
+pub(crate) fn root_name(import_root: &Path, name: &ModuleName, root: &Path) -> Option<String> {
     let directories = import_root.strip_prefix(root).ok()?;
     let mut parts = Vec::new();
     for component in directories.components() {

@@ -10,6 +10,8 @@ mod scopes;
 mod type_strings;
 mod types;
 
+use std::sync::Arc;
+
 use ruff_python_ast::visitor::{
     Visitor, walk_except_handler, walk_expr, walk_pattern, walk_stmt, walk_type_param,
     walk_with_item,
@@ -29,8 +31,8 @@ use reads::attribute_chain;
 use scopes::{Scope, ScopeKind, Target};
 
 pub(crate) use types::{
-    Binding, Bindings, ClassString, ConfigObject, Hints, Implementer, Import, ImportedRead, Index,
-    ModulePattern, NAME_GAP, Owner, Read, Receiver, References, WholeRead,
+    Binding, Bindings, ClassString, ConfigObject, FileReads, Hints, Implementer, Import,
+    ImportedRead, Index, ModulePattern, NAME_GAP, Owner, Read, Receiver, References, WholeRead,
 };
 
 /// Find what a Python module defines and refers to.
@@ -42,13 +44,18 @@ pub(crate) use types::{
 /// The definitions are the functions, classes, methods, variables and attributes of the module. Local
 /// variables and imports are left out.
 ///
+/// `symbols_only` leaves out the reads of names and attributes, for a module outside the project,
+/// whose definitions and imports are kept but whose code is not checked.
+///
 /// Returns the definitions, in the order of the file, the references, and the hints for frameworks.
 pub(crate) fn walk_module(
     module: &ast::ModModule,
     positions: &SourcePositions,
+    symbols_only: bool,
 ) -> (Vec<Definition>, References, Hints) {
     let mut walker = Walker {
         positions,
+        symbols_only,
         definitions: Vec::new(),
         classes: FxHashMap::default(),
         references: References::default(),
@@ -66,7 +73,7 @@ pub(crate) fn walk_module(
     walker.visit_body(&module.body);
     // What reaches the module is read from the module itself, or from what it imports.
     walker.close(0, &FxHashSet::default(), Target::Module);
-    walker.references.bindings = std::mem::take(&mut walker.scopes[0].imports);
+    walker.references.bindings = Arc::new(std::mem::take(&mut walker.scopes[0].imports));
     for scope in &mut walker.scopes {
         if let Some(function) = scope.function
             && scope.kind == ScopeKind::Function
@@ -80,6 +87,7 @@ pub(crate) fn walk_module(
                 .extend(std::mem::take(&mut scope.imports));
         }
     }
+    walker.definitions.shrink_to_fit();
     (walker.definitions, walker.references, walker.hints)
 }
 
@@ -87,6 +95,8 @@ pub(crate) fn walk_module(
 struct Walker<'p, 'a> {
     /// The positions in the source of the module.
     positions: &'p SourcePositions<'a>,
+    /// Whether the reads of names and attributes are left out, as for `walk_module`.
+    symbols_only: bool,
     /// The definitions to add to.
     definitions: Vec<Definition>,
     /// The classes found so far, by their name in the module, each the first class of that name.

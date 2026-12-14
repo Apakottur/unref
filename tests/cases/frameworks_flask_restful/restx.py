@@ -17,9 +17,6 @@ class Todo(Resource):
     def get(self, todo_id):
         return {}
 
-    def put(self, todo_id):
-        return {}
-
     def format(self):  # expect: 9 [unused-method]
         return None
 

@@ -1,11 +1,15 @@
 //! What the code of each owner of a project uses: the names, attributes, keys and objects it reads.
 
+use std::sync::Arc;
+
+use rayon::prelude::*;
 use ruff_python_ast::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::definitions::property_name;
-use crate::references::{Owner, Receiver, WholeRead};
+use crate::references::{FileReads, Owner, Receiver, WholeRead};
 use crate::resolver::{Resolver, imported_name, join};
+use crate::sync::Memo;
 
 use super::{Classes, CodeId, DefinitionId, Project, is_external, is_external_import};
 
@@ -63,6 +67,12 @@ impl AllUses {
         &mut self.uses[*slot as usize]
     }
 
+    /// Set the uses of a code that has none yet.
+    fn insert(&mut self, code: CodeId, uses: Uses) {
+        self.slots[code] = u32::try_from(self.uses.len()).expect("fewer codes than u32::MAX");
+        self.uses.push(uses);
+    }
+
     /// Get the modules that any code passes on as objects.
     pub(super) fn escaped_modules(&self) -> FxHashSet<usize> {
         self.uses
@@ -78,6 +88,27 @@ impl AllUses {
     }
 }
 
+/// The objects that an imported name stands for, as `imported_objects` finds them, shared.
+type Objects = Arc<[(usize, Vec<Name>)]>;
+
+/// What the codes of one file use, in the order that each first uses something.
+#[derive(Default)]
+struct FileUses {
+    positions: FxHashMap<CodeId, usize>,
+    uses: Vec<(CodeId, Uses)>,
+}
+
+impl FileUses {
+    /// Get the uses of a code, to add to them.
+    fn entry(&mut self, code: CodeId) -> &mut Uses {
+        let position = *self.positions.entry(code).or_insert_with(|| {
+            self.uses.push((code, Uses::default()));
+            self.uses.len() - 1
+        });
+        &mut self.uses[position].1
+    }
+}
+
 /// Find what the code of each owner uses.
 ///
 /// A plain name refers to the module that it is read in, and an imported name to the module that it
@@ -90,9 +121,9 @@ impl AllUses {
 pub(super) fn find_uses(
     project: &Project,
     classes: &Classes,
+    reads: Vec<FileReads>,
     framework_reads: &[(usize, Owner, String)],
 ) -> AllUses {
-    let mut uses = AllUses::new(project.files.len() + project.definitions.len());
     let resolver = classes.hierarchy.resolver();
     // The names of the TypedDicts, so that a value that cannot be one is not resolved.
     let mut typed_dict_names: FxHashSet<&str> = classes
@@ -113,12 +144,28 @@ pub(super) fn find_uses(
         .collect();
     typed_dict_names.extend(aliases);
     let returns = Returns::new(project, &typed_dict_names);
-    let mut whole_reads = WholeReads::default();
-    let mut star_imported_names: FxHashMap<usize, Vec<(usize, Name)>> = FxHashMap::default();
-    for (file, file_facts) in project.facts.iter().enumerate() {
-        let references = &file_facts.references;
+    let star_imported_names: Memo<usize, Arc<Vec<(usize, Name)>>> = Memo::default();
+    let imported_cache: Memo<String, Objects> = Memo::default();
+    // An object is only read for the members of an enum, so the others, which are most, are not kept.
+    let mut enum_names: FxHashMap<usize, FxHashSet<&str>> = FxHashMap::default();
+    for (class, _) in classes.enums() {
+        enum_names
+            .entry(project.definition_files[class])
+            .or_default()
+            .insert(project.definitions[class].qualified_name.as_str());
+    }
+    let reads_enum = |file: usize, parts: &[Name]| {
+        enum_names.get(&file).is_some_and(|names| {
+            (1..=parts.len()).any(|index| names.contains(parts[..index].join(".").as_str()))
+        })
+    };
+    // Each file is read on its own, and its uses are those of its own codes.
+    let file_uses = |(file, reads): (usize, FileReads)| -> Vec<(CodeId, Uses)> {
+        let mut uses = FileUses::default();
+        let mut whole_reads = WholeReads::default();
+        let references = &project.facts[file].references;
         let module = &project.names[file].name;
-        for read in &references.reads {
+        for read in &reads.reads {
             let owner_uses = uses.entry(project.code(file, read.owner));
             owner_uses.names.insert((file, read.root.clone()));
             let mut parts = vec![read.root.clone()];
@@ -128,12 +175,12 @@ pub(super) fn find_uses(
             for (index, attribute) in read.attributes.iter().chain(&read.called).enumerate() {
                 owner_uses.add_member_of(classes, module, &parts[..=index], attribute);
             }
-            if read.reads_object {
+            if read.reads_object && reads_enum(file, &parts) {
                 owner_uses.objects.insert((file, parts));
             }
         }
 
-        for read in &references.imported_reads {
+        for read in &reads.imported_reads {
             let owner_uses = uses.entry(project.code(file, read.owner));
             let Some(imported) = imported_name(&project.names[file], &read.binding) else {
                 owner_uses
@@ -151,14 +198,25 @@ pub(super) fn find_uses(
             }
             // The import alone does not use the name: a read of it does, in each module that it is
             // imported through.
-            let objects = imported_objects(project, resolver, &parts.join("."));
+            // Many files read the same imported names, so what each stands for is found once.
+            let dotted = parts.join(".");
+            let objects = imported_cache.get(dotted.as_str()).unwrap_or_else(|| {
+                let objects: Objects = imported_objects(project, resolver, &dotted)
+                    .into_iter()
+                    .collect();
+                imported_cache.insert(dotted.clone(), objects.clone());
+                objects
+            });
             owner_uses.names.extend(
                 objects
                     .iter()
                     .map(|(file, parts)| (*file, parts[0].clone())),
             );
             if read.reads_object {
-                owner_uses.objects.extend(objects);
+                let enums = objects
+                    .iter()
+                    .filter(|(file, parts)| reads_enum(*file, parts));
+                owner_uses.objects.extend(enums.cloned());
             }
             if let Some(called) = &read.called {
                 owner_uses.add_member_of(classes, "", &parts, called);
@@ -167,13 +225,11 @@ pub(super) fn find_uses(
                 continue;
             }
             // What follows the last name that a module of the project holds is read from an object.
-            let first_of_object = (1..parts.len())
-                .filter(|&index| {
-                    project
-                        .files_by_name
-                        .contains_key(&parts[..index].join("."))
-                })
-                .map(|index| index + 1)
+            let first_of_object = dotted
+                .match_indices('.')
+                .enumerate()
+                .filter(|(_, (end, _))| project.files_by_name.contains_key(&dotted[..*end]))
+                .map(|(index, _)| index + 2)
                 .chain([parts.len() - read.attributes.len()])
                 .max()
                 .unwrap_or(0);
@@ -190,18 +246,20 @@ pub(super) fn find_uses(
                 let owner_uses = uses.entry(project.code(file, import.owner));
                 if import.name == "*" {
                     owner_uses.stars.insert(imported);
-                    let names = star_imported_names
-                        .entry(imported)
-                        .or_insert_with(|| imported_public_names(project, resolver, imported));
+                    let names = star_imported_names.get(&imported).unwrap_or_else(|| {
+                        let names = Arc::new(imported_public_names(project, resolver, imported));
+                        star_imported_names.insert(imported, names.clone());
+                        names
+                    });
                     owner_uses.names.extend(names.iter().cloned());
                 }
             }
         }
 
-        for owner in &references.passed_self {
+        for owner in &reads.passed_self {
             uses.entry(project.code(file, *owner)).escaped.insert(file);
         }
-        for (owner, pattern) in &references.passed_patterns {
+        for (owner, pattern) in &reads.passed_patterns {
             let mut parts = pattern.parts.clone();
             if let Some(first) = project.names[file].resolve(Some(&parts[0]), pattern.level) {
                 parts[0] = first;
@@ -212,7 +270,7 @@ pub(super) fn find_uses(
                     .extend(matching);
             }
         }
-        for (owner, pattern, name) in &references.pattern_reads {
+        for (owner, pattern, name) in &reads.pattern_reads {
             let mut parts = pattern.parts.clone();
             if let Some(first) = project.names[file].resolve(Some(&parts[0]), pattern.level) {
                 parts[0] = first;
@@ -221,12 +279,12 @@ pub(super) fn find_uses(
                     .insert((parts, name.clone()));
             }
         }
-        for (owner, name) in &references.attributes {
+        for (owner, name) in &reads.attributes {
             uses.entry(project.code(file, *owner))
                 .attributes
                 .insert(name.clone());
         }
-        for (owner, receiver, name) in &references.members {
+        for (owner, receiver, name) in &reads.members {
             let (Receiver::Own(class) | Receiver::Super(class)) = *receiver;
             let is_super = matches!(receiver, Receiver::Super(_));
             let class = project.id(file, class);
@@ -241,12 +299,12 @@ pub(super) fn find_uses(
             uses.entry(project.code(file, *owner))
                 .add_member(found, name);
         }
-        for (owner, name) in &references.keys {
+        for (owner, name) in &reads.keys {
             uses.entry(project.code(file, *owner))
                 .keys
                 .insert(name.clone());
         }
-        for read in &references.whole_reads {
+        for read in &reads.whole_reads {
             let mut fields = whole_read_fields(
                 project,
                 classes,
@@ -288,13 +346,13 @@ pub(super) fn find_uses(
                     .extend(fields);
             }
         }
-        for (owner, index) in &references.local_reads {
+        for (owner, index) in &reads.local_reads {
             uses.entry(project.code(file, *owner))
                 .definitions
                 .insert(project.first_definition[file] + index);
         }
         // The namespace of the module read as a whole reads each of its names.
-        for owner in &references.namespace_reads {
+        for owner in &reads.namespace_reads {
             let names = project
                 .file_definitions(file)
                 .iter()
@@ -303,15 +361,27 @@ pub(super) fn find_uses(
             uses.entry(project.code(file, *owner)).names.extend(names);
         }
         // An object of a function is read by its name in the module, such as an enum in a function.
-        for (owner, index, attributes) in &references.local_objects {
+        for (owner, index, attributes) in &reads.local_objects {
             let definition = &project.definitions[project.first_definition[file] + index];
             let mut parts = vec![Name::new(&definition.qualified_name)];
             parts.extend(attributes.iter().cloned());
-            uses.entry(project.code(file, *owner))
-                .objects
-                .insert((file, parts));
+            if reads_enum(file, &parts) {
+                uses.entry(project.code(file, *owner))
+                    .objects
+                    .insert((file, parts));
+            }
         }
+        uses.uses
+    };
+    let found: Vec<Vec<(CodeId, Uses)>> =
+        reads.into_par_iter().enumerate().map(file_uses).collect();
+    let mut uses = AllUses::new(project.files.len() + project.definitions.len());
+    uses.uses
+        .reserve_exact(found.iter().map(Vec::len).sum::<usize>() + framework_reads.len());
+    for (code, code_uses) in found.into_iter().flatten() {
+        uses.insert(code, code_uses);
     }
+    let mut whole_reads = WholeReads::default();
     // A framework that validates or serializes a TypedDict reads the values of its fields whole too.
     for (file, owner, value) in framework_reads {
         let fields = whole_read_fields(

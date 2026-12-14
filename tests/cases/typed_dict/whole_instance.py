@@ -6,7 +6,6 @@ from typing import Any, TypedDict
 # attribute whole: assigned a call of it in a method, annotated in a method or in the class body.
 class Called(TypedDict):
     backend: str
-    backend_options: dict[str, Any]
 
 
 class Annotated(TypedDict):
@@ -54,7 +53,7 @@ class Client:
         json.dumps(self.infos), {**self.spread}
 
     def __init__(self, parameter: Parameter) -> None:
-        self.called = Called(backend="asyncio", backend_options={})
+        self.called = Called(backend="asyncio")
         self.annotated: Annotated = make()
         self.parameter = parameter
         self.elsewhere = Elsewhere(elsewhere=1)

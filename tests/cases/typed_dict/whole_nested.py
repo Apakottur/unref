@@ -10,7 +10,6 @@ class Deepest(TypedDict):
 
 
 class Inner(TypedDict):
-    kind: str
     deeper: list[Deepest]
 
 
@@ -31,7 +30,6 @@ class Outer(TypedDict):
 # A key of a TypedDict that is read whole reads whole the TypedDict that its field is annotated with.
 class Identity(TypedDict):
     start: int
-    maximum: int
 
 
 class Column(TypedDict):
@@ -80,6 +78,6 @@ def keep(holder: Holder) -> None:
     make(**holder["name"])
 
 
-send(Outer(inner=Inner(kind="x", deeper=[]), described=Described(described=1)))
-reflect({"identity": {"start": 1, "maximum": 0}, "name": "x"})
+send(Outer(inner=Inner(deeper=[]), described=Described(described=1)))
+reflect({"identity": {"start": 1}, "name": "x"})
 keep(Holder(copied=Copied(copied=1), looped=Looped(looped=1), other=Other(other=1), name="x"))

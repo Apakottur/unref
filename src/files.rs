@@ -14,7 +14,7 @@ use crate::definitions::{Definition, Kind};
 use crate::ignores::{IgnoreComment, find_ignore_comments};
 use crate::models::{Finding, Rule};
 use crate::positions::{SourcePositions, to_u32};
-use crate::references::{Binding, Hints, Index, References, walk_module};
+use crate::references::{Binding, FileReads, Hints, Index, References, walk_module};
 use crate::reveals::{RevealComment, find_reveal_comments};
 
 /// The encoding declaration of a module (PEP 263), on one of its first two lines.
@@ -29,6 +29,9 @@ pub(crate) struct FileFacts {
     pub definitions: Vec<Definition>,
     /// What the file refers to.
     pub references: References,
+    /// The reads of the file that only the uses of its code are found from, which are taken once
+    /// they are found.
+    pub reads: FileReads,
     /// What the file reveals that only the rules of frameworks read.
     pub hints: Hints,
     /// The ignore comments of the file that parse.
@@ -40,7 +43,7 @@ pub(crate) struct FileFacts {
     /// The findings about the reveal comments of the file that do not parse.
     pub reveal_findings: Vec<Finding>,
     /// The names that the file gives out from its `__getattr__`, each with the imports of it.
-    pub lazy: FxHashMap<String, Vec<Binding>>,
+    pub lazy: Arc<FxHashMap<String, Vec<Binding>>>,
     /// Whether the file is run as a script: it checks `if __name__ == "__main__":` at its top level.
     pub is_script: bool,
 }
@@ -71,15 +74,17 @@ pub(crate) fn analyze_file(path: &Arc<Path>) -> Result<FileFacts, Finding> {
         syntax_error(line, column, error.error.to_string())
     })?;
 
-    let (definitions, references, hints) = walk_module(parsed.syntax(), &positions);
+    let (definitions, mut references, hints) = walk_module(parsed.syntax(), &positions, false);
+    let reads = references.take_reads();
     let (ignore_comments, ignore_findings) =
         find_ignore_comments(&text, parsed.tokens(), &positions, path);
     let (reveal_comments, reveal_findings) =
         find_reveal_comments(&text, parsed.tokens(), &positions, path);
-    let lazy = lazy_imports(&parsed, &positions, &definitions, &references);
+    let lazy = Arc::new(lazy_imports(&parsed, &positions, &definitions, &references));
     Ok(FileFacts {
         definitions,
         references,
+        reads,
         hints,
         ignore_comments,
         ignore_findings,
@@ -87,6 +92,29 @@ pub(crate) fn analyze_file(path: &Arc<Path>) -> Result<FileFacts, Finding> {
         reveal_findings,
         lazy,
         is_script: is_script(parsed.syntax()),
+    })
+}
+
+/// What a module outside the project defines and imports, which its symbols are made of.
+pub(crate) struct ModuleFacts {
+    pub(crate) definitions: Vec<Definition>,
+    pub(crate) references: References,
+    pub(crate) lazy: Arc<FxHashMap<String, Vec<Binding>>>,
+}
+
+/// Find what a module outside the project defines and imports, or None if it cannot be read or does
+/// not parse. Its reads, hints and comments are not looked for, since its code is not checked.
+pub(crate) fn analyze_symbols(path: &Path) -> Option<ModuleFacts> {
+    let bytes = std::fs::read(path).ok()?;
+    let text = decode_source(&bytes).ok()?;
+    let positions = SourcePositions::new(&text);
+    let parsed = ruff_python_parser::parse_module(&text).ok()?;
+    let (definitions, references, _) = walk_module(parsed.syntax(), &positions, true);
+    let lazy = Arc::new(lazy_imports(&parsed, &positions, &definitions, &references));
+    Some(ModuleFacts {
+        definitions,
+        references,
+        lazy,
     })
 }
 

@@ -24,8 +24,7 @@ const SETTINGS_CALLS: [&str; 3] = ["override_settings", "modify_settings", "conf
 /// object, which the rules of Flask, in `frameworks/flask.rs`, check the instance of.
 const CONFIG_FROM_OBJECT: &str = "from_object";
 /// A hint for frameworks: the options of the classes of Django's admin whose strings name members of
-/// the class or of its model, and the argument of the filters of `django-filter` that names a method
-/// of the filter set, which the rules of Django, in `frameworks/django.rs`, check the class of.
+/// the class or of its model, which the rules of Django, in `frameworks/django.rs`, check the class of.
 const ADMIN_OPTIONS: [&str; 10] = [
     "list_display",
     "list_display_links",
@@ -38,7 +37,14 @@ const ADMIN_OPTIONS: [&str; 10] = [
     "raw_id_fields",
     "autocomplete_fields",
 ];
+/// A hint for frameworks: the argument of a call that names a method of the class that the call is in,
+/// as that of the filters of `django-filter` does, and the last name of a call that names such methods
+/// by its first positional argument or by these arguments, as that of the `Method` field of
+/// Marshmallow does. The rules of Django, in `frameworks/django.rs`, check the class, and those of
+/// Marshmallow, in `frameworks/marshmallow.rs`, the call.
 const METHOD_ARGUMENT: &str = "method";
+const METHOD_FIELD: &str = "Method";
+const METHOD_FIELD_ARGUMENTS: [&str; 2] = ["serialize", "deserialize"];
 /// A hint for frameworks: the class of Pydantic that validates a type given to it, whose TypedDicts the
 /// rules of Pydantic, in `frameworks/pydantic.rs`, read whole.
 const TYPE_ADAPTER: &str = "TypeAdapter";
@@ -53,6 +59,9 @@ impl Walker<'_, '_> {
     /// positional arguments that are string literals, and the pattern of its first argument if it is
     /// a string with values in it, such as an f-string.
     pub(super) fn add_string_call(&mut self, call: &ast::ExprCall) {
+        if self.symbols_only {
+            return;
+        }
         // The last name is checked first, as most calls are of other functions.
         let mut func = &*call.func;
         while let Expr::Call(inner) = func {
@@ -86,6 +95,9 @@ impl Walker<'_, '_> {
 
     /// Add a string literal that is a dotted name, if it is at the top level of the module.
     pub(super) fn add_dotted_string(&mut self, literal: &ast::ExprStringLiteral) {
+        if self.symbols_only {
+            return;
+        }
         if self.owner.is_none() {
             let value = literal.value.to_str();
             if is_dotted_name(value) {
@@ -98,6 +110,9 @@ impl Walker<'_, '_> {
     /// of its keyword arguments, in lists and dictionaries among them, each with its keyword, and its
     /// keyword arguments that are string literals.
     pub(super) fn add_settings_call(&mut self, call: &ast::ExprCall) {
+        if self.symbols_only {
+            return;
+        }
         let last = match &*call.func {
             Expr::Name(name) => name.id.as_str(),
             Expr::Attribute(attribute) => attribute.attr.as_str(),
@@ -131,6 +146,9 @@ impl Walker<'_, '_> {
 
     /// Add a call of `config.from_object`, such as `app.config.from_object(Config)`, with its argument.
     pub(super) fn add_config_object(&mut self, call: &ast::ExprCall) {
+        if self.symbols_only {
+            return;
+        }
         let Expr::Attribute(func) = &*call.func else {
             return;
         };
@@ -160,6 +178,9 @@ impl Walker<'_, '_> {
 
     /// Add a call of `TypeAdapter`, such as `TypeAdapter(Movie)`, with the types of its type.
     pub(super) fn add_type_adapter(&mut self, call: &ast::ExprCall) {
+        if self.symbols_only {
+            return;
+        }
         let last = match &*call.func {
             Expr::Name(name) => name.id.as_str(),
             Expr::Attribute(attribute) => attribute.attr.as_str(),
@@ -183,6 +204,9 @@ impl Walker<'_, '_> {
     /// Add the decorators of a class that can declare the interfaces that it implements or provides,
     /// such as `@implementer(IClock)`.
     pub(super) fn add_interface_decorators(&mut self, class: Index, decorators: &[ast::Decorator]) {
+        if self.symbols_only {
+            return;
+        }
         for decorator in decorators {
             if let Expr::Call(call) = &decorator.expression
                 && let Some((called, interfaces)) = interface_call(call, &INTERFACE_DECORATORS)
@@ -199,6 +223,9 @@ impl Walker<'_, '_> {
     /// Add a call at the top level of the module that can declare the interfaces that a class
     /// implements, such as `classImplements(Clock, IClock)`.
     pub(super) fn add_interface_call(&mut self, call: &ast::ExprCall) {
+        if self.symbols_only {
+            return;
+        }
         if self.owner.is_some() {
             return;
         }
@@ -213,6 +240,9 @@ impl Walker<'_, '_> {
     /// Add a variable that `with` binds to the result of calling a context manager, such as `stack`
     /// in `with ExitStack() as stack`, at the top level of the module or in a function.
     pub(super) fn add_with_call(&mut self, item: &ast::WithItem) {
+        if self.symbols_only {
+            return;
+        }
         if let (Some(Expr::Name(target)), Expr::Call(call)) =
             (item.optional_vars.as_deref(), &item.context_expr)
             && self.scopes[self.binder].kind != ScopeKind::Class
@@ -229,6 +259,9 @@ impl Walker<'_, '_> {
     /// Add a variable that is assigned a list display, such as `handlers = []`, at the top level of
     /// the module or in a function.
     pub(super) fn add_list(&mut self, targets: &[Expr], value: Option<&Expr>) {
+        if self.symbols_only {
+            return;
+        }
         if let ([Expr::Name(target)], Some(Expr::List(_))) = (targets, value)
             && self.scopes[self.binder].kind != ScopeKind::Class
         {
@@ -237,8 +270,11 @@ impl Walker<'_, '_> {
     }
 
     /// Add the strings that an assignment in a class body names members by: those of an option of
-    /// Django's admin, in a tuple, list, set or dict, and the `method` argument of a call.
+    /// Django's admin, in a tuple, list, set or dict, and those that a call names methods by.
     pub(super) fn add_class_strings(&mut self, targets: &[Expr], value: Option<&Expr>) {
+        if self.symbols_only {
+            return;
+        }
         let ([Expr::Name(target)], Some(value)) = (targets, value) else {
             return;
         };
@@ -254,18 +290,47 @@ impl Walker<'_, '_> {
                     .into_iter()
                     .map(|string| (class, ClassString::AdminOption(string))),
             );
-        } else if let Expr::Call(call) = value
-            && let Some(keyword) = call.arguments.find_keyword(METHOD_ARGUMENT)
-            && let Expr::StringLiteral(literal) = &keyword.value
-        {
-            let method = ClassString::Method(literal.value.to_str().to_string());
-            self.hints.class_strings.insert((class, method));
+        }
+        if let Expr::Call(call) = value {
+            self.add_method_strings(class, call);
+        }
+    }
+
+    /// Add the methods that a call names: by its `method` argument, as a filter of `django-filter`
+    /// does, and, for a call whose last name is `Method`, as a `Method` field of Marshmallow, by its
+    /// first positional argument or its `serialize` or `deserialize` argument.
+    fn add_method_strings(&mut self, class: Index, call: &ast::ExprCall) {
+        let arguments = &call.arguments;
+        let is_method_field = match &*call.func {
+            Expr::Name(name) => name.id.as_str() == METHOD_FIELD,
+            Expr::Attribute(attribute) => attribute.attr.as_str() == METHOD_FIELD,
+            _ => false,
+        };
+        let field_keywords: &[&str] = if is_method_field {
+            &METHOD_FIELD_ARGUMENTS
+        } else {
+            &[]
+        };
+        let keywords = std::iter::once(&METHOD_ARGUMENT)
+            .chain(field_keywords)
+            .filter_map(|argument| arguments.find_keyword(argument))
+            .map(|keyword| &keyword.value);
+        let positional = arguments.args.first().filter(|_| is_method_field);
+        for value in positional.into_iter().chain(keywords) {
+            if let Expr::StringLiteral(literal) = value {
+                let called = dotted_name(&call.func, Unwrap::Call).unwrap_or_default();
+                let method = ClassString::Method(called, literal.value.to_str().to_string());
+                self.hints.class_strings.insert((class, method));
+            }
         }
     }
 
     /// Add the values that a call reads as a whole, `f(**value)` and `value.items()`, and those that
     /// it passes to a function, which reads them whole if it is from outside the project.
     pub(super) fn add_whole_reads(&mut self, call: &ast::ExprCall) {
+        if self.symbols_only {
+            return;
+        }
         if let Expr::Attribute(func) = &*call.func
             && WHOLE_METHODS.contains(&func.attr.as_str())
             && call.arguments.is_empty()
@@ -301,6 +366,9 @@ impl Walker<'_, '_> {
     /// Add a read of a value as a whole, by the types that `whole_read_types` gets for it, or for an
     /// attribute of the instance, by those of the attribute once its class is walked.
     pub(super) fn add_whole_read(&mut self, value: &Expr, reader: Option<&str>) {
+        if self.symbols_only {
+            return;
+        }
         let local_import = reader
             .and_then(|reader| self.local_import(reader.split('.').next().unwrap_or(reader)))
             .cloned();
@@ -348,6 +416,9 @@ impl Walker<'_, '_> {
 
     /// Add a value that the function the walker is in returns or yields, if it is the result of a call.
     pub(super) fn add_returned(&mut self, value: &Expr) {
+        if self.symbols_only {
+            return;
+        }
         let calls = self.value_calls(value);
         if let Some(function) = self.owner
             && !calls.is_empty()
@@ -387,6 +458,9 @@ impl Walker<'_, '_> {
 
     /// Add a read of a key, if it is a string literal.
     pub(super) fn add_key(&mut self, key: &Expr) {
+        if self.symbols_only {
+            return;
+        }
         if let Expr::StringLiteral(literal) = key {
             self.references
                 .keys

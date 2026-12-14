@@ -9,7 +9,6 @@ from helpers import make, send
 # one side of a union, is read whole as a value of it is, also through a local variable it is assigned.
 class Card(TypedDict):
     title: str
-    url: str
 
 
 class Spread(TypedDict):
@@ -61,7 +60,7 @@ def render(**kwargs: Any) -> dict[str, Any]:
 
 
 def card() -> Card:
-    return {"title": "t", "url": "u"}
+    return {"title": "t"}
 
 
 def spread() -> Spread:

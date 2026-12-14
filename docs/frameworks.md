@@ -9,43 +9,48 @@ All frameworks are on by default, and each can be turned off in the
 unittest = false
 ```
 
-## `pytest`
+## `alembic`
 
-- Tests, test classes, and setup and teardown functions in test files.
-- Fixtures, `pytest_*` hooks and `pytest_plugins`.
+- Revision identifiers and the `upgrade` and `downgrade` functions of migration scripts.
 
-A project that sets `python_files`, `python_classes` or `python_functions` adds its own names with an
-[override](configuration.md#overrides).
+## `celery`
 
-## `unittest`
+- Tasks, handlers of `Task` subclasses, and signal receivers.
 
-- `TestCase` subclasses with their `test*`, `runTest`, `setUp` and `tearDown` methods.
+## `click`
 
-## `stdlib`
+Covers click, rich-click and asyncclick.
 
-- Methods that the standard library calls by name, such as `visit_*` of `ast.NodeVisitor`, `do_*` of
-  `cmd.Cmd` and `do_GET` of `http.server.BaseHTTPRequestHandler`.
-- Overrides of built-in and C-implemented classes, such as `dict` or `io` streams.
-- Functions registered with decorators such as `atexit.register` or `singledispatch`'s `register`.
+- Commands, groups and result callbacks registered on a group.
 
-## `pydantic`
+## `cyclopts`
 
-- Fields and `model_config` of models.
-- Validators, serializers and computed fields.
+- Commands and defaults of an `App()`, and of its `app.meta`.
 
 ## `dataclasses`
 
 - Fields of dataclasses, attrs classes and `NamedTuple`s.
 - Fields of classes that `typing.dataclass_transform` applies to.
 
-## `sqlalchemy`
+## `django`
 
-- Mapped columns and relationships of declarative models and their mixins.
-- Event listeners, validators and other functions with SQLAlchemy's decorators.
+- Settings, and the classes and functions they name, such as `MIDDLEWARE`.
+- URL configurations, app configs and migrations.
+- Fields and `Meta` of models, forms and django-filter filter sets.
+- Handlers of class-based views, management commands and template tags.
+- Signal receivers, custom lookups, admin options and classes that `admin.register` decorates.
 
-## `alembic`
+Settings modules are found automatically. When they are not, name them:
 
-- Revision identifiers and the `upgrade` and `downgrade` functions of migration scripts.
+```toml
+[tool.unref.frameworks.django]
+settings = ["config/settings/production.py"]
+```
+
+## `factory-boy`
+
+- Declarations of a factory, and its `Meta` and `Params` classes.
+- Methods with decorators such as `post_generation` and `lazy_attribute`, and hooks such as `_create`.
 
 ## `fastapi`
 
@@ -66,6 +71,44 @@ Covers Flask-RESTful and Flask-RESTX.
 - Handlers of `Resource` subclasses.
 - Resources, representations and error handlers registered on an `Api` or `Namespace`.
 
+## `flask-sqlalchemy`
+
+- Mapped columns and relationships of the models of `db.Model` and their mixins, also written with the
+  names of SQLAlchemy that `db` gives out, such as `db.Column`.
+- `query_class` of models.
+- Functions with SQLAlchemy's decorators that `db` gives out, such as `db.validates`.
+
+## `locust`
+
+- Subclasses of `User`, such as `HttpUser`.
+- `@task` methods, `on_start`, `on_stop` and options such as `tasks` and `wait_time` of users and task
+  sets.
+- Event listeners added with `add_listener`.
+
+## `marshmallow`
+
+- Fields of schemas and of the classes they inherit from, such as mixins, and options in `Meta`.
+- Hooks such as `pre_load` and `validates`, and the methods that a `fields.Method` names.
+- Members of schemas and field classes that Marshmallow calls, such as `handle_error` and `_serialize`.
+
+## `pydantic`
+
+- Fields and `model_config` of models.
+- Validators, serializers and computed fields.
+
+## `pytest`
+
+- Tests, test classes, and setup and teardown functions in test files.
+- Fixtures, `pytest_*` hooks and `pytest_plugins`.
+
+A project that sets `python_files`, `python_classes` or `python_functions` adds its own names with an
+[override](configuration.md#overrides).
+
+## `rest-framework`
+
+- Serializer fields, `validate_<field>` and `get_<field>` methods, and `Meta`.
+- Handlers and configuration attributes of views and viewsets, and `action` methods.
+
 ## `sphinx`
 
 - Settings and the `setup` function of Sphinx's `conf.py`.
@@ -77,59 +120,29 @@ Configuration files are found automatically. When they are not, name them:
 configuration = ["docs/conf.py"]
 ```
 
-## `django`
+## `sqlalchemy`
 
-- Settings, and the classes and functions they name, such as `MIDDLEWARE`.
-- URL configurations, app configs and migrations.
-- Fields and `Meta` of models, forms and django-filter filter sets.
-- Handlers of class-based views, management commands and template tags.
-- Signal receivers, custom lookups, admin options and classes that `admin.register` decorates.
+- Mapped columns and relationships of declarative models and their mixins.
+- Event listeners, validators and other functions with SQLAlchemy's decorators.
 
-Settings modules are found automatically. When they are not, name them:
+## `stdlib`
 
-```toml
-[tool.unref.frameworks.django]
-settings = ["config/settings/production.py"]
-```
+- Methods that the standard library calls by name, such as `visit_*` of `ast.NodeVisitor`, `do_*` of
+  `cmd.Cmd` and `do_GET` of `http.server.BaseHTTPRequestHandler`.
+- Overrides of built-in and C-implemented classes, such as `dict` or `io` streams.
+- Functions registered with decorators such as `atexit.register` or `singledispatch`'s `register`.
 
-## `rest-framework`
+## `strawberry`
 
-- Serializer fields, `validate_<field>` and `get_<field>` methods, and `Meta`.
-- Handlers and configuration attributes of views and viewsets, and `action` methods.
-
-## `celery`
-
-- Tasks, handlers of `Task` subclasses, and signal receivers.
-
-## `locust`
-
-- Subclasses of `User`, such as `HttpUser`.
-- `@task` methods, `on_start`, `on_stop` and options such as `tasks` and `wait_time` of users and task
-  sets.
-- Event listeners added with `add_listener`.
-
-## `factory-boy`
-
-- Declarations of a factory, and its `Meta` and `Params` classes.
-- Methods with decorators such as `post_generation` and `lazy_attribute`, and hooks such as `_create`.
-
-## `click`
-
-Covers click, rich-click and asyncclick.
-
-- Commands, groups and result callbacks registered on a group.
+- Fields and resolvers of Strawberry types, and members of Strawberry enums.
 
 ## `typer`
 
 - Commands and callbacks of a `Typer()`.
 
-## `cyclopts`
+## `unittest`
 
-- Commands and defaults of an `App()`, and of its `app.meta`.
-
-## `strawberry`
-
-- Fields and resolvers of Strawberry types, and members of Strawberry enums.
+- `TestCase` subclasses with their `test*`, `runTest`, `setUp` and `tearDown` methods.
 
 ## `zope-interface`
 

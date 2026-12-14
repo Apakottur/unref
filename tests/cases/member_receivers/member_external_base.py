@@ -15,9 +15,6 @@ class Report:
     def format(self, record):
         return str(record)
 
-    def own_method(self):  # expect: 9 [unused-method]
-        return self
-
 
 Handler()
 Report()

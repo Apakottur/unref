@@ -1,0 +1,3 @@
+[tool.unref]
+# The environment holds a package that gives out a class of the project under its own name.
+python = ".venv"

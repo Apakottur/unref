@@ -209,3 +209,5 @@ listdir
 resultclass
 staticfiles
 zope
+odoo
+getsentry

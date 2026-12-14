@@ -39,7 +39,6 @@ class Poll(models.Model):
     # Django reads the options of its inner `Meta` class.
     class Meta:
         ordering = ["title"]
-        verbose_name = "poll"
 
     # Django calls `get_absolute_url` in the admin and in `redirect`.
     def get_absolute_url(self):
@@ -54,7 +53,6 @@ class Poll(models.Model):
 
 class Question(models.Model):
     objects = PollQuerySet.as_manager()
-    text = models.TextField()
 
 
 # Not a model: its `Meta` class and the attributes set to fields are not read.

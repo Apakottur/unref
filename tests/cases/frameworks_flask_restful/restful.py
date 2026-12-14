@@ -17,9 +17,6 @@ class Item(Resource):
     def get(self, item_id):
         return {}
 
-    def post(self, item_id):
-        return {}
-
     def helper(self):  # expect: 9 [unused-method]
         return None
 

@@ -2,14 +2,9 @@ import ast
 from ast import NodeTransformer, NodeVisitor
 
 
-def is_call(node):
-    return isinstance(node, ast.Call)
-
-
 # `ast.NodeVisitor.visit` calls the method named after the class of the node, `visit_` and the name.
 class Calls(ast.NodeVisitor):
     def visit_Call(self, node):
-        is_call(node)
         self.generic_visit(node)
 
     # Other methods are reported as usual.

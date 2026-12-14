@@ -8,7 +8,7 @@
 //! annotated as one, or that pytest passes a fixture to that returns or yields one; `self` in a method
 //! of a subclass of one; and the names that stand for one, such as `current_app`.
 
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -47,7 +47,7 @@ pub(super) struct Registry {
     pub instances: Instances,
     /// The fixtures of pytest that return or yield an instance, by their names, which are found once,
     /// when a parameter is first checked.
-    fixtures: OnceCell<FxHashSet<String>>,
+    fixtures: OnceLock<FxHashSet<String>>,
 }
 
 impl Registry {
@@ -57,7 +57,7 @@ impl Registry {
         Self {
             classes,
             instances: Instances::named(named),
-            fixtures: OnceCell::new(),
+            fixtures: OnceLock::new(),
         }
     }
 
@@ -334,40 +334,11 @@ impl Context<'_> {
         }
     }
 
-    /// Find the local variables of the functions of the project that are set to an instance of one of
-    /// the given classes, or of a subclass of one of them, given by their dotted names.
-    fn local_instances(&self, classes: &[&str]) -> FxHashSet<(usize, Index, String)> {
-        self.local_calls(|module, call| self.hierarchy.resolves_to(module, call, classes))
-    }
-
-    /// Find the local variables of the functions of the project that are set to a call that `makes`
-    /// tells makes an instance, given the module it is in.
-    fn local_calls(
-        &self,
-        makes: impl Fn(usize, &str) -> bool,
-    ) -> FxHashSet<(usize, Index, String)> {
-        let mut instances = FxHashSet::default();
-        for (module, file) in self.files.iter().enumerate() {
-            for ((function, name), called) in &file.hints.local_calls {
-                if called.iter().any(|call| makes(module, call)) {
-                    instances.insert((module, *function, name.clone()));
-                }
-            }
-        }
-        instances
-    }
-
     /// Find the factories of the given classes, by their dotted names: the functions at the top level
     /// of a module that return or yield an instance of one of them, or a local variable that is set
     /// to one. With `names`, only the functions with one of the names, which are also factories when
     /// they only set a local variable to an instance.
     pub(super) fn factories(&self, classes: &[&str], names: Option<&[&str]>) -> FxHashSet<String> {
-        let local = names.map(|_| {
-            self.local_instances(classes)
-                .into_iter()
-                .map(|(module, function, _)| (module, function))
-                .collect::<FxHashSet<_>>()
-        });
         let mut factories = FxHashSet::default();
         for (module, file) in self.files.iter().enumerate() {
             for (index, definition) in file.definitions.iter().enumerate() {
@@ -375,9 +346,15 @@ impl Context<'_> {
                 if definition.kind == Kind::Function
                     && is_top_level(definition)
                     && names.is_none_or(|names| names.contains(&definition.name.as_str()))
-                    && (local
-                        .as_ref()
-                        .is_some_and(|local| local.contains(&(module, index)))
+                    // Only the local variables of a function with one of the names are looked at:
+                    // resolving what every function of the project sets its variables to takes long.
+                    && (names.is_some()
+                        && file.hints.local_calls.iter().any(|((function, _), called)| {
+                            *function == index
+                                && called
+                                    .iter()
+                                    .any(|call| self.resolves_to(module, call, classes))
+                        })
                         || file.hints.returned_calls.get(&index).is_some_and(|calls| {
                             calls
                                 .iter()

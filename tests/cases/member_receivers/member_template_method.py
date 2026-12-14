@@ -1,10 +1,7 @@
 # A base class can call a method that a subclass overrides.
 class Report:
     def render(self):
-        return self.header() + self.body()
-
-    def header(self):
-        return "report"
+        return self.body()
 
     def body(self):
         raise NotImplementedError

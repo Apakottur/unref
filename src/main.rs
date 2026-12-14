@@ -16,6 +16,7 @@ mod references;
 mod resolver;
 mod reveals;
 mod symbols;
+mod sync;
 mod timings;
 mod transitive;
 

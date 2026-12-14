@@ -18,15 +18,8 @@ class Direct(unittest.TestCase):
     def setUp(self):
         pass
 
-    def tearDown(self):
-        pass
-
     @classmethod
     def setUpClass(cls):
-        pass
-
-    @classmethod
-    def tearDownClass(cls):
         pass
 
     class Nested(TestCase):
@@ -53,9 +46,6 @@ class FromProject(Base):
 # Through a subclass outside the project.
 class Async(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        pass
-
-    async def asyncTearDown(self):
         pass
 
     async def test_method(self):

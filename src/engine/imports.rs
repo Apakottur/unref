@@ -10,7 +10,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::external::{ExternalModules, environment_paths, standard_library};
 use crate::files::FileFacts;
-use crate::modules::{ModuleName, import_root, resolve};
+use crate::modules::{ModuleName, resolve};
 use crate::references::Binding;
 use crate::resolver::{Resolver, imported_name, join};
 
@@ -56,17 +56,11 @@ pub(super) fn is_external_import(
 /// A module from outside the project is looked for where the modules of the project are imported from
 /// first, as an excluded module is, then in the directories of `PYTHONPATH`, in the site-packages of
 /// the environment of the project, if there is one, and then in the standard library.
-pub(super) fn search_path(
-    files: &[Arc<Path>],
-    names: &[ModuleName],
-    python: Option<&Path>,
-) -> Vec<PathBuf> {
+///
+/// Returns the directories, with how many of the first of them are those of the project.
+pub(super) fn search_path(roots: Vec<PathBuf>, python: Option<&Path>) -> (Vec<PathBuf>, usize) {
     let mut search_path: Vec<PathBuf> = Vec::new();
     let mut seen: FxHashSet<PathBuf> = FxHashSet::default();
-    let roots = files
-        .iter()
-        .zip(names)
-        .map(|(path, name)| import_root(path, name));
     // The directories of `PYTHONPATH` come before the installed packages, as Python puts them.
     let python_path: Vec<PathBuf> = std::env::var_os("PYTHONPATH").map_or_default(|paths| {
         std::env::split_paths(&paths)
@@ -74,9 +68,15 @@ pub(super) fn search_path(
             .map(|path| resolve(&path))
             .collect()
     });
+    for path in roots {
+        if seen.insert(path.clone()) {
+            search_path.push(path);
+        }
+    }
+    let project_directories = search_path.len();
     let installed = python.map_or_default(environment_paths);
-    for path in roots
-        .chain(python_path)
+    for path in python_path
+        .into_iter()
         .chain(installed)
         .chain(standard_library(python))
     {
@@ -84,7 +84,7 @@ pub(super) fn search_path(
             search_path.push(path);
         }
     }
-    search_path
+    (search_path, project_directories)
 }
 
 /// Make the absolute imports of the scripts in a package that only a module beside them can stand
@@ -167,20 +167,16 @@ fn import_relative(
             import
         })
         .collect();
-    references.imported_reads = std::mem::take(&mut references.imported_reads)
-        .into_iter()
-        .map(|mut read| {
-            if is_sibling(read.binding.module.as_deref(), read.binding.level) {
-                read.binding.level = 1;
-            }
-            read
-        })
-        .collect();
-    for binding in references
-        .bindings
+    for read in &mut file_facts.reads.imported_reads {
+        if is_sibling(read.binding.module.as_deref(), read.binding.level) {
+            read.binding.level = 1;
+        }
+    }
+    // Nothing else holds the bindings yet, so they are changed in place.
+    for binding in Arc::make_mut(&mut references.bindings)
         .values_mut()
         .flatten()
-        .chain(file_facts.lazy.values_mut().flatten())
+        .chain(Arc::make_mut(&mut file_facts.lazy).values_mut().flatten())
     {
         if is_sibling(binding.module.as_deref(), binding.level) {
             binding.level = 1;
