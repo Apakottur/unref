@@ -19,9 +19,10 @@ jobs:
       matrix:
         include:
           - {os: Linux, runner: ubuntu-latest, target: x86_64, manylinux: auto}
+          # An ARM runner, as the GCC of the image that cross-compiles to aarch64 is too old for jemalloc.
           # jemalloc on aarch64 Linux takes pages of up to 64 KiB, which some kernels use, as ruff's.
           - os: Linux
-            runner: ubuntu-latest
+            runner: ubuntu-24.04-arm
             target: aarch64
             manylinux: auto
             docker-options: -e JEMALLOC_SYS_WITH_LG_PAGE=16
