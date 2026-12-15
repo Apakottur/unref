@@ -17,10 +17,10 @@ other unused code references it.
 
 ## How do I adopt unref in an existing project?
 
-A large project can have many findings at first, some of them wrong. Some guidelines:
+An existing project may have many findings, including false positives. To adopt `unref`:
 
-1. Run `uvx unref` and delete what is really unused.
-2. The remaining findings are likely used by:
+1. Run `uvx unref`, review the findings, and delete unused code.
+2. For code that is still needed, check whether it is used by:
     - A [framework](frameworks.md) that unref does not cover, or that is turned off.
     - An [entry point](configuration.md#entry-points) of the project that is not configured.
     - Code that finds them by name, such as plugins or handlers: list them in
@@ -31,8 +31,8 @@ A large project can have many findings at first, some of them wrong. Some guidel
 
 ## How do I check a library?
 
-A library is used by code outside the project, so its public API is unused unless the project uses it,
-such as in its tests. List the public API in `__all__`, re-export it as `name as name`, or list it in
+A library's public API may be used only by external callers that `unref` cannot see. List the public
+API in `__all__`, re-export it as `name as name`, or list it in
 [`used-names`](configuration.md#used-names):
 
 ```python
@@ -50,9 +50,9 @@ retries = 0  # unused-variable
 retries += 1
 ```
 
-The same goes for attributes (`self.count += 1`), except a property with a setter, and keys (`counts["total"] += 1`). If the update
-matters by itself, such as `+=` extending a list that other code also holds, ignore the finding on the
-line that first assigns the value:
+The same applies to attributes (`self.count += 1`), except properties with setters, and to keys
+(`counts["total"] += 1`). If the update itself matters, such as `+=` extending a list shared with
+other code, ignore the finding on the line that first assigns the value:
 
 ```python
 items = []  # unref: ignore[unused-variable]
@@ -71,15 +71,15 @@ line. If the use is wrong, report it in an
 
 ## How do I resolve the warning that packages were not found in the Python environment?
 
-A class of the project inherits from a class of each package that the warning lists, and `unref` reads
-what that class defines from the [Python environment](configuration.md#python) of the project. Either
-the package is not installed there, or `unref` found another environment:
+The listed packages contain base classes used by your project. `unref` needs their source code to
+recognize inherited members. The packages may be missing from the
+[Python environment](configuration.md#python), or `unref` may have selected a different environment:
 
-- Install the dependencies of the project before `unref` runs, in the CI as well.
-- If the environment is not the `.venv` of the project root, give it with the
-  [`python`](configuration.md#python) option. A pre-commit or prek hook runs in an environment of its
-  own, and reads the packages of the project from there.
+- Install project dependencies before running `unref`, including in CI.
+- Use the [`python`](configuration.md#python) option to select the project's environment explicitly.
+  This also works for pre-commit and prek hooks, which run in their own isolated environments.
 - For a package that cannot be installed, add `# unref: ignore[import-not-found]` to the line of the
   class.
 
-The [`import-not-found`](rules.md#import-not-found) rule can also be an error, or ignored.
+Set [`import-not-found`](rules.md#import-not-found) to `error` to fail the check, or `ignore` to
+suppress these warnings.

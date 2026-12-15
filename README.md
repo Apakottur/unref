@@ -28,7 +28,7 @@ An extremely fast Python dead code finder, written in Rust.
 
 **Documentation**: [unref.readthedocs.io](https://unref.readthedocs.io/)
 
-## Getting Started
+## Getting started
 
 Run it with [`uvx`](https://docs.astral.sh/uv/):
 
@@ -49,7 +49,7 @@ repos:
       - id: ruff-check
       - id: ruff-format
   - repo: https://github.com/Apakottur/unref-pre-commit
-    rev: v0.7.2
+    rev: v0.7.3
     hooks:
       - id: unref
 ```
