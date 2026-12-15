@@ -157,6 +157,24 @@ class Parser:
 Parser()
 ```
 
+### `unused-module`
+
+Default level: `error`
+
+**What it does**
+
+Reports a module that nothing runs or imports, at its first line. Only with
+[`strict-entry-points`](configuration.md#strict-entry-points).
+
+**Example**
+
+```python
+from app.helpers import run_pipeline  # unused-module
+
+
+run_pipeline()
+```
+
 ### `unused-ignore-comment`
 
 Default level: `error`

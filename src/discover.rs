@@ -262,6 +262,40 @@ impl Exclude {
     }
 }
 
+/// Patterns of files and directories, anchored at the root of the project as the `exclude` ones are.
+pub(crate) struct PathPatterns {
+    patterns: Gitignore,
+    root: PathBuf,
+}
+
+impl PathPatterns {
+    pub(crate) fn new(patterns: &[String], root: &Path) -> Self {
+        let mut builder = GitignoreBuilder::new(".");
+        for pattern in patterns.iter().map(|pattern| anchor(pattern)) {
+            // An invalid pattern is skipped, as git skips it.
+            if is_valid_pattern(&pattern) {
+                let _ = builder.add_line(None, &pattern);
+            }
+        }
+        Self {
+            patterns: builder.build().unwrap_or_else(|_| Gitignore::empty()),
+            root: resolve(root),
+        }
+    }
+
+    /// Check whether the patterns match a file, itself or through one of the directories above it.
+    /// The last pattern that matches decides, so a pattern that starts with `!` leaves a file out.
+    pub(crate) fn matches(&self, file: &Path) -> bool {
+        let absolute = resolve(file);
+        let relative = absolute
+            .strip_prefix(&self.root)
+            .map_or_else(|_| without_root(&absolute), Path::to_path_buf);
+        self.patterns
+            .matched_path_or_any_parents(&relative, false)
+            .is_ignore()
+    }
+}
+
 /// Anchor a pattern at the root of the project, as ty does: `src` matches
 /// only the `src` there, `**/src` matches one at any depth.
 fn anchor(pattern: &str) -> String {

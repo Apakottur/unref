@@ -71,6 +71,11 @@ impl Rules for Sphinx {
         }
     }
 
+    /// Sphinx runs its configuration file.
+    fn runs(&self, _context: &Context, module: usize) -> bool {
+        self.configs.contains(&module)
+    }
+
     /// Check whether Sphinx reads or calls a definition of its configuration file by itself.
     fn uses(&self, _context: &Context, definition: &Definition, module: usize) -> bool {
         let name = definition.name.as_str();

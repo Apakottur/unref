@@ -99,6 +99,26 @@ _OVERRIDE_WRONG_TYPE = "Option '{option}' in an override in the configuration fi
             "Option 'used-decorators' in the configuration file {config} "
             "must list decorators without the '@': '@app.command'",
         ),
+        _invalid(
+            "strict-entry-points-string",
+            'strict-entry-points = "yes"',
+            _WRONG_TYPE.format(option="strict-entry-points", expected="a boolean"),
+        ),
+        _invalid(
+            "extra-entry-points-string",
+            'strict-entry-points = true\nextra-entry-points = "scripts"',
+            _WRONG_TYPE.format(option="extra-entry-points", expected="a list of strings"),
+        ),
+        _invalid(
+            "extra-entry-points-without-strict",
+            'extra-entry-points = ["scripts"]',
+            "Option 'extra-entry-points' in the configuration file {config} needs 'strict-entry-points = true'",
+        ),
+        _invalid(
+            "extra-entry-points-not-strict",
+            "strict-entry-points = false\nextra-entry-points = []",
+            "Option 'extra-entry-points' in the configuration file {config} needs 'strict-entry-points = true'",
+        ),
         _invalid("python-list", 'python = [".venv"]', _WRONG_TYPE.format(option="python", expected="a string")),
         _invalid(
             "dummy-variable-rgx-list",

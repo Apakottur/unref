@@ -58,6 +58,12 @@ pub(crate) struct Config {
     pub output_format: OutputFormat,
     /// Whether the unused definitions that only other unused definitions reach are printed too.
     pub show_transitive: bool,
+    /// Whether the code of a module runs only if the module is an entry point or is imported, directly
+    /// or not, by one. Otherwise every module counts as run.
+    pub strict_entry_points: bool,
+    /// The patterns of the files and directories that are run or imported from outside the project,
+    /// which are entry points besides those that are found. Only with `strict_entry_points`.
+    pub extra_entry_points: Vec<String>,
     /// The directory that the paths of the configuration are relative to, and that is checked when no
     /// paths are given: the directory of a `pyproject.toml` that is found, or else the current one.
     pub root: PathBuf,
@@ -92,6 +98,8 @@ impl Default for Config {
             pytest_django_settings: Vec::new(),
             output_format: OutputFormat::Concise,
             show_transitive: false,
+            strict_entry_points: false,
+            extra_entry_points: Vec::new(),
             root: PathBuf::from("."),
         }
     }
@@ -340,6 +348,8 @@ fn parse(options: &Table, path: &Path) -> Result<Config, String> {
             "rules",
             "output-format",
             "show-transitive",
+            "strict-entry-points",
+            "extra-entry-points",
         ],
         &place,
     )?;
@@ -376,6 +386,13 @@ fn parse(options: &Table, path: &Path) -> Result<Config, String> {
     };
 
     let show_transitive = bool_option(options, "show-transitive", &place)?.unwrap_or(false);
+    let strict_entry_points = bool_option(options, "strict-entry-points", &place)?.unwrap_or(false);
+    let extra_entry_points = string_list(options, "extra-entry-points", &place)?;
+    if options.contains_key("extra-entry-points") && !strict_entry_points {
+        return Err(format!(
+            "Option 'extra-entry-points' in {place} needs 'strict-entry-points = true'"
+        ));
+    }
     let force_exclude = bool_option(options, "force-exclude", &place)?.unwrap_or(false);
     let respect_gitignore = bool_option(options, "respect-gitignore", &place)?.unwrap_or(true);
 
@@ -403,6 +420,8 @@ fn parse(options: &Table, path: &Path) -> Result<Config, String> {
         django_settings,
         output_format,
         show_transitive,
+        strict_entry_points,
+        extra_entry_points,
         ..Config::default()
     })
 }

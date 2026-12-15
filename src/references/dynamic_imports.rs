@@ -37,6 +37,40 @@ impl Walker<'_, '_> {
         let Expr::Call(call) = value else {
             return None;
         };
+        self.string_import_call(call)
+    }
+
+    /// Keep the module that a call imports by a string, which runs the module wherever the call is.
+    pub(super) fn add_string_import(&mut self, call: &ast::ExprCall) {
+        // Most calls are not of a function with one of these names.
+        let name = match &*call.func {
+            Expr::Name(name) => name.id.as_str(),
+            Expr::Attribute(attribute) => attribute.attr.as_str(),
+            _ => return,
+        };
+        if !matches!(name, "import_module" | "__import__") {
+            return;
+        }
+        match self.string_import_call(call) {
+            Some(StringImport::Exact(module, level)) => {
+                let binding = Binding {
+                    module: Some(module),
+                    level,
+                    name: None,
+                };
+                self.references.string_imports.insert((self.owner, binding));
+            }
+            Some(StringImport::Pattern(pattern)) if pattern != ModulePattern::any() => {
+                self.references
+                    .pattern_imports
+                    .insert((self.owner, pattern));
+            }
+            _ => {}
+        }
+    }
+
+    /// Find the module that a call imports by a string, as `string_import` does.
+    fn string_import_call(&self, call: &ast::ExprCall) -> Option<StringImport> {
         let arguments = &call.arguments;
         let (name, package) = match dotted_name(&call.func, Unwrap::Call)?.as_str() {
             "importlib.import_module" | "import_module" => (

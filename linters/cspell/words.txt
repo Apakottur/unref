@@ -12,6 +12,8 @@ asyncio
 atexit
 attrgetter
 attribs
+autodiscover
+autodiscovers
 autodoc
 cachegrind
 capsys
@@ -140,6 +142,7 @@ sdist
 seekable
 setattr
 setdefault
+setuptools
 showlocals
 shpyx
 singledispatch

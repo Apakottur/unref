@@ -242,6 +242,47 @@ status.
 show-transitive = true
 ```
 
+### `strict-entry-points`
+
+Report modules that nothing runs or imports, as [`unused-module`](rules.md#unused-module). By default,
+every Python file counts as run. When enabled, a module runs only if a module that runs imports it, or
+if it is:
+
+- an [entry point](#entry-points) in `pyproject.toml`,
+- a file that Python or a [framework](frameworks.md) runs by itself, such as `__main__.py`, a test
+  file or a migration,
+- a file matched by [`extra-entry-points`](#extra-entry-points).
+
+Checking `if __name__ == "__main__":` does not make a module an entry point.
+
+**Default value**: `false`
+
+**Type**: `bool`
+
+**Example usage**:
+
+```toml
+[tool.unref]
+strict-entry-points = true
+```
+
+### `extra-entry-points`
+
+More files and directories that are entry points, with the syntax of [`exclude`](#exclude). Requires
+[`strict-entry-points`](#strict-entry-points).
+
+**Default value**: `[]`
+
+**Type**: `list[str]`
+
+**Example usage**:
+
+```toml
+[tool.unref]
+strict-entry-points = true
+extra-entry-points = ["scripts", "examples/*.py"]
+```
+
 ## Entry points
 
 Objects named by entry points in `pyproject.toml` count as used, along with anything they use:

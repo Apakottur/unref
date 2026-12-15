@@ -17,6 +17,8 @@ use super::{Context, Rules, Settings, file_name, is_top_level};
 
 /// The directory of a script directory that holds the migration scripts.
 const VERSIONS: &str = "versions";
+/// The file of a script directory that Alembic runs.
+const ENVIRONMENT: &str = "env.py";
 /// The files that make a directory a script directory of Alembic.
 const SCRIPT_DIRECTORY_FILES: [&str; 2] = ["env.py", "script.py.mako"];
 /// The module-level variables of a migration script that Alembic reads.
@@ -44,6 +46,13 @@ impl Rules for Alembic {
         }
     }
 
+    /// Alembic runs the `env.py` of a script directory, and loads its migration scripts by path.
+    fn runs(&self, context: &Context, module: usize) -> bool {
+        let path = context.path(module);
+        self.migrations.contains(&module)
+            || (file_name(path) == ENVIRONMENT && path.parent().is_some_and(is_script_directory))
+    }
+
     /// Check whether Alembic reads or calls a definition of a migration script by itself.
     fn uses(&self, _context: &Context, definition: &Definition, module: usize) -> bool {
         let name = definition.name.as_str();
@@ -64,11 +73,13 @@ impl Rules for Alembic {
 /// a subdirectory of it.
 fn is_migration(path: &Path) -> bool {
     path.ancestors().skip(1).any(|directory| {
-        file_name(directory) == VERSIONS
-            && directory.parent().is_some_and(|scripts| {
-                SCRIPT_DIRECTORY_FILES
-                    .iter()
-                    .all(|file| scripts.join(file).is_file())
-            })
+        file_name(directory) == VERSIONS && directory.parent().is_some_and(is_script_directory)
     })
+}
+
+/// Check whether a directory is a script directory of Alembic.
+fn is_script_directory(directory: &Path) -> bool {
+    SCRIPT_DIRECTORY_FILES
+        .iter()
+        .all(|file| directory.join(file).is_file())
 }

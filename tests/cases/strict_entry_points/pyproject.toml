@@ -1,0 +1,6 @@
+[project.scripts]
+app = "app.cli:main"
+
+[tool.unref]
+strict-entry-points = true
+extra-entry-points = ["scripts"]
