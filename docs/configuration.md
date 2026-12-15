@@ -1,6 +1,6 @@
 # Configuration
 
-`unref` reads the `[tool.unref]` table of the closest `pyproject.toml`, from the current directory up:
+Add configuration to the `[tool.unref]` table in your project's `pyproject.toml`:
 
 ```toml
 [tool.unref]
@@ -8,18 +8,34 @@ used-decorators = ["app.command", "app.route"]
 exclude = ["generated"]
 ```
 
-As with ty, the project root is the directory of the closest `pyproject.toml` with a `[tool.unref]`
-table, or else of the closest `pyproject.toml`. Its paths are relative to the project root, which is
-checked by default.
+## Configuration files
 
-Another file can be given with `--config`. In a file not named `pyproject.toml`, the options are at the
-top level. Its paths are relative to the current directory, as in Ruff.
+Starting in the current directory, `unref` searches parent directories for the closest `pyproject.toml`
+with a `[tool.unref]` table. If none has that table, it uses the closest `pyproject.toml`.
+The file's directory is the project root, which is checked by default. Paths in the configuration are
+relative to this root. If no `pyproject.toml` is found, `unref` uses its defaults and checks the current
+directory.
+
+Use `--config path/to/config.toml` to select a configuration file explicitly. In this case, paths in
+the configuration are relative to the current directory, which is also the default directory to check.
+A file named `pyproject.toml` uses the `[tool.unref]` table; other files use top-level options:
+
+```toml
+used-decorators = ["app.command", "app.route"]
+exclude = ["generated"]
+```
+
+Command-line options take precedence over configuration-file settings. `--exclude` replaces the
+configured patterns, while `--extend-exclude` adds to them.
+
+See the [CLI reference](cli.md) for all command-line options.
 
 ## Options
 
 ### `used-names`
 
-Names that count as used, such as those a framework looks up. Patterns, with `*`, `?` and `[abc]`.
+Names that count as used, such as those a framework looks up. Supports glob patterns with `*`, `?`
+and `[abc]`.
 
 **Default value**: `[]`
 
@@ -51,8 +67,8 @@ used-decorators = ["app.command"]
 
 ### `exclude`
 
-Files and directories that are not checked, and whose references do not count. Patterns in the syntax of
-`.gitignore`, anchored at the project root, as [ty's `exclude`](https://docs.astral.sh/ty/exclusions/):
+Files and directories to exclude from the check. Patterns use `.gitignore` syntax and are anchored
+at the project root.
 
 **Default value**: `[]`
 
@@ -65,17 +81,17 @@ Files and directories that are not checked, and whose references do not count. P
 exclude = ["generated", "scripts/legacy.py", "**/fixtures/"]
 ```
 
-As with ty, common directories such as `.git`, `.venv`, `dist` and `node_modules` are always left out
-first, and so are the files that git ignores. `!pattern` brings one back: `exclude = ["!**/dist/"]`. A
-path given to `unref` directly is checked unless [`force-exclude`](#force-exclude) is set.
+Common directories such as `.git`, `.venv`, `dist` and `node_modules` are excluded by default, along
+with files ignored by Git when [`respect-gitignore`](#respect-gitignore) is enabled. Use `!pattern` to
+include an excluded path: `exclude = ["!**/dist/"]`. A path given to `unref` directly is checked unless
+[`force-exclude`](#force-exclude) is set.
 
-An excluded file's references do not count either: a definition that only an excluded file uses is
+References in excluded files do not count: a definition that only an excluded file uses is
 reported as unused. `--show-files` prints the files that are checked.
 
 ### `force-exclude`
 
-Leave out the files and directories given to `unref` directly when they are excluded or git ignores
-them, as [Ruff's option](https://docs.astral.sh/ruff/settings/#force-exclude).
+Apply exclusions and Git ignore rules even to files and directories passed directly to `unref`.
 
 **Default value**: `false`
 
@@ -90,9 +106,8 @@ force-exclude = true
 
 ### `respect-gitignore`
 
-Leave out the files and directories that git ignores, as
-[Ruff's option](https://docs.astral.sh/ruff/settings/#respect-gitignore): those of the `.gitignore` files,
-the `.git/info/exclude` file of the repository and the global ignore file of `core.excludesFile`.
+Exclude files and directories matched by `.gitignore` files, the repository's `.git/info/exclude`,
+and the global ignore file configured with `core.excludesFile`.
 
 **Default value**: `true`
 
@@ -107,10 +122,10 @@ respect-gitignore = false
 
 ### `python`
 
-The Python environment or interpreter of the project, as [ty's `--python`](https://docs.astral.sh/ty/reference/cli/):
-a virtual environment, an interpreter, or a `sys.prefix`. A base class from a package installed there,
-such as `pydantic.BaseModel`, is followed through its source, so the members it defines count as used.
-Nothing is imported or run.
+The project's Python environment: a path to a virtual environment, an interpreter, or a `sys.prefix`.
+`unref` reads the source of external base classes, such as `pydantic.BaseModel`, from packages installed
+in this environment. Members matching those defined by a base class count as used. Nothing is imported
+or run.
 
 **Default value**: `null`
 
@@ -133,16 +148,13 @@ Without it, the environment is the first of these that exists, in this order:
 5. The virtual environment that `unref` is installed in.
 6. The first `python3` or `python` on the `PATH`.
 
-This is the order of ty, with the fifth added.
-
-A package that a class inherits from and that is not found there is listed in a warning, as the results
-may then be wrong. The [`import-not-found`](rules.md#import-not-found) rule makes it an error.
+If a package containing a base class cannot be found, `unref` warns that results may be incomplete.
+Set [`import-not-found`](rules.md#import-not-found) to `error` to fail the check for missing packages.
 
 ### `dummy-variable-rgx`
 
-Names of variables that are unused on purpose, where Python needs a name to bind, such as an unpacking: `key, _rest = pair()`. Same option and default as
-[Ruff's](https://docs.astral.sh/ruff/settings/#lint_dummy-variable-rgx), which matches `_`, `__` and
-`_rest`.
+A regular expression matching intentionally unused variable names, such as `_rest` in
+`key, _rest = pair()`. The default matches `_`, `__` and `_rest`.
 
 **Default value**: `"^(_+|(_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"`
 
@@ -194,7 +206,7 @@ unused-ignore-comment = "ignore"
 
 ### `output-format`
 
-How the findings are printed, as [Ruff's option](https://docs.astral.sh/ruff/settings/#output-format).
+The output format for findings.
 
 - `concise`: one line for each finding, `src/app.py:40:5: unused-function 'parse_date'`.
 - `github`: a [GitHub Actions annotation](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands)
@@ -215,9 +227,9 @@ output-format = "github"
 
 By default, only the top of each unused chain is printed: a definition that only other unused
 definitions call, read or contain is left out. Definitions that only reach each other, such as two
-functions that call each other, are all printed. Set it to print every finding, as
-[Ruff's `show-fixes`](https://docs.astral.sh/ruff/settings/#show-fixes) prints every fix. The exit code
-is the same either way, while every rule has its default level.
+functions that call each other, are all printed. Enable `show-transitive` to also print definitions
+used only by other unused definitions. With the default rule levels, this does not change the exit
+status.
 
 **Default value**: `false`
 
@@ -230,30 +242,9 @@ is the same either way, while every rule has its default level.
 show-transitive = true
 ```
 
-## Command line
-
-`unref [paths]` checks the given files and directories, or the project root.
-
-- `--config`: Configuration file. Defaults to the closest `pyproject.toml`.
-- `--python`: The [`python`](#python) option. Overrides the configuration.
-- `--output-format`: The [`output-format`](#output-format) option. Overrides the configuration.
-- `--show-transitive`, `--no-show-transitive`: The [`show-transitive`](#show-transitive) option. Overrides the configuration.
-- `--exclude`: Patterns that replace the [`exclude`](#exclude) option. Repeat it or separate the patterns with commas.
-- `--extend-exclude`: Patterns added to the [`exclude`](#exclude) option.
-- `--force-exclude`, `--no-force-exclude`: The [`force-exclude`](#force-exclude) option. Overrides the configuration.
-- `--respect-gitignore`, `--no-respect-gitignore`: The [`respect-gitignore`](#respect-gitignore) option. Overrides the configuration.
-- `--show-files`: Print the files that would be checked, and exit.
-- `--exit-zero`, `-e`: Exit with status 0 even if something is found.
-- `--jobs`, `-j`: Number of threads. Defaults to one for each CPU.
-- `--version`: Print the version and exit.
-
-The patterns of `--exclude` and `--extend-exclude` are anchored at the current directory, as those of
-`exclude` are at the project root: `generated` matches only `./generated`, and `**/generated` matches
-one at any depth. Absolute paths work too.
-
 ## Entry points
 
-The objects that the entry points in `pyproject.toml` name count as used, and so does what they use:
+Objects named by entry points in `pyproject.toml` count as used, along with anything they use:
 
 ```toml
 [project.scripts]
@@ -267,15 +258,15 @@ Here, `main`, `Plugin` and `Plugin.load` count as used.
 
 ## Overrides
 
-Options that apply only to some definitions. An override selects them with at least one selector:
+Overrides add configuration for specific definitions. Each override must have at least one selector:
 
 - `paths`: Definitions in these files and directories.
 - `base-classes`: Definitions in subclasses of these classes, such as `ast.NodeVisitor`.
 - `class-decorators`: Definitions in classes with these decorators, such as `plugins.register`.
 - `class-names`: Definitions in classes whose names match these patterns, such as `*Values`.
 
-With several selectors, an override applies to what matches all of them. It then takes these options,
-which add to those of the project:
+When an override has several selectors, definitions must match all of them. The following options
+add to the project-wide settings for matching definitions:
 
 - `used-names`: As [`used-names`](#used-names), for the selected definitions.
 - `used-decorators`: As [`used-decorators`](#used-decorators), for the selected definitions.

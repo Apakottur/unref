@@ -10,19 +10,20 @@ src/project/models.py:12:7: unused-class 'Account'
 src/project/utils.py:40:5: unused-function 'parse_date'
 ```
 
-`unref` checks the project that the current directory is in, or only the files and directories it is given:
+`unref` checks the current project by default. To check specific files or directories, pass their paths:
 
 ```shell
 uvx unref src scripts
 ```
 
-`unref` exits with a non-zero status if anything is found, unless `--exit-zero` is given. See the
-[rules](rules.md) for what it reports and how to ignore a finding, and the
-[command line](configuration.md#command-line) for its options.
+`unref` exits with status 1 when it reports findings at the `error` level. Warnings do not affect the
+exit status. Use `--exit-zero` to return status 0 even when findings are reported. See
+[rules](rules.md) for what it reports and how to suppress a finding, and the
+[CLI reference](cli.md) for its options.
 
 ## pre-commit and prek
 
-As a [pre-commit](https://pre-commit.com/) or [prek](https://prek.j178.dev/) hook, alongside
+Run `unref` as a [pre-commit](https://pre-commit.com/) or [prek](https://prek.j178.dev/) hook, alongside
 [Ruff](https://docs.astral.sh/ruff/), which covers the unused imports and local variables that `unref`
 leaves out:
 
@@ -39,7 +40,7 @@ repos:
       - id: unref
 ```
 
-prek also reads `.pre-commit-config.yaml`, or the same hooks from its own `prek.toml`:
+prek supports `.pre-commit-config.yaml`. You can also configure the same hooks in `prek.toml`:
 
 ```toml
 [[repos]]
@@ -54,13 +55,10 @@ hooks = [{ id = "unref" }]
 ```
 
 Set `rev` to the [latest release](https://github.com/Apakottur/unref-pre-commit/releases), or let
-`pre-commit autoupdate` or `prek autoupdate` fill it in. The hook lives in
-[unref-pre-commit](https://github.com/Apakottur/unref-pre-commit), which installs the prebuilt wheel of `unref`
-from PyPI, rather than building it from source. Each release of `unref` is mirrored there as a tag of the same
-version.
+`pre-commit autoupdate` or `prek autoupdate` update it.
 
-The hook checks the whole project, not only the changed files: a definition is unused only if no file
-references it.
+The hook checks the whole project so that references across files are included, even when only a few
+files have changed.
 
 ## GitHub Actions
 
@@ -73,6 +71,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10
-      - run: uv sync # Optional: lets unref follow base classes from the dependencies, see `python`.
+      - run: uv sync
       - run: uvx unref --output-format github
 ```
+
+The optional `uv sync` step installs project dependencies so `unref` can read external base classes.
+See [Python environment](configuration.md#python) for environment selection.
