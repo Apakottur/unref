@@ -58,7 +58,9 @@ Set `rev` to the [latest release](https://github.com/Apakottur/unref-pre-commit/
 `pre-commit autoupdate` or `prek autoupdate` update it.
 
 The hook checks the whole project so that references across files are included, even when only a few
-files have changed.
+files have changed. It runs from the root of the
+project, so its [cache](configuration.md#cache-dir) is the `.unref_cache` directory there, and the next run
+redoes only what changed.
 
 ## GitHub Actions
 

@@ -93,7 +93,7 @@ def _actual_findings(
         config = tmp_path / "unref.toml"
         config.write_text("")
 
-    result = run(config=config, jobs=1, show_transitive=show_transitive)
+    result = run(config=config, jobs=1, show_transitive=show_transitive, no_cache=True)
 
     findings: list[_Finding] = []
     for line in result.stdout.splitlines():

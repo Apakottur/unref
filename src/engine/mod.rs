@@ -1,5 +1,6 @@
 //! The unused definitions of a Python project, which are those that nothing references.
 
+mod cached;
 mod class_members;
 mod findings;
 mod graph;
@@ -16,6 +17,8 @@ use std::sync::Arc;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::cache::Cache;
+use crate::cache::keys::{FileKeys, record_module_name};
 use crate::classes::ClassHierarchy;
 use crate::config::Config;
 use crate::definitions::Definition;
@@ -26,6 +29,7 @@ use crate::frameworks::{FrameworkRules, ProjectFile, Settings};
 use crate::ignores::ignored_codes;
 use crate::models::{Finding, Framework, Rule};
 use crate::modules::{Directories, ModuleName, import_root, module_name, resolve, root_name};
+use crate::names::Names as NameTable;
 use crate::references::{FileReads, Index, ModulePattern, Owner};
 use crate::resolver::Resolver;
 use crate::symbols::ModuleSymbols;
@@ -71,6 +75,9 @@ struct Project {
     definition_files: Vec<usize>,
     /// The first definition of each file.
     first_definition: Vec<DefinitionId>,
+    /// The names that the uses and the graph hold, and the names of the keys, numbered once for the
+    /// check.
+    table: Arc<NameTable>,
 }
 
 /// Find the unused definitions of a Python project, made up of the given files and directories, which
@@ -79,24 +86,71 @@ struct Project {
 /// Returns a finding for each unused definition, for each problem with an ignore comment, and for each
 /// file that does not parse or path that cannot be read, sorted by path, line and column. Measures the
 /// wall time of each phase in the timings.
+///
+/// With a cache, reads what it can of the last run from it, and writes what it found to it. The
+/// findings are those of a check without a cache, always.
 pub(crate) fn find_unused(
     options: &Config,
     paths: &[PathBuf],
     timings: &mut Timings,
+    cache: Option<&Cache>,
 ) -> Vec<Finding> {
+    match cache {
+        Some(cache) => cached::run(cache, options, paths, timings),
+        None => check(options, paths, timings).findings,
+    }
+}
+
+/// What a check finds, with what the cache keeps of it.
+struct Check {
+    findings: Vec<Finding>,
+    /// The files of the project that parse, by their index.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read it"))]
+    files: Vec<Arc<Path>>,
+    /// The keys that the uses of each file read, by the index of the file.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read it"))]
+    keys: FileKeys,
+}
+
+/// Check a project, as `find_unused` does without a cache.
+fn check(options: &Config, paths: &[PathBuf], timings: &mut Timings) -> Check {
+    let discovery = discover(paths, options);
+    let discovered: Vec<Arc<Path>> = discovery.files.into_iter().map(Arc::from).collect();
+    timings.end("discovery");
+    let analyzed = analyze_files(&discovered);
+    timings.end("parse and walk");
+    check_files(
+        options,
+        paths,
+        timings,
+        discovery.errors,
+        &discovered,
+        analyzed,
+        None,
+    )
+}
+
+/// Check a project of files that were found and analyzed, each in order, with the errors of finding
+/// them, and with a cache if there is a session of it.
+fn check_files(
+    options: &Config,
+    paths: &[PathBuf],
+    timings: &mut Timings,
+    discovery_errors: Vec<Finding>,
+    discovered: &[Arc<Path>],
+    analyzed: Vec<Result<FileFacts, Finding>>,
+    mut session: Option<&mut cached::Session>,
+) -> Check {
     let enabled: FxHashSet<Framework> = Framework::ALL
         .iter()
         .copied()
         .filter(|framework| options.frameworks.get(framework).copied().unwrap_or(true))
         .collect();
 
-    let discovery = discover(paths, options);
-    let discovered: Vec<Arc<Path>> = discovery.files.into_iter().map(Arc::from).collect();
-    timings.end("discovery");
     let mut syntax_errors: FxHashMap<Arc<Path>, Finding> = FxHashMap::default();
     let mut files = Vec::new();
     let mut facts = Vec::new();
-    for (path, result) in discovered.iter().zip(analyze_files(&discovered)) {
+    for (path, result) in discovered.iter().zip(analyzed) {
         match result {
             Ok(file_facts) => {
                 files.push(path.clone());
@@ -107,7 +161,6 @@ pub(crate) fn find_unused(
             }
         }
     }
-    timings.end("parse and walk");
 
     // Only a directory can have a namespace package under it. A hook of prek or pre-commit gives every
     // file of the project, and checking each directory against each of them takes quadratic time.
@@ -148,9 +201,17 @@ pub(crate) fn find_unused(
             files_by_name.entry(other.clone()).or_default().push(index);
         }
     }
-    let (search_path, project_directories) = search_path(import_roots, options.python.as_deref());
-    let mut external = ExternalModules::new(search_path, project_directories);
-    import_siblings(&mut facts, &names, &files_by_name, &mut external);
+    if let Some(session) = session.as_deref_mut() {
+        session.packages(directories.packages());
+    }
+    let (search, project_directories) =
+        search_path(import_roots.clone(), options.python.as_deref());
+    let modules = ExternalModules::new(search, project_directories);
+    let mut external = match session.as_deref_mut() {
+        Some(session) => session.externals(modules, import_roots),
+        None => modules,
+    };
+    let mut siblings = import_siblings(&mut facts, &names, &files_by_name, &mut external);
     timings.end("module names and sibling imports");
 
     // The lists are as long as the project is large, so they are given their size at once: a list that
@@ -175,7 +236,13 @@ pub(crate) fn find_unused(
         definitions,
         definition_files,
         first_definition,
+        table: session
+            .as_deref()
+            .map_or_else(Arc::default, |session| session.table.clone()),
     };
+    let reused = session
+        .as_deref_mut()
+        .map_or_default(|session| session.plan(&mut project, &mut siblings, &mut external));
 
     let modules: Vec<Arc<ModuleSymbols>> = (0..project.files.len())
         .into_par_iter()
@@ -190,7 +257,12 @@ pub(crate) fn find_unused(
             ))
         })
         .collect();
-    let resolver = Resolver::new(modules, project.files_by_name.clone(), external);
+    let resolver = Resolver::new(
+        modules,
+        project.files_by_name.clone(),
+        external,
+        project.table.clone(),
+    );
     let hierarchy = ClassHierarchy::new(resolver);
     // The hierarchy resolves the bases of each class when first asked, so the time to do it lands in
     // whichever of the phases below asks first.
@@ -211,6 +283,7 @@ pub(crate) fn find_unused(
         .map(|index| ProjectFile {
             path: &project.files[index],
             definitions: project.file_definitions(index),
+            positions: project.file_positions(index),
             references: &project.facts[index].references,
             hints: &project.facts[index].hints,
         })
@@ -237,7 +310,17 @@ pub(crate) fn find_unused(
         },
     );
     timings.end("framework rules");
-    let uses = find_uses(&project, &classes, reads, &rules.typed_dict_reads());
+    let names = &*project.table;
+    let (uses, keys) = find_uses(
+        &project,
+        names,
+        &classes,
+        reads,
+        &rules.typed_dict_reads(),
+        reused,
+    );
+    // No unit records keys after the uses, so the caches forget the keys of their answers.
+    hierarchy.close_keys();
     timings.end("uses");
     let (kept, ignored) = find_roots(&project, &hierarchy, options, &rules);
     timings.end("roots");
@@ -256,7 +339,7 @@ pub(crate) fn find_unused(
         Some(_) => Vec::new(),
         None => kept.iter().map(|(id, _)| *id).collect(),
     };
-    let mut graph = Graph::new(&project, &uses, &classes, reveals, reachable);
+    let mut graph = Graph::new(&project, &uses, &classes, names, reveals, reachable);
 
     // An ignore comment is needed for a module that does not run without it, or for a definition that
     // is unused without it. Such a module then runs, such a definition is used, and so is what they
@@ -290,10 +373,10 @@ pub(crate) fn find_unused(
     let revealer =
         reveals.then(|| Revealer::new(&project, &graph, &all_used, &rules, &kept, &needed));
     let missing = missing_packages(&project, hierarchy.resolver());
-    let mut findings = findings(
+    let (findings, anchors): (Vec<Finding>, Vec<Option<(usize, usize)>>) = findings(
         &project,
         &missing,
-        &discovered,
+        discovered,
         &syntax_errors,
         &all_used,
         &needed,
@@ -302,14 +385,15 @@ pub(crate) fn find_unused(
         &is_transitive,
         &overloads,
         revealer.as_ref(),
-    );
-    if !discovery.errors.is_empty() {
-        findings.extend(discovery.errors);
-        findings.sort_by(|left, right| {
-            (&left.path, left.line, left.column).cmp(&(&right.path, right.line, right.column))
-        });
+    )
+    .into_iter()
+    .unzip();
+    if let Some(session) = session {
+        session.finish(&project, &uses, &keys, &hierarchy, &findings, &anchors);
     }
+    let findings = with_discovery_errors(findings, discovery_errors);
     timings.end("findings");
+    let files = project.files.clone();
 
     // The command exits after the check, and the system frees its memory at once, which is faster than
     // dropping the many small parts of these one by one, as clang does too. A caller that checks many
@@ -322,13 +406,28 @@ pub(crate) fn find_unused(
     std::mem::forget(hierarchy);
     std::mem::forget(project);
 
+    Check {
+        findings,
+        files,
+        keys,
+    }
+}
+
+/// Add the errors of finding the files to the findings, in order.
+fn with_discovery_errors(mut findings: Vec<Finding>, errors: Vec<Finding>) -> Vec<Finding> {
+    if !errors.is_empty() {
+        findings.extend(errors);
+        findings.sort_by(|left, right| {
+            (&left.path, left.line, left.column).cmp(&(&right.path, right.line, right.column))
+        });
+    }
     findings
 }
 
 impl Project {
     /// Check whether a module is named by a pattern, by its name or by its name from the project root,
     /// given by the literal parts of the pattern, as `ModulePattern` holds them.
-    fn matches_pattern(&self, file: usize, parts: &[String]) -> bool {
+    fn matches_pattern(&self, file: usize, parts: &[impl AsRef<str>]) -> bool {
         ModulePattern::matches(parts, &self.names[file].name)
             || self.root_names[file]
                 .as_ref()
@@ -344,6 +443,17 @@ impl Project {
             .copied()
             .unwrap_or(self.definitions.len());
         start..end
+    }
+
+    /// The line and column of the name of a definition.
+    fn position(&self, id: DefinitionId) -> (u32, u32) {
+        let file = self.definition_files[id];
+        self.facts[file].positions[id - self.first_definition[file]]
+    }
+
+    /// The line and column of the name of each definition of a file.
+    fn file_positions(&self, file: usize) -> &[(u32, u32)] {
+        &self.facts[file].positions
     }
 
     /// The definitions of a file.
@@ -393,8 +503,10 @@ impl Project {
     /// Check whether a dotted name is in a module of the project: whether a start of it, shorter than
     /// the whole, is the name of one.
     fn holds(&self, name: &str) -> bool {
-        name.match_indices('.')
-            .any(|(index, _)| self.files_by_name.contains_key(&name[..index]))
+        name.match_indices('.').any(|(index, _)| {
+            record_module_name(&*self.table, &name[..index]);
+            self.files_by_name.contains_key(&name[..index])
+        })
     }
 }
 

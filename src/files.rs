@@ -10,6 +10,7 @@ use ruff_python_parser::Parsed;
 use ruff_text_size::Ranged;
 use rustc_hash::FxHashMap;
 
+use crate::cache::{hash_of, interface_hash};
 use crate::definitions::{Definition, Kind};
 use crate::ignores::{IgnoreComment, find_ignore_comments};
 use crate::models::{Finding, Rule};
@@ -27,6 +28,9 @@ static CODING: LazyLock<Regex> = LazyLock::new(|| {
 pub(crate) struct FileFacts {
     /// The definitions of the file.
     pub definitions: Vec<Definition>,
+    /// The line and column of the name of each definition, by its index, each starting at 1. The
+    /// column is in characters.
+    pub positions: Vec<(u32, u32)>,
     /// What the file refers to.
     pub references: References,
     /// The reads of the file that only the uses of its code are found from, which are taken once
@@ -46,6 +50,11 @@ pub(crate) struct FileFacts {
     pub lazy: Arc<FxHashMap<String, Vec<Binding>>>,
     /// Whether the file is run as a script: it checks `if __name__ == "__main__":` at its top level.
     pub is_script: bool,
+    /// The hash of the reads of the file, without their positions.
+    pub reads_hash: u64,
+    /// The hash of what other files can see of the file, without positions: its definitions,
+    /// references other than its reads, hints, `lazy` and `is_script`.
+    pub interface_hash: u64,
 }
 
 /// Find what each Python file defines and refers to, or a finding for a file that does not parse.
@@ -74,15 +83,26 @@ pub(crate) fn analyze_file(path: &Arc<Path>) -> Result<FileFacts, Finding> {
         syntax_error(line, column, error.error.to_string())
     })?;
 
-    let (definitions, mut references, hints) = walk_module(parsed.syntax(), &positions, false);
+    let (definitions, definition_positions, mut references, hints) =
+        walk_module(parsed.syntax(), &positions, false);
     let reads = references.take_reads();
     let (ignore_comments, ignore_findings) =
         find_ignore_comments(&text, parsed.tokens(), &positions, path);
     let (reveal_comments, reveal_findings) =
         find_reveal_comments(&text, parsed.tokens(), &positions, path);
-    let lazy = Arc::new(lazy_imports(&parsed, &positions, &definitions, &references));
+    let lazy = Arc::new(lazy_imports(
+        &parsed,
+        &positions,
+        &definitions,
+        &definition_positions,
+        &references,
+    ));
+    let is_script = is_script(parsed.syntax());
+    let reads_hash = hash_of(&reads);
+    let interface_hash = interface_hash(&definitions, &references, &hints, &lazy, is_script);
     Ok(FileFacts {
         definitions,
+        positions: definition_positions,
         references,
         reads,
         hints,
@@ -91,7 +111,9 @@ pub(crate) fn analyze_file(path: &Arc<Path>) -> Result<FileFacts, Finding> {
         reveal_comments,
         reveal_findings,
         lazy,
-        is_script: is_script(parsed.syntax()),
+        is_script,
+        reads_hash,
+        interface_hash,
     })
 }
 
@@ -109,8 +131,15 @@ pub(crate) fn analyze_symbols(path: &Path) -> Option<ModuleFacts> {
     let text = decode_source(&bytes).ok()?;
     let positions = SourcePositions::new(&text);
     let parsed = ruff_python_parser::parse_module(&text).ok()?;
-    let (definitions, references, _) = walk_module(parsed.syntax(), &positions, true);
-    let lazy = Arc::new(lazy_imports(&parsed, &positions, &definitions, &references));
+    let (definitions, definition_positions, references, _) =
+        walk_module(parsed.syntax(), &positions, true);
+    let lazy = Arc::new(lazy_imports(
+        &parsed,
+        &positions,
+        &definitions,
+        &definition_positions,
+        &references,
+    ));
     Some(ModuleFacts {
         definitions,
         references,
@@ -245,6 +274,7 @@ fn lazy_imports(
     parsed: &Parsed<ModModule>,
     positions: &SourcePositions,
     definitions: &[Definition],
+    definition_positions: &[(u32, u32)],
     references: &References,
 ) -> FxHashMap<String, Vec<Binding>> {
     // The last definition of `__getattr__` at the top level of the module is the one that counts.
@@ -262,11 +292,14 @@ fn lazy_imports(
     let mut lazy: FxHashMap<String, Vec<Binding>> = FxHashMap::default();
     // No two functions of a module have their name at the same place.
     let Some(function) = line.and_then(|line| {
-        definitions.iter().position(|definition| {
-            definition.kind == Kind::Function
-                && definition.line == line
-                && definition.name == "__getattr__"
-        })
+        definitions
+            .iter()
+            .zip(definition_positions)
+            .position(|(definition, position)| {
+                definition.kind == Kind::Function
+                    && position.0 == line
+                    && definition.name == "__getattr__"
+            })
     }) else {
         return lazy;
     };
@@ -312,5 +345,50 @@ mod tests {
             ])
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod hash_tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    fn facts(source: &str) -> super::FileFacts {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path: Arc<Path> = Arc::from(directory.path().join("module.py"));
+        std::fs::write(&path, source).expect("writes");
+        super::analyze_file(&path).expect("parses")
+    }
+
+    #[test]
+    fn comments_change_no_hash() {
+        let before = facts("def f():\n    return g()\n");
+        let after = facts("# note\n\ndef f():\n    # why\n    return g()\n");
+        assert_eq!(before.reads_hash, after.reads_hash);
+        assert_eq!(before.interface_hash, after.interface_hash);
+    }
+
+    #[test]
+    fn a_body_changes_the_reads_only() {
+        // A plain call, as the calls that a function returns are hints that frameworks read.
+        let before = facts("def f():\n    g()\n");
+        let after = facts("def f():\n    h()\n");
+        assert_ne!(before.reads_hash, after.reads_hash);
+        assert_eq!(before.interface_hash, after.interface_hash);
+    }
+
+    #[test]
+    fn a_definition_changes_the_interface() {
+        let before = facts("def f():\n    return g()\n");
+        let after = facts("def f():\n    return g()\n\ndef k():\n    pass\n");
+        assert_ne!(before.interface_hash, after.interface_hash);
+    }
+
+    #[test]
+    fn blank_lines_change_no_hash() {
+        let before = facts("def f():\n    return g()\n");
+        let after = facts("\n\ndef f():\n    return g()\n");
+        assert_eq!(before.reads_hash, after.reads_hash);
+        assert_eq!(before.interface_hash, after.interface_hash);
     }
 }

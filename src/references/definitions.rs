@@ -301,17 +301,11 @@ impl<'a> Walker<'_, '_> {
         }
         let definition = Definition {
             decorators: decorator_names(&function.decorator_list),
-            ..self.definition(
-                kind,
-                &function.name,
-                function.name.start(),
-                class,
-                enclosing_function,
-            )
+            ..self.definition(kind, &function.name, class, enclosing_function)
         };
         let index = Index::new(self.definitions.len());
         scope.function = Some(index);
-        self.definitions.push(definition);
+        self.add_definition(definition, function.name.start());
         (scope, index)
     }
 
@@ -396,28 +390,33 @@ impl<'a> Walker<'_, '_> {
         if index != next {
             return;
         }
-        self.definitions.push(Definition {
+        let definition = Definition {
             unpacked,
             annotation: annotation.cloned(),
             call: call.cloned(),
             string: string.cloned(),
             wrapped_by: wrapped_by.cloned(),
-            ..self.definition(kind, name, position, class, None)
-        });
+            ..self.definition(kind, name, class, None)
+        };
+        self.add_definition(definition, position);
     }
 
-    /// Start a definition of a name at a position, in the function that the node is in, with the
+    /// Add a definition, with the position of its name in the source.
+    pub(super) fn add_definition(&mut self, definition: Definition, position: TextSize) {
+        self.locations.push(self.positions.line_column(position));
+        self.definitions.push(definition);
+    }
+
+    /// Start a definition of a name, in the function that the node is in, with the
     /// class that it is in and the function that it is in outside a class, and no decorators, base
     /// classes, annotation, call, string or wrapping decorator, not unpacked and not merged.
     pub(super) fn definition(
         &self,
         kind: Kind,
         name: &str,
-        position: TextSize,
         class: Option<Index>,
         function: Option<Index>,
     ) -> Definition {
-        let (line, column) = self.positions.line_column(position);
         let qualified = |outer: Index, separator| {
             [
                 self.definitions[outer.get()].qualified_name.as_str(),
@@ -432,8 +431,6 @@ impl<'a> Walker<'_, '_> {
             (None, None) => name.to_string(),
         };
         Definition {
-            line,
-            column,
             kind,
             name: name.to_string(),
             qualified_name,

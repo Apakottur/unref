@@ -1,6 +1,7 @@
 abstractmethod
 addoption
 addopts
+allocvec
 anyio
 Apakottur
 appcontext
@@ -99,6 +100,7 @@ musllinux
 mypy
 mysite
 nitpicky
+nsec
 openlibrary
 orelse
 pathlib
@@ -140,6 +142,7 @@ rustup
 saleor
 sdist
 seekable
+serde
 setattr
 setdefault
 setuptools
@@ -160,18 +163,23 @@ taplo
 Tarjan
 templatetags
 tikv
+twox
 typer
 typeshed
 unref
+UNREFC
+UNREFD
 URLCONF
 urlpatterns
 vararg
+varint
 venv
 viewset
 viewsets
 worktrees
 writelines
 wsgi
+xxhash
 Yossi
 zizmor
 zulip
@@ -191,6 +199,7 @@ isnumeric
 isprintable
 isspace
 istitle
+keepends
 ljust
 lstrip
 maketrans

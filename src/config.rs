@@ -64,6 +64,8 @@ pub(crate) struct Config {
     /// The patterns of the files and directories that are run or imported from outside the project,
     /// which are entry points besides those that are found. Only with `strict_entry_points`.
     pub extra_entry_points: Vec<String>,
+    /// The directory of the cache, or None for `.unref_cache` in the root of the project.
+    pub cache_dir: Option<PathBuf>,
     /// The directory that the paths of the configuration are relative to, and that is checked when no
     /// paths are given: the directory of a `pyproject.toml` that is found, or else the current one.
     pub root: PathBuf,
@@ -100,6 +102,7 @@ impl Default for Config {
             show_transitive: false,
             strict_entry_points: false,
             extra_entry_points: Vec::new(),
+            cache_dir: None,
             root: PathBuf::from("."),
         }
     }
@@ -139,6 +142,7 @@ pub(crate) fn load_config(path: Option<&Path>) -> Result<Config, String> {
             .iter()
             .map(|file| root.join(file))
             .collect();
+        config.cache_dir = config.cache_dir.map(|directory| root.join(directory));
         config.root = root;
     }
     Ok(config)
@@ -350,6 +354,7 @@ fn parse(options: &Table, path: &Path) -> Result<Config, String> {
             "show-transitive",
             "strict-entry-points",
             "extra-entry-points",
+            "cache-dir",
         ],
         &place,
     )?;
@@ -365,6 +370,7 @@ fn parse(options: &Table, path: &Path) -> Result<Config, String> {
     };
 
     let python = string_option(options, "python", &place)?.map(PathBuf::from);
+    let cache_dir = string_option(options, "cache-dir", &place)?.map(PathBuf::from);
 
     let dummy_variable_rgx = string_option(options, "dummy-variable-rgx", &place)?
         .unwrap_or(DEFAULT_DUMMY_VARIABLE_RGX)
@@ -422,6 +428,7 @@ fn parse(options: &Table, path: &Path) -> Result<Config, String> {
         show_transitive,
         strict_entry_points,
         extra_entry_points,
+        cache_dir,
         ..Config::default()
     })
 }

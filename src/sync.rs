@@ -47,6 +47,22 @@ impl<K: Hash + Eq, V: Clone> Memo<K, V> {
     pub(crate) fn insert(&self, key: K, value: V) {
         write(self.shard(&key)).insert(key, value);
     }
+
+    /// Every key with the value cached for it, in no order.
+    pub(crate) fn entries(&self) -> Vec<(K, V)>
+    where
+        K: Clone,
+    {
+        self.shards
+            .iter()
+            .flat_map(|shard| {
+                read(shard)
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
 }
 
 /// Lock for reading. A thread that panics ends the check, so a poisoned lock is never read after it.

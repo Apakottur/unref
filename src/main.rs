@@ -1,5 +1,6 @@
 //! An extremely fast Python dead code finder, written in Rust.
 
+mod cache;
 mod classes;
 mod config;
 mod definitions;
@@ -11,6 +12,7 @@ mod frameworks;
 mod ignores;
 mod models;
 mod modules;
+mod names;
 mod positions;
 mod references;
 mod resolver;
@@ -28,6 +30,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
+use crate::cache::Cache;
 use crate::config::{OutputFormat, load_config};
 use crate::discover::{discover_for_listing, rebase};
 use crate::engine::find_unused;
@@ -140,6 +143,14 @@ struct Cli {
     )]
     no_respect_gitignore: bool,
 
+    /// Directory of the cache. Defaults to .unref_cache in the root of the project.
+    #[arg(long, value_name = "PATH")]
+    cache_dir: Option<PathBuf>,
+
+    /// Neither read nor write the cache.
+    #[arg(long)]
+    no_cache: bool,
+
     /// Print the wall time of each phase of the check to the standard error, after the findings.
     #[arg(long, hide = true)]
     timings: bool,
@@ -224,7 +235,24 @@ fn main() -> ExitCode {
 
     options.python = environment;
     let mut timings = Timings::new(cli.timings);
-    let findings = pool.install(|| find_unused(&options, &paths, &mut timings));
+    let cache = if cli.no_cache {
+        None
+    } else {
+        let directory = cli
+            .cache_dir
+            .or_else(|| options.cache_dir.clone())
+            .unwrap_or_else(|| options.root.join(".unref_cache"));
+        cache::header(&options, &paths).map(|header| Cache::new(directory, header))
+    };
+    let findings = pool.install(|| find_unused(&options, &paths, &mut timings, cache.as_ref()));
+    // A debugging aid: the findings of the cache are checked against those of a check without it.
+    if cache.is_some() && std::env::var_os("UNREF_CHECK_CACHE").is_some() {
+        let cold = pool.install(|| find_unused(&options, &paths, &mut Timings::new(false), None));
+        if cold != findings {
+            report_cache_difference(&findings, &cold, timings.taken());
+            return ExitCode::from(CHECK_CACHE_FAILED);
+        }
+    }
 
     let output_format = cli.output_format.unwrap_or(options.output_format);
     let show_transitive = flag(
@@ -302,6 +330,49 @@ fn directory_under_root(root: &Path) -> PathBuf {
 fn parse_jobs(value: &str) -> Result<NonZeroUsize, String> {
     let jobs: usize = value.parse().map_err(|error| format!("{error}"))?;
     NonZeroUsize::new(jobs).ok_or_else(|| "the number of jobs must be at least 1".to_string())
+}
+
+/// The exit status of a run whose cache gives other findings than a check without it, under
+/// `UNREF_CHECK_CACHE`.
+const CHECK_CACHE_FAILED: u8 = 3;
+
+/// Print which findings the cache gave that a check without it does not, and the other way around,
+/// with the way that the run went with its cache.
+#[expect(clippy::print_stderr, reason = "the difference is for the user")]
+fn report_cache_difference(cached: &[Finding], cold: &[Finding], path: Option<cache::Path>) {
+    let line = |finding: &Finding| {
+        let transitive = if finding.transitive {
+            " (transitive)"
+        } else {
+            ""
+        };
+        format!("{finding}{transitive}")
+    };
+    let cached_lines: Vec<String> = cached.iter().map(line).collect();
+    let cold_lines: Vec<String> = cold.iter().map(line).collect();
+    eprintln!(
+        "Error: UNREF_CHECK_CACHE: the cache ({}) gave {} findings where a check without it gives {}",
+        path.map_or("no path", cache::Path::name),
+        cached.len(),
+        cold.len()
+    );
+    for added in cached_lines
+        .iter()
+        .filter(|line| !cold_lines.contains(line))
+    {
+        eprintln!("  added: {added}");
+    }
+    for missing in cold_lines
+        .iter()
+        .filter(|line| !cached_lines.contains(line))
+    {
+        eprintln!("  missing: {missing}");
+    }
+    if cached_lines.iter().all(|line| cold_lines.contains(line))
+        && cold_lines.iter().all(|line| cached_lines.contains(line))
+    {
+        eprintln!("  the same findings, in another order or with other details");
+    }
 }
 
 /// Print an error and give the exit status of an error.

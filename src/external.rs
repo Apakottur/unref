@@ -4,17 +4,23 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use rustc_hash::FxHashMap;
+use std::sync::Mutex;
 
+use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
+
+use crate::definitions::Definition;
 use crate::files::analyze_symbols;
 use crate::modules::{ModuleName, resolve};
+use crate::references::{Binding, References};
 use crate::symbols::ModuleSymbols;
+use crate::sync::lock;
 
 /// The suffixes of compiled modules, besides those with a tag such as `.cpython-313-x86_64-linux-gnu.so`.
 const EXTENSION_SUFFIXES: [&str; 2] = ["so", "pyd"];
 
 /// Where a module is found: its file, if it has one, and whether it is a package.
-type Located = Option<(Option<PathBuf>, bool)>;
+pub(crate) type Located = Option<(Option<PathBuf>, bool)>;
 
 /// The source file of a module, with whether the module is a package.
 type Source = (Arc<Path>, bool);
@@ -30,10 +36,14 @@ impl ExternalModule {
     /// Get the symbols of the module, by its dotted name, or None if it has no source or does not
     /// parse. The first thread that asks reads the source, and the others wait for it: reading it in
     /// each of them takes as much time and memory again, and a generated module can be megabytes.
-    pub(crate) fn symbols(&self, name: &str) -> Option<Arc<ModuleSymbols>> {
+    pub(crate) fn symbols(
+        &self,
+        name: &str,
+        records: Option<&ExternalRecords>,
+    ) -> Option<Arc<ModuleSymbols>> {
         let read = || {
             let (file, is_package) = self.source.clone()?;
-            read_source(name, file, is_package).map(Arc::new)
+            read_source(name, file, is_package, records).map(Arc::new)
         };
         self.symbols.get_or_init(read).clone()
     }
@@ -52,7 +62,137 @@ pub(crate) struct ExternalModules {
     modules: FxHashMap<String, Arc<ExternalModule>>,
     found: FxHashMap<String, Located>,
     /// The entries of each directory that was looked in, each with whether it is a directory.
-    listings: FxHashMap<PathBuf, FxHashMap<OsString, bool>>,
+    /// Each with the stamp of the directory, taken before it was listed, so that an entry added while
+    /// it is listed changes a stamp that the cache kept.
+    listings: FxHashMap<PathBuf, (Option<FileStamp>, FxHashMap<OsString, bool>)>,
+    /// What the cache keeps of the modules that were read, if there is a cache.
+    records: Option<Arc<ExternalRecords>>,
+    /// Each top-level name that was looked for in the directories of the project, with whether it was
+    /// found there.
+    in_project: FxHashMap<String, bool>,
+}
+
+/// The size, modification time and identity of a file.
+pub(crate) type FileStamp = (u64, u64, u64);
+
+/// The size, modification time and identity of a file, as `file_stamp` and `file_identity` give them.
+pub(crate) fn project_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok()?;
+    let nanoseconds = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some((
+        metadata.len(),
+        u64::try_from(nanoseconds).ok()?,
+        file_identity(&metadata),
+    ))
+}
+
+/// A hash of the inode and the change time of a file, which a write or rename that keeps its size
+/// and modification time still changes, or 0 where the system has neither.
+fn file_identity(metadata: &std::fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::hash::Hasher as _;
+        use std::os::unix::fs::MetadataExt;
+        let mut hasher = twox_hash::XxHash3_64::new();
+        hasher.write(&metadata.dev().to_le_bytes());
+        hasher.write(&metadata.ino().to_le_bytes());
+        hasher.write(&metadata.ctime().to_le_bytes());
+        hasher.write(&metadata.ctime_nsec().to_le_bytes());
+        hasher.finish()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        0
+    }
+}
+
+/// The size and modification time of a file, in nanoseconds since the epoch, if it has them.
+pub(crate) fn file_stamp(path: &Path) -> Option<(u64, u64)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok()?;
+    let nanoseconds = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some((metadata.len(), u64::try_from(nanoseconds).ok()?))
+}
+
+/// The symbols of modules outside the project that the cache kept, by the path of their source, and
+/// those that this run read, for the cache to keep.
+///
+/// A record is what `read_source` reads of a module, as `postcard` of `ExternalFacts`, and holds for as
+/// long as the size and modification time of the source are those that it was read with.
+#[derive(Default)]
+pub(crate) struct ExternalRecords {
+    /// The records of the cache, each with the size and modification time of its source.
+    stored: FxHashMap<PathBuf, (FileStamp, Vec<u8>)>,
+    /// The sources that this run read whose records held, and those that it read again or anew.
+    read: Mutex<(FxHashSet<PathBuf>, Vec<ExternalRecord>)>,
+}
+
+/// A record of a module outside the project: its source, with the size and modification time that it
+/// was read with, and the record.
+pub(crate) type ExternalRecord = (PathBuf, FileStamp, Vec<u8>);
+
+/// What the cache keeps of a module outside the project: what `ModuleSymbols::of` takes, or None if it
+/// does not parse.
+#[derive(Serialize, Deserialize)]
+struct ExternalFacts {
+    definitions: Vec<Definition>,
+    references: References,
+    lazy: FxHashMap<String, Vec<Binding>>,
+}
+
+impl ExternalFacts {
+    /// Read the facts of a module outside the project from its source, or None if it does not parse.
+    fn read(file: &Path) -> Option<Self> {
+        analyze_symbols(file).map(|facts| Self {
+            definitions: facts.definitions,
+            references: facts.references,
+            lazy: Arc::unwrap_or_clone(facts.lazy),
+        })
+    }
+}
+
+impl ExternalRecords {
+    /// Keep the records of the cache.
+    pub(crate) fn new(stored: FxHashMap<PathBuf, (FileStamp, Vec<u8>)>) -> Self {
+        Self {
+            stored,
+            read: Mutex::default(),
+        }
+    }
+
+    /// The sources whose records held, and those that were read anew with their records.
+    pub(crate) fn take_read(&self) -> (FxHashSet<PathBuf>, Vec<ExternalRecord>) {
+        std::mem::take(&mut *lock(&self.read))
+    }
+
+    /// Read what `ModuleSymbols::of` takes of a source, from its record if it holds, and else from the
+    /// source, keeping a record of it.
+    fn facts(&self, file: &Arc<Path>) -> Option<ExternalFacts> {
+        let stamp = project_stamp(file);
+        if let Some(stamp) = stamp
+            && let Some((stored, bytes)) = self.stored.get(&**file)
+            && *stored == stamp
+            && let Ok(facts) = postcard::from_bytes::<Option<ExternalFacts>>(bytes)
+        {
+            lock(&self.read).0.insert(file.to_path_buf());
+            return facts;
+        }
+        let facts = ExternalFacts::read(file);
+        if let Some(stamp) = stamp
+            && let Ok(bytes) = postcard::to_allocvec(&facts)
+        {
+            lock(&self.read).1.push((file.to_path_buf(), stamp, bytes));
+        }
+        facts
+    }
 }
 
 impl ExternalModules {
@@ -63,7 +203,49 @@ impl ExternalModules {
             modules: FxHashMap::default(),
             found: FxHashMap::default(),
             listings: FxHashMap::default(),
+            records: None,
+            in_project: FxHashMap::default(),
         }
+    }
+
+    /// Read the modules through the records of the cache, and keep records of those read anew.
+    pub(crate) fn with_records(mut self, records: Arc<ExternalRecords>) -> Self {
+        self.records = Some(records);
+        self
+    }
+
+    /// The directories that modules are imported from, in order.
+    pub(crate) fn search_path(&self) -> &[PathBuf] {
+        &self.search_path
+    }
+
+    /// How many of the first directories of the search path are those of the project.
+    pub(crate) fn project_directories(&self) -> usize {
+        self.project_directories
+    }
+
+    /// The records of the cache that the modules are read through, if there is a cache.
+    pub(crate) fn records(&self) -> Option<Arc<ExternalRecords>> {
+        self.records.clone()
+    }
+
+    /// Every module that was looked for, with where it was found.
+    pub(crate) fn located(&self) -> impl Iterator<Item = (&str, &Located)> {
+        self.found
+            .iter()
+            .map(|(name, found)| (name.as_str(), found))
+    }
+
+    /// The directories that were looked in.
+    pub(crate) fn listed(&self) -> impl Iterator<Item = (&Path, Option<FileStamp>)> {
+        self.listings
+            .iter()
+            .map(|(directory, (stamp, _))| (directory.as_path(), *stamp))
+    }
+
+    /// Find a module, with its file and whether it is a package, as it is looked for when imported.
+    pub(crate) fn find_module(&mut self, name: &str) -> Located {
+        self.locate(name)
     }
 
     /// Tell whether a module is found, whether or not it has a source that can be read, such as a
@@ -76,8 +258,21 @@ impl ExternalModules {
     /// are imported from, as a package of the project that is imported by a name the project does not
     /// know it by, such as `odoo` for a project whose root is the `odoo` directory itself.
     pub(crate) fn in_project_directories(&mut self, name: &str) -> bool {
+        if let Some(&found) = self.in_project.get(name) {
+            return found;
+        }
         let directories = self.search_path[..self.project_directories].to_vec();
-        self.find(name, &directories).is_some()
+        let found = self.find(name, &directories).is_some();
+        self.in_project.insert(name.to_string(), found);
+        found
+    }
+
+    /// Every top-level name that was looked for in the directories of the project, with whether it
+    /// was found there.
+    pub(crate) fn in_project(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.in_project
+            .iter()
+            .map(|(name, &found)| (name.as_str(), found))
     }
 
     /// Get the module of a dotted name, which is read when it is first asked for.
@@ -127,13 +322,15 @@ impl ExternalModules {
 
     /// The entries of a directory, each with whether it is a directory, following links.
     fn listing(&mut self, directory: &Path) -> &FxHashMap<OsString, bool> {
-        self.listings
+        &self
+            .listings
             .entry(directory.to_path_buf())
             .or_insert_with(|| {
+                let stamp = project_stamp(directory);
                 let Ok(entries) = std::fs::read_dir(directory) else {
-                    return FxHashMap::default();
+                    return (stamp, FxHashMap::default());
                 };
-                entries
+                let entries = entries
                     .filter_map(Result::ok)
                     .map(|entry| {
                         let is_directory = match entry.file_type() {
@@ -143,8 +340,10 @@ impl ExternalModules {
                         };
                         (entry.file_name(), is_directory)
                     })
-                    .collect()
+                    .collect();
+                (stamp, entries)
             })
+            .1
     }
 
     /// Find the file of a module in a directory, in the order that Python looks for it: a compiled
@@ -207,9 +406,18 @@ impl ExternalModules {
     }
 }
 
-/// Read the symbols of a module outside the project from its source, or None if it does not parse.
-fn read_source(name: &str, file: Arc<Path>, is_package: bool) -> Option<ModuleSymbols> {
-    let facts = analyze_symbols(&file)?;
+/// Read the symbols of a module outside the project from its source, or None if it does not parse,
+/// through the records of the cache if there are some.
+pub(crate) fn read_source(
+    name: &str,
+    file: Arc<Path>,
+    is_package: bool,
+    records: Option<&ExternalRecords>,
+) -> Option<ModuleSymbols> {
+    let facts = match records {
+        Some(records) => records.facts(&file)?,
+        None => ExternalFacts::read(&file)?,
+    };
     Some(ModuleSymbols::of(
         file,
         ModuleName {
@@ -220,7 +428,7 @@ fn read_source(name: &str, file: Arc<Path>, is_package: bool) -> Option<ModuleSy
         },
         &facts.definitions,
         &facts.references,
-        facts.lazy,
+        Arc::new(facts.lazy),
     ))
 }
 

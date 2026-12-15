@@ -3,11 +3,13 @@
 use ruff_python_ast::name::Name;
 use ruff_python_ast::{self as ast, Decorator, Expr};
 
+use serde::{Deserialize, Serialize};
+
 use crate::models::Rule;
 use crate::references::{Index, Owner};
 
 /// What is defined.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum Kind {
     Function,
     Class,
@@ -35,12 +37,8 @@ impl Kind {
 }
 
 /// Something that a Python module defines.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash, Serialize, Deserialize)]
 pub(crate) struct Definition {
-    /// The line of the name of the definition in the file, starting at 1.
-    pub line: u32,
-    /// The column of the name of the definition in its line, in characters, starting at 1.
-    pub column: u32,
     /// What is defined.
     pub kind: Kind,
     /// The name of the definition.

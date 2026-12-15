@@ -54,6 +54,8 @@ def run(
     exit_zero: bool = False,
     timings: bool = False,
     version: bool = False,
+    no_cache: bool = False,
+    cache_dir: str | Path | None = None,
     args: Sequence[str] = (),
     env: Mapping[str, str | None] | None = None,
     cwd: Path | None = None,
@@ -77,6 +79,8 @@ def run(
         exit_zero: The `--exit-zero` option.
         timings: The `--timings` option.
         version: The `--version` option.
+        no_cache: The `--no-cache` option.
+        cache_dir: The `--cache-dir` option.
         args: Other arguments, as they are written on the command line, such as a short option.
         env: Environment variables to set for the run, or to remove with None.
         cwd: The directory to run it in, or None for the current directory.
@@ -91,6 +95,7 @@ def run(
         "--python": python,
         "--jobs": jobs,
         "--output-format": output_format,
+        "--cache-dir": cache_dir,
     }
     for option, value in values.items():
         if value is not None:
@@ -107,6 +112,7 @@ def run(
         if switch is not None:
             command.append(f"--{name}" if switch else f"--no-{name}")
     flags = {"--show-files": show_files, "--exit-zero": exit_zero, "--timings": timings, "--version": version}
+    flags["--no-cache"] = no_cache
     command += [flag for flag, given in flags.items() if given]
     command += [*args, *paths]
 

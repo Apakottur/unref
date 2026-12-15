@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::cache::keys::record_context;
 use crate::classes::ClassHierarchy;
 use crate::definitions::{Definition, Kind, property_name, setter_key};
 use crate::resolver::join;
@@ -235,6 +236,7 @@ impl<'a> Classes<'a> {
 
     /// Get the fields of the TypedDicts of a dotted name, such as `package.module.Event`.
     pub(super) fn fields_of(&self, dotted: &str) -> impl Iterator<Item = DefinitionId> {
+        record_context();
         self.by_dotted
             .get(dotted)
             .into_iter()
@@ -265,6 +267,9 @@ impl<'a> Classes<'a> {
         classes: impl IntoIterator<Item = ClassId>,
         name: &str,
     ) -> Option<Vec<DefinitionId>> {
+        // The members, and the classes whose members any read can stand for, depend on the classes
+        // of the whole project.
+        record_context();
         let by_class = self.by_member.get(name)?;
         let plain = property_name(name).and_then(|plain| self.by_member.get(plain));
         let mut found = Vec::new();
@@ -330,6 +335,7 @@ impl<'a> Classes<'a> {
         names: &FxHashSet<String>,
         name: &str,
     ) -> bool {
+        record_context();
         let classes: Vec<ClassId> = names
             .iter()
             .flat_map(|dotted| self.by_dotted.get(dotted).into_iter().flatten().copied())
@@ -354,6 +360,8 @@ impl<'a> Classes<'a> {
         name: &str,
         skip_own: bool,
     ) -> Option<Vec<DefinitionId>> {
+        // The classes that inherit from the class are anywhere in the project.
+        record_context();
         let id = self.ids[class] as usize;
         if self.metaclasses[id] || !self.by_member.contains_key(name) {
             return None;
@@ -383,6 +391,7 @@ impl<'a> Classes<'a> {
         class: DefinitionId,
         name: &str,
     ) -> Vec<DefinitionId> {
+        record_context();
         let id = self.ids[class] as usize;
         let members = self
             .by_member

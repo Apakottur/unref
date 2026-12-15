@@ -8,9 +8,13 @@ use std::sync::{Arc, Mutex, RwLock};
 use ruff_python_stdlib::builtins::is_python_builtin;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::cache::keys::{
+    KeyedMemo, record_context, record_external, record_interface, record_module_name,
+};
 use crate::definitions::LOCALS;
 use crate::external::ExternalModules;
 use crate::modules::ModuleName;
+use crate::names::Names as NameTable;
 use crate::references::Binding;
 use crate::symbols::ModuleSymbols;
 use crate::sync::{Memo, lock, read, write};
@@ -38,11 +42,13 @@ pub(crate) struct Resolver {
     by_path: Mutex<FxHashMap<PathBuf, usize>>,
     files_by_name: FxHashMap<String, Vec<usize>>,
     external: Mutex<ExternalModules>,
-    project_aliases: Memo<String, Names>,
-    star_imported: Memo<String, Arc<StarImport>>,
-    located: Memo<String, Located>,
+    project_aliases: KeyedMemo<String, Names>,
+    star_imported: KeyedMemo<String, Arc<StarImport>>,
+    located: KeyedMemo<String, Located>,
     /// Whether each top-level name is found where the modules of the project are imported from.
     in_project_directories: Memo<String, bool>,
+    /// The table of names of the check, which the names of the keys are numbered in.
+    names: Arc<NameTable>,
 }
 
 /// What names stand for, as they are followed: the dotted names on the way, and the classes and
@@ -80,6 +86,7 @@ impl Resolver {
         modules: Vec<Arc<ModuleSymbols>>,
         files_by_name: FxHashMap<String, Vec<usize>>,
         external: ExternalModules,
+        names: Arc<NameTable>,
     ) -> Self {
         let by_path = modules
             .iter()
@@ -92,16 +99,38 @@ impl Resolver {
             by_path: Mutex::new(by_path),
             files_by_name,
             external: Mutex::new(external),
-            project_aliases: Memo::default(),
-            star_imported: Memo::default(),
-            located: Memo::default(),
+            project_aliases: KeyedMemo::default(),
+            star_imported: KeyedMemo::default(),
+            located: KeyedMemo::default(),
             in_project_directories: Memo::default(),
+            names,
         }
     }
 
-    /// Get the symbols of a module, of the project or outside it, by its index.
+    /// Get the symbols of a module, of the project or outside it, by its index, and record that the
+    /// interface of a module of the project is read.
     pub(crate) fn module(&self, index: usize) -> Arc<ModuleSymbols> {
+        if index < self.project_count {
+            record_interface(index);
+        }
         read(&self.modules)[index].clone()
+    }
+
+    /// Forget the keys that the answers of the resolver were computed from, and keep none from now on.
+    pub(crate) fn close_keys(&self) {
+        self.project_aliases.close();
+        self.star_imported.close();
+        self.located.close();
+    }
+
+    /// Look at the modules outside the project that were looked for and read.
+    pub(crate) fn with_external<R>(&self, look: impl FnOnce(&mut ExternalModules) -> R) -> R {
+        look(&mut lock(&self.external))
+    }
+
+    /// Get the table of names of the check.
+    pub(crate) fn names(&self) -> &NameTable {
+        &self.names
     }
 
     /// Tell whether a module, by its index, is a module of the project.
@@ -117,14 +146,14 @@ impl Resolver {
         if let Some(found) = self.project_aliases.get(name) {
             return found;
         }
-        let mut trace = Trace {
-            within_project: true,
-            ..Trace::default()
-        };
-        self.trace(name.to_string(), &mut trace);
-        let found = Arc::new(trace.names);
-        self.project_aliases.insert(name.to_string(), found.clone());
-        found
+        self.project_aliases.compute(name.to_string(), || {
+            let mut trace = Trace {
+                within_project: true,
+                ..Trace::default()
+            };
+            self.trace(name.to_string(), &mut trace);
+            Arc::new(trace.names)
+        })
     }
 
     /// Get the dotted names that a name, as it is written in a module, stands for, such as
@@ -301,7 +330,13 @@ impl Resolver {
         if let Some(found) = self.star_imported.get(name) {
             return found;
         }
+        self.star_imported
+            .compute(name.to_string(), || self.follow_star_import(name))
+    }
 
+    /// Follow a name through the star imports of the modules, as `star_imported` does, without its
+    /// cache.
+    fn follow_star_import(&self, name: &str) -> Arc<StarImport> {
         // The name that each name is first star imported by, which is on the shortest way to it. The
         // other ways go round a cycle, through names that are no more the name than the shortest.
         let mut importers: FxHashMap<String, Option<String>> = FxHashMap::default();
@@ -358,9 +393,7 @@ impl Resolver {
             }
         }
 
-        let found = Arc::new(StarImport { names, sources });
-        self.star_imported.insert(name.to_string(), found.clone());
-        found
+        Arc::new(StarImport { names, sources })
     }
 
     /// Get the modules that a dotted name is in, each with the rest of the name in the module, such as
@@ -374,9 +407,8 @@ impl Resolver {
             return Vec::new();
         };
         let located = self.located.get(module).unwrap_or_else(|| {
-            let located: Located = self.locate_module(module).into();
-            self.located.insert(module.to_string(), located.clone());
-            located
+            self.located
+                .compute(module.to_string(), || self.locate_module(module).into())
         });
         located
             .iter()
@@ -393,11 +425,13 @@ impl Resolver {
             .map(|index| (parts[..index].join("."), parts[index..].join(".")))
             .collect();
         for (module, rest) in &starts {
+            record_module_name(&*self.names, module);
             if let Some(files) = self.files_by_name.get(module) {
                 return files.iter().map(|&file| (file, rest.clone())).collect();
             }
         }
         for (module, rest) in starts {
+            record_external(&*self.names, &module);
             if lock(&self.external).exists(&module) {
                 return self
                     .read_external(&module)
@@ -412,8 +446,10 @@ impl Resolver {
     /// Tell whether a dotted name is in a module of the project: whether a start of it, shorter than
     /// the whole, is the name of one.
     fn holds(&self, name: &str) -> bool {
-        name.match_indices('.')
-            .any(|(index, _)| self.files_by_name.contains_key(&name[..index]))
+        name.match_indices('.').any(|(index, _)| {
+            record_module_name(&*self.names, &name[..index]);
+            self.files_by_name.contains_key(&name[..index])
+        })
     }
 
     /// Tell whether a dotted name can stand for a name of the project without the sources of the
@@ -422,6 +458,8 @@ impl Resolver {
     pub(crate) fn may_hold(&self, name: &str) -> bool {
         self.holds(name)
             || name.split_once('.').is_some_and(|(first, _)| {
+                // Whether the name is found there changes the context, as the cache keeps it.
+                record_context();
                 self.in_project_directories.get(first).unwrap_or_else(|| {
                     let found = lock(&self.external).in_project_directories(first);
                     self.in_project_directories.insert(first.to_string(), found);
@@ -432,15 +470,23 @@ impl Resolver {
 
     /// Tell whether a module is found, in the project or outside it.
     pub(crate) fn exists(&self, name: &str) -> bool {
-        self.files_by_name.contains_key(name) || lock(&self.external).exists(name)
+        record_module_name(&*self.names, name);
+        if self.files_by_name.contains_key(name) {
+            return true;
+        }
+        record_external(&*self.names, name);
+        lock(&self.external).exists(name)
     }
 
     /// Get the module that is imported from outside the project by its name, and add its symbols to
     /// those of the project.
     fn read_external(&self, name: &str) -> Option<usize> {
         // The source is read without the lock, so that threads read different modules at once.
-        let module = lock(&self.external).module(name);
-        let external = module.symbols(name)?;
+        let (module, records) = {
+            let mut external = lock(&self.external);
+            (external.module(name), external.records())
+        };
+        let external = module.symbols(name, records.as_deref())?;
         let path = external.path.to_path_buf();
         // Held from the look to the push, so that two threads that read a module at once add it once.
         let mut by_path = lock(&self.by_path);
