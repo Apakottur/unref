@@ -10,7 +10,6 @@ use ruff_python_parser::Parsed;
 use ruff_text_size::Ranged;
 use rustc_hash::FxHashMap;
 
-use crate::cache::{hash_of, interface_hash};
 use crate::definitions::{Definition, Kind};
 use crate::ignores::{IgnoreComment, find_ignore_comments};
 use crate::models::{Finding, Rule};
@@ -50,11 +49,6 @@ pub(crate) struct FileFacts {
     pub lazy: Arc<FxHashMap<String, Vec<Binding>>>,
     /// Whether the file is run as a script: it checks `if __name__ == "__main__":` at its top level.
     pub is_script: bool,
-    /// The hash of the reads of the file, without their positions.
-    pub reads_hash: u64,
-    /// The hash of what other files can see of the file, without positions: its definitions,
-    /// references other than its reads, hints, `lazy` and `is_script`.
-    pub interface_hash: u64,
 }
 
 /// Find what each Python file defines and refers to, or a finding for a file that does not parse.
@@ -98,8 +92,6 @@ pub(crate) fn analyze_file(path: &Arc<Path>) -> Result<FileFacts, Finding> {
         &references,
     ));
     let is_script = is_script(parsed.syntax());
-    let reads_hash = hash_of(&reads);
-    let interface_hash = interface_hash(&definitions, &references, &hints, &lazy, is_script);
     Ok(FileFacts {
         definitions,
         positions: definition_positions,
@@ -112,8 +104,6 @@ pub(crate) fn analyze_file(path: &Arc<Path>) -> Result<FileFacts, Finding> {
         reveal_findings,
         lazy,
         is_script,
-        reads_hash,
-        interface_hash,
     })
 }
 
@@ -349,9 +339,13 @@ mod tests {
 }
 
 #[cfg(test)]
-mod hash_tests {
+mod change_tests {
     use std::path::Path;
     use std::sync::Arc;
+
+    use crate::cache::{
+        decode_facts, decode_reads, encode_facts, encode_reads, same_interface, same_reads,
+    };
 
     fn facts(source: &str) -> super::FileFacts {
         let directory = tempfile::tempdir().expect("temporary directory");
@@ -360,35 +354,63 @@ mod hash_tests {
         super::analyze_file(&path).expect("parses")
     }
 
+    /// Tell whether the reads and the interface of a file are the same after an edit, as a run with a
+    /// cache tells, with the parse before the edit as the cache kept it.
+    fn same(before: &str, after: &str) -> (bool, bool) {
+        let before = facts(before);
+        let kept = decode_facts(&encode_facts(&before)).expect("decodes");
+        let kept_reads = decode_reads(&encode_reads(&before.reads)).expect("decodes");
+        let after = facts(after);
+        (
+            same_reads(&kept_reads, &after.reads),
+            same_interface(&kept, &after),
+        )
+    }
+
     #[test]
-    fn comments_change_no_hash() {
-        let before = facts("def f():\n    return g()\n");
-        let after = facts("# note\n\ndef f():\n    # why\n    return g()\n");
-        assert_eq!(before.reads_hash, after.reads_hash);
-        assert_eq!(before.interface_hash, after.interface_hash);
+    fn comments_change_nothing() {
+        let changed = same(
+            "def f():\n    return g()\n",
+            "# note\n\ndef f():\n    # why\n    return g()\n",
+        );
+        assert_eq!(changed, (true, true));
     }
 
     #[test]
     fn a_body_changes_the_reads_only() {
         // A plain call, as the calls that a function returns are hints that frameworks read.
-        let before = facts("def f():\n    g()\n");
-        let after = facts("def f():\n    h()\n");
-        assert_ne!(before.reads_hash, after.reads_hash);
-        assert_eq!(before.interface_hash, after.interface_hash);
+        let changed = same("def f():\n    g()\n", "def f():\n    h()\n");
+        assert_eq!(changed, (false, true));
     }
 
     #[test]
     fn a_definition_changes_the_interface() {
-        let before = facts("def f():\n    return g()\n");
-        let after = facts("def f():\n    return g()\n\ndef k():\n    pass\n");
-        assert_ne!(before.interface_hash, after.interface_hash);
+        let changed = same(
+            "def f():\n    return g()\n",
+            "def f():\n    return g()\n\ndef k():\n    pass\n",
+        );
+        assert!(!changed.1);
     }
 
     #[test]
-    fn blank_lines_change_no_hash() {
-        let before = facts("def f():\n    return g()\n");
-        let after = facts("\n\ndef f():\n    return g()\n");
-        assert_eq!(before.reads_hash, after.reads_hash);
-        assert_eq!(before.interface_hash, after.interface_hash);
+    fn blank_lines_change_nothing() {
+        let changed = same("def f():\n    return g()\n", "\n\ndef f():\n    return g()\n");
+        assert_eq!(changed, (true, true));
+    }
+
+    #[test]
+    fn an_order_of_imports_or_reads_changes_nothing() {
+        // As a tool that sorts the imports does: the names are gathered in sets.
+        let names: Vec<String> = (0..40).map(|index| format!("name_{index}")).collect();
+        let write = |names: &[String]| {
+            let imports: String = names
+                .iter()
+                .map(|name| format!("from package import {name}\n"))
+                .collect();
+            let calls: String = names.iter().map(|name| format!("    {name}.go()\n")).collect();
+            format!("{imports}\n\ndef f():\n{calls}")
+        };
+        let reversed: Vec<String> = names.iter().rev().cloned().collect();
+        assert_eq!(same(&write(&names), &write(&reversed)), (true, true));
     }
 }

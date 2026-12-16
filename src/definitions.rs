@@ -37,7 +37,7 @@ impl Kind {
 }
 
 /// Something that a Python module defines.
-#[derive(Debug, Clone, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Definition {
     /// What is defined.
     pub kind: Kind,

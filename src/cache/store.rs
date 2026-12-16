@@ -5,17 +5,22 @@
 //! directories named so, and nothing else. A writer holds a lock on `lock` in it from checking that
 //! `index` is the one it read to renaming the new one; a run that finds it held does not write. In it:
 //!
-//! - `index` is the magic number `UNREFC02` and then the postcard of the identifier of `data` and of the
-//!   [`Index`]. It is written to `index.tmp` and renamed over `index`, so an interrupted run leaves either
-//!   the old or the new one.
-//! - `data` is the magic number `UNREFD02`, a random identifier, and then the records, which the rows of
-//!   the index point into. New records are appended. When more than half of `data` is not referenced, the
+//! - `index` is the magic number `UNREFC03`, the postcard of the identifier of `data` and of the
+//!   [`Index`], and the xxh3 of that postcard. It is written to `index.tmp` and renamed over `index`, so an
+//!   interrupted run leaves either the old or the new one.
+//! - `data` is the magic number `UNREFD03`, a random identifier, and then the records, which the rows of
+//!   the index point into. Each record is the xxh3 of its bytes and then its bytes. New records are appended. When more than half of `data` is not referenced, the
 //!   referenced records are copied into a new `data` with a new identifier, which is renamed over the old
 //!   one before the new `index` is. An index whose identifier does not match `data` is not read, so a run
 //!   interrupted between the two renames leaves a cache that is treated as missing.
 //!
 //! Records past the end of what an index refers to, left by an interrupted run, are never read, and the
 //! next compaction drops them. Reading the cache never fails the check: any problem gives `None`.
+//!
+//! The files are not synced to disk, as a sync of `data` takes longer than the rest of the write. A
+//! crash of the system can then leave an `index` whose records were not all written: a record whose
+//! bytes do not match its hash, as an `index` that does not match its own, is not read, so it is
+//! computed again.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -31,8 +36,10 @@ use twox_hash::XxHash3_64;
 use crate::models::Finding;
 use crate::names::Names;
 
-const INDEX_MAGIC: &[u8; 8] = b"UNREFC02";
-const DATA_MAGIC: &[u8; 8] = b"UNREFD02";
+const INDEX_MAGIC: &[u8; 8] = b"UNREFC03";
+const DATA_MAGIC: &[u8; 8] = b"UNREFD03";
+/// The length of the hash that starts each record.
+const CHECK: usize = 8;
 /// The length of the magic number and the identifier at the start of `data`.
 const DATA_HEADER: usize = 16;
 
@@ -75,8 +82,6 @@ pub(crate) struct FileRow {
     pub mtime_ns: u64,
     /// A hash of the inode and the change time of the file, where the system has them.
     pub identity: u64,
-    pub reads_hash: u64,
-    pub interface_hash: u64,
     /// A hash of the imports that `import_siblings` made relative in the file, or 0 for none. They
     /// change what the file stands for to the files that import from it, as its interface does.
     pub siblings_hash: u64,
@@ -303,6 +308,10 @@ impl Store {
     ) -> Option<Store> {
         let bytes = fs::read(index_path).ok()?;
         let body = bytes.strip_prefix(INDEX_MAGIC)?;
+        let (body, check) = body.split_at_checked(body.len().checked_sub(CHECK)?)?;
+        if check != checksum(body) {
+            return None;
+        }
         let ((data_id, index), read) = decode_index(body)?;
         if read != body.len() || index.header != *header {
             return None;
@@ -339,13 +348,13 @@ impl Store {
             .as_deref()
     }
 
-    /// The bytes of a record, or `None` if they run past the end of `data`.
+    /// The bytes of a record, or `None` if they run past the end of `data` or do not match their hash.
     pub(crate) fn record(&self, offset: u64, length: u32) -> Option<&[u8]> {
         let start = usize::try_from(offset).ok()?;
         if start < DATA_HEADER {
             return None;
         }
-        self.data()?.get(start..start.checked_add(length as usize)?)
+        checked(self.data()?.get(start..start.checked_add(length as usize)?)?)
     }
 
     /// The bytes of one record, read from disk on their own if `data` was not read whole yet.
@@ -366,6 +375,8 @@ impl Store {
         file.seek(SeekFrom::Start(offset)).ok()?;
         let mut bytes = vec![0; length as usize];
         file.read_exact(&mut bytes).ok()?;
+        checked(&bytes)?;
+        bytes.drain(..CHECK);
         Some(bytes)
     }
 
@@ -455,14 +466,17 @@ impl Store {
                 }
                 Record::Pending(position) => (
                     RecordKey::Pending(position),
-                    pending(position)?.len() as u64,
+                    (CHECK + pending(position)?.len()) as u64,
                 ),
             };
             if seen.insert(key) {
                 referenced += length;
             }
         }
-        let new_length: u64 = new_records.iter().map(|bytes| bytes.len() as u64).sum();
+        let new_length: u64 = new_records
+            .iter()
+            .map(|bytes| (CHECK + bytes.len()) as u64)
+            .sum();
 
         // Append to `data` if it is still the one the run read, and compact it otherwise or when more
         // than half of it would not be referenced.
@@ -484,22 +498,23 @@ impl Store {
         let mut files = index.files.clone();
         let mut globals = index.globals.clone();
         let data_id = match on_disk {
-            Some((mut file, data_id, end))
+            Some((file, data_id, end))
                 if (end - DATA_HEADER as u64 + new_length) <= 2 * referenced.max(1) =>
             {
                 let mut offsets = Vec::with_capacity(new_records.len());
                 let mut offset = end;
+                let mut file = io::BufWriter::with_capacity(1 << 20, file);
                 for bytes in new_records {
                     offsets.push(offset);
-                    offset += bytes.len() as u64;
-                    file.write_all(bytes)?;
+                    offset += (CHECK + bytes.len()) as u64;
+                    write_record(&mut file, bytes)?;
                 }
-                file.sync_data()?;
+                file.flush()?;
                 for record in records_mut(&mut files, &mut globals) {
                     if let Record::Pending(position) = *record {
                         *record = Record::Stored {
                             offset: offsets[position],
-                            length: record_length(new_records[position])?,
+                            length: record_length(CHECK + new_records[position].len())?,
                         };
                     }
                 }
@@ -523,21 +538,28 @@ impl Store {
                             (RecordKey::Pending(position), pending(position)?)
                         }
                     };
+                    // A stored record is copied with its hash, and a new one is written after its own.
+                    let length = match key {
+                        RecordKey::Stored(..) => content.len(),
+                        RecordKey::Pending(_) => CHECK + content.len(),
+                    };
                     let offset = if let Some(&offset) = moved.get(&key) {
                         offset
                     } else {
-                        file.write_all(content)?;
+                        match key {
+                            RecordKey::Stored(..) => file.write_all(content)?,
+                            RecordKey::Pending(_) => write_record(&mut file, content)?,
+                        }
                         moved.insert(key, end);
-                        end += content.len() as u64;
-                        end - content.len() as u64
+                        end += length as u64;
+                        end - length as u64
                     };
                     *record = Record::Stored {
                         offset,
-                        length: record_length(content)?,
+                        length: record_length(length)?,
                     };
                 }
-                let file = file.into_inner().map_err(io::IntoInnerError::into_error)?;
-                file.sync_data()?;
+                file.flush()?;
                 drop(file);
                 // A crash between this rename and the one of `index` leaves an index whose identifier
                 // does not match `data`, which is read as a cold cache.
@@ -553,10 +575,11 @@ impl Store {
             globals: &globals,
             findings: &index.findings,
         };
-        let bytes = postcard::to_extend(&(data_id, written), INDEX_MAGIC.to_vec())
+        let mut bytes = postcard::to_extend(&(data_id, written), INDEX_MAGIC.to_vec())
             .map_err(io::Error::other)?;
+        let check = checksum(&bytes[INDEX_MAGIC.len()..]);
+        bytes.extend_from_slice(&check);
         replace(&directory.join("index.tmp"), &index_path, &bytes)?;
-        sync_directory(&directory);
         drop(lock);
         remove_siblings(root, &directory);
         Ok(())
@@ -602,8 +625,25 @@ struct WrittenIndex<'a> {
     findings: &'a [Finding],
 }
 
-fn record_length(bytes: &[u8]) -> io::Result<u32> {
-    u32::try_from(bytes.len()).map_err(io::Error::other)
+fn record_length(length: usize) -> io::Result<u32> {
+    u32::try_from(length).map_err(io::Error::other)
+}
+
+/// The xxh3 of some bytes, as it is written before them.
+fn checksum(bytes: &[u8]) -> [u8; CHECK] {
+    twox_hash::XxHash3_64::oneshot(bytes).to_le_bytes()
+}
+
+/// Write a record: its hash and then its bytes.
+fn write_record(file: &mut impl io::Write, bytes: &[u8]) -> io::Result<()> {
+    file.write_all(&checksum(bytes))?;
+    file.write_all(bytes)
+}
+
+/// The bytes of a record as it is written, after its hash, or None if they do not match it.
+fn checked(record: &[u8]) -> Option<&[u8]> {
+    let (check, bytes) = record.split_at_checked(CHECK)?;
+    (check == checksum(bytes)).then_some(bytes)
 }
 
 /// The identifier of `data` from its first bytes, if they start with the magic number.
@@ -625,16 +665,8 @@ fn new_identifier() -> u64 {
 
 /// Write `bytes` to `temporary` and rename it over `path`.
 fn replace(temporary: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = fs::File::create(temporary)?;
-    file.write_all(bytes)?;
-    file.sync_data()?;
-    drop(file);
+    fs::write(temporary, bytes)?;
     fs::rename(temporary, path)
-}
-
-/// Make the renames in `directory` last. A failure only risks a cold cache, so it is ignored.
-fn sync_directory(directory: &Path) {
-    let _ = fs::File::open(directory).and_then(|file| file.sync_all());
 }
 
 /// Whether a name is that of a subdirectory for a version and configuration: sixteen hex digits.
@@ -683,8 +715,6 @@ mod tests {
             size: 10,
             mtime_ns: 20,
             identity: 25,
-            reads_hash: 30,
-            interface_hash: 40,
             siblings_hash: 0,
             records,
         }
@@ -981,7 +1011,7 @@ mod tests {
             after.starts_with(&before),
             "data was rewritten, not appended to"
         );
-        assert_eq!(after.len(), before.len() + 8);
+        assert_eq!(after.len(), before.len() + 4 * (CHECK + 2));
         let store = opened(root.path());
         let rows = &store.store().unwrap().index().files;
         assert_eq!(rows[0], kept);
@@ -990,6 +1020,60 @@ mod tests {
             records_of(&store, &rows[1]),
             [&b"n1"[..], b"n2", b"n3", b"n4"]
         );
+    }
+
+    #[test]
+    fn store_with_a_changed_byte_in_index_is_none() {
+        let root = tempfile::tempdir().unwrap();
+        Store::write(
+            root.path(),
+            &index(vec![row(0, pending(0))]),
+            &[b"1", b"2", b"3", b"4"],
+            &Begin::Absent,
+        )
+        .unwrap();
+        let path = header().directory(root.path()).join("index");
+        let good = fs::read(&path).unwrap();
+        for at in INDEX_MAGIC.len()..good.len() {
+            let mut bytes = good.clone();
+            bytes[at] ^= 1;
+            fs::write(&path, &bytes).unwrap();
+            assert!(Store::open(root.path(), &header()).store().is_none());
+        }
+    }
+
+    #[test]
+    fn record_with_a_changed_byte_is_none() {
+        // As a crash of the system can leave a record that was never written.
+        let root = tempfile::tempdir().unwrap();
+        Store::write(
+            root.path(),
+            &index(vec![row(0, pending(0))]),
+            &[b"one", b"two", b"three", b"four"],
+            &Begin::Absent,
+        )
+        .unwrap();
+        let path = header().directory(root.path()).join("data");
+        let good = fs::read(&path).unwrap();
+        for at in DATA_HEADER..good.len() {
+            let mut bytes = good.clone();
+            bytes[at] ^= 1;
+            fs::write(&path, &bytes).unwrap();
+            let store = opened(root.path());
+            let store = store.store().unwrap();
+            let changed = store.index().files[0]
+                .records
+                .iter()
+                .filter(|record| {
+                    let Record::Stored { offset, length } = **record else {
+                        return false;
+                    };
+                    store.record(offset, length).is_none()
+                        && store.record_alone(offset, length).is_none()
+                })
+                .count();
+            assert_eq!(changed, 1, "byte {at}");
+        }
     }
 
     #[test]
@@ -1015,6 +1099,14 @@ mod tests {
         .unwrap();
         let path = header().directory(root.path()).join("index");
         let good = fs::read(&path).unwrap();
+        let good = &good[INDEX_MAGIC.len()..good.len() - CHECK];
+        // The garbage is given its hash, so that it is decoded.
+        let write_index = |body: &[u8]| {
+            let mut bytes = INDEX_MAGIC.to_vec();
+            bytes.extend_from_slice(body);
+            bytes.extend_from_slice(&checksum(body));
+            fs::write(&path, &bytes).unwrap();
+        };
         // A huge length right after the magic number, then at every later position: the largest
         // varint of a `u64` and of a `u32`, and one too long for any.
         let huge: [&[u8]; 3] = [
@@ -1022,27 +1114,26 @@ mod tests {
             &[255, 255, 255, 255, 15],
             &[255; 11],
         ];
-        for at in INDEX_MAGIC.len()..good.len() {
+        for at in 0..good.len() {
             for length in huge {
-                let mut bytes = good.clone();
-                bytes.truncate(at);
+                let mut bytes = good[..at].to_vec();
                 bytes.extend_from_slice(length);
                 bytes.extend_from_slice(&good[at..]);
-                fs::write(&path, &bytes).unwrap();
+                write_index(&bytes);
                 let _ = Store::open(root.path(), &header());
             }
         }
         for seed in [1u64, 2, 3, 42, 0xdead_beef] {
             let mut state = seed;
             for length in [0, 1, 7, 64, 1000, 10_000] {
-                let mut bytes = INDEX_MAGIC.to_vec();
+                let mut bytes = Vec::new();
                 for _ in 0..length {
                     state ^= state << 13;
                     state ^= state >> 7;
                     state ^= state << 17;
                     bytes.push(state.to_le_bytes()[0]);
                 }
-                fs::write(&path, &bytes).unwrap();
+                write_index(&bytes);
                 assert!(Store::open(root.path(), &header()).store().is_none());
             }
         }

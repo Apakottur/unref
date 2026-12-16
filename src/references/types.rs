@@ -155,7 +155,7 @@ pub(crate) struct WholeRead {
 /// What a Python module refers to, which the engine follows to find what is used.
 ///
 /// Each reference is made from an owner: the function that it is in, or the module itself.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct References {
     /// The reads of the names of the module itself, without the local variables and parameters. A name
     /// that is listed in `__all__` is read as a plain name. A read of a name that the module
@@ -285,7 +285,7 @@ impl References {
 /// What a Python module reveals about its values that only the rules of frameworks read, such as the
 /// variables that hold an application of a web framework, or the modules that Django names by a
 /// string. The walk finds them with the references, and the engine leaves them to the frameworks.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Hints {
     /// The local variables of the functions that are assigned the result of a call.
     pub local_calls: LocalCalls,

@@ -27,7 +27,9 @@ use crate::cache::store::{
     Begin, ErrorRow, ExternalEntry, ExternalRow, FileRow, Globals, Index, Record, Store,
     StoredNames, decode_whole, encode,
 };
-use crate::cache::{Cache, Path, decode_facts, decode_reads, encode_facts, encode_reads};
+use crate::cache::{
+    Cache, Path, decode_facts, decode_reads, encode_facts, encode_reads, same_interface, same_reads,
+};
 use crate::classes::ClassHierarchy;
 use crate::config::Config;
 use crate::discover::discover;
@@ -102,12 +104,36 @@ enum Origin {
         stamp: FileStamp,
         facts: Vec<u8>,
         reads: Vec<u8>,
+        same: Same,
     },
 }
 
 /// A file parsed in a run, or the finding that it does not parse, with the records of its facts and
-/// reads.
-type Parsed = (Result<FileFacts, Finding>, Option<(Vec<u8>, Vec<u8>)>);
+/// reads, and what of it is as the cache kept it.
+type Parsed = (Result<FileFacts, Finding>, Option<(Vec<u8>, Vec<u8>)>, Same);
+
+/// What of a file that was parsed again is as the cache kept it: its reads, and its interface. Neither
+/// is for a file that the cache did not keep.
+#[derive(Clone, Copy, Default)]
+struct Same {
+    reads: bool,
+    interface: bool,
+}
+
+/// Compare a file that was parsed again with what the row of the cache kept of it.
+fn same_as_kept(store: &Store, row: &FileRow, facts: &FileFacts) -> Same {
+    let record = |record: Record| match record {
+        Record::Stored { offset, length } => store.record_alone(offset, length),
+        Record::Pending(_) => None,
+    };
+    let interface = record(row.records[0])
+        .and_then(|bytes| decode_facts(&bytes))
+        .is_some_and(|kept| same_interface(&kept, facts));
+    let reads = record(row.records[1])
+        .and_then(|bytes| decode_reads(&bytes))
+        .is_some_and(|kept| same_reads(&kept, &facts.reads));
+    Same { reads, interface }
+}
 
 /// What a run with a cache writes to it.
 struct Written {
@@ -241,12 +267,20 @@ fn run_with(
     let parsed: Vec<Parsed> = to_parse
         .par_iter()
         .map(|&file| {
-            let result = analyze_file(&discovered[file]);
+            let path = &discovered[file];
+            let result = analyze_file(path);
             let records = result
                 .as_ref()
                 .ok()
                 .map(|facts| (encode_facts(facts), encode_reads(&facts.reads)));
-            (result, records)
+            let kept = path
+                .to_str()
+                .and_then(|text| Some(&index?.files[*rows.get(text)?]));
+            let same = match (store, kept, &result) {
+                (Some(store), Some(row), Ok(facts)) => same_as_kept(store, row, facts),
+                _ => Same::default(),
+            };
+            (result, records, same)
         })
         .collect();
     timings.end("parse and walk");
@@ -336,11 +370,7 @@ fn run_with(
             let Record::Stored { offset, length } = row.records[0] else {
                 return None;
             };
-            decode_facts(
-                store?.record(offset, length)?,
-                row.reads_hash,
-                row.interface_hash,
-            )
+            decode_facts(store?.record(offset, length)?)
         })
         .collect();
     let mut origins = FxHashMap::default();
@@ -358,7 +388,7 @@ fn run_with(
             ),
             (seen, _) => {
                 // A file whose record cannot be read is parsed again.
-                let (result, records) = if let Some(position) = parsed_of[file] {
+                let (result, records, same) = if let Some(position) = parsed_of[file] {
                     parsed[position].take().expect("parsed once")
                 } else {
                     let result = analyze_file(path);
@@ -366,7 +396,7 @@ fn run_with(
                         .as_ref()
                         .ok()
                         .map(|facts| (encode_facts(facts), encode_reads(&facts.reads)));
-                    (result, records)
+                    (result, records, Same::default())
                 };
                 let row = match seen {
                     Seen::Row(row) => Some(row),
@@ -379,6 +409,7 @@ fn run_with(
                     stamp: stamps[file].unwrap_or((u64::MAX, u64::MAX, u64::MAX)),
                     facts,
                     reads,
+                    same,
                 });
                 (result, origin)
             }
@@ -432,6 +463,7 @@ fn run_with(
         &discovered,
         analyzed,
         Some(&mut session),
+        true,
     );
     if let Some(mut written) = session.written.take() {
         written.globals.errors = error_rows;
@@ -699,20 +731,17 @@ fn positions_only(
     let mut files = index.files.clone();
     let mut records = Vec::new();
     let mut positions: FxHashMap<u32, &[(u32, u32)]> = FxHashMap::default();
-    for (&file, (result, encoded)) in to_parse.iter().zip(parsed) {
+    for (&file, (result, encoded, same)) in to_parse.iter().zip(parsed) {
         let row = *rows.get(discovered[file].to_str()?)?;
         let facts = result.as_ref().ok()?;
         let old_row = &index.files[row];
-        if facts.reads_hash != old_row.reads_hash
-            || facts.interface_hash != old_row.interface_hash
-            || has_comments(facts)
-        {
+        if !same.reads || !same.interface || has_comments(facts) {
             return None;
         }
         let Record::Stored { offset, length } = old_row.records[0] else {
             return None;
         };
-        let old = decode_facts(&store.record_alone(offset, length)?, 0, 0)?;
+        let old = decode_facts(&store.record_alone(offset, length)?)?;
         if has_comments(&old) || ranks(&old.positions) != ranks(&facts.positions) {
             return None;
         }
@@ -928,8 +957,11 @@ impl Session<'_> {
                 present[row] = true;
                 // An import that `import_siblings` made relative, or no longer does, changes what the
                 // file stands for to those that import from it, as its interface does.
-                if project.facts[file].interface_hash != index.files[row].interface_hash
-                    || siblings.hash_of(file) != index.files[row].siblings_hash
+                let same_interface = match self.origins.get(&project.files[file]) {
+                    Some(Origin::Parsed { same, .. }) => same.interface,
+                    Some(Origin::Loaded(_)) | None => true,
+                };
+                if !same_interface || siblings.hash_of(file) != index.files[row].siblings_hash
                 {
                     changed_interfaces.insert(index.files[row].id);
                 }
@@ -1024,13 +1056,10 @@ impl Session<'_> {
                 {
                     return None;
                 }
-                if let Some(Origin::Parsed { .. }) = self.origins.get(&project_ref.files[file]) {
-                    let facts = &project_ref.facts[file];
-                    if facts.reads_hash != row.reads_hash
-                        || facts.interface_hash != row.interface_hash
-                    {
-                        return None;
-                    }
+                if let Some(Origin::Parsed { same, .. }) = self.origins.get(&project_ref.files[file])
+                    && !(same.reads && same.interface)
+                {
+                    return None;
                 }
                 let Record::Stored { offset, length } = row.records[2] else {
                     return None;
@@ -1140,15 +1169,12 @@ impl Session<'_> {
             } else {
                 pending(uses_bytes)
             };
-            let facts = &project.facts[file];
             files.push(FileRow {
                 id: self.ids[file],
                 path: path.to_string_lossy().into_owned(),
                 size: stamp.0,
                 mtime_ns: stamp.1,
                 identity: stamp.2,
-                reads_hash: facts.reads_hash,
-                interface_hash: facts.interface_hash,
                 siblings_hash: self.rewritten.get(&file).copied().unwrap_or(0),
                 records: [facts_record, reads_record, uses_record, Record::Pending(0)],
             });
@@ -1532,7 +1558,7 @@ mod tests {
             );
             let mut timings = Timings::new(true);
             let warm = run_with(&cache, &options, &paths, &mut timings);
-            let cold = super::super::check(&options, &paths, &mut Timings::new(false)).findings;
+            let cold = super::super::check(&options, &paths, &mut Timings::new(false), false).findings;
             assert_eq!(
                 warm, cold,
                 "the cache gives the findings of a check without it"

@@ -13,7 +13,7 @@ use crate::config::Config;
 use crate::external::{environment_paths, file_stamp, standard_library};
 
 pub(crate) use records::{
-    decode_facts, decode_reads, encode_facts, encode_reads, hash_of, interface_hash,
+    decode_facts, decode_reads, encode_facts, encode_reads, hash_of, same_interface, same_reads,
 };
 pub(crate) use store::Header;
 

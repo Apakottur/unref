@@ -97,7 +97,7 @@ pub(crate) fn find_unused(
 ) -> Vec<Finding> {
     match cache {
         Some(cache) => cached::run(cache, options, paths, timings),
-        None => check(options, paths, timings).findings,
+        None => check(options, paths, timings, false).findings,
     }
 }
 
@@ -112,8 +112,9 @@ struct Check {
     keys: FileKeys,
 }
 
-/// Check a project, as `find_unused` does without a cache.
-fn check(options: &Config, paths: &[PathBuf], timings: &mut Timings) -> Check {
+/// Check a project, as `find_unused` does without a cache, with the keys of the uses of each file
+/// only if `record`.
+fn check(options: &Config, paths: &[PathBuf], timings: &mut Timings, record: bool) -> Check {
     let discovery = discover(paths, options);
     let discovered: Vec<Arc<Path>> = discovery.files.into_iter().map(Arc::from).collect();
     timings.end("discovery");
@@ -127,11 +128,13 @@ fn check(options: &Config, paths: &[PathBuf], timings: &mut Timings) -> Check {
         &discovered,
         analyzed,
         None,
+        record,
     )
 }
 
 /// Check a project of files that were found and analyzed, each in order, with the errors of finding
-/// them, and with a cache if there is a session of it.
+/// them, and with a cache if there is a session of it. The keys of the uses of each file are recorded
+/// only if `record`, as a cache needs them.
 fn check_files(
     options: &Config,
     paths: &[PathBuf],
@@ -140,6 +143,7 @@ fn check_files(
     discovered: &[Arc<Path>],
     analyzed: Vec<Result<FileFacts, Finding>>,
     mut session: Option<&mut cached::Session>,
+    record: bool,
 ) -> Check {
     let enabled: FxHashSet<Framework> = Framework::ALL
         .iter()
@@ -264,6 +268,10 @@ fn check_files(
         project.table.clone(),
     );
     let hierarchy = ClassHierarchy::new(resolver);
+    // Without a cache, no unit records keys, so the caches keep none from the start.
+    if !record {
+        hierarchy.close_keys();
+    }
     // The hierarchy resolves the bases of each class when first asked, so the time to do it lands in
     // whichever of the phases below asks first.
     timings.end("symbols and class hierarchy");
@@ -318,6 +326,7 @@ fn check_files(
         reads,
         &rules.typed_dict_reads(),
         reused,
+        record,
     );
     // No unit records keys after the uses, so the caches forget the keys of their answers.
     hierarchy.close_keys();

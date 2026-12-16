@@ -131,6 +131,7 @@ pub(super) fn find_uses(
     reads: Vec<FileReads>,
     framework_reads: &[(usize, Owner, String)],
     reused: Vec<Option<FileFound>>,
+    record: bool,
 ) -> (AllUses, FileKeys) {
     let resolver = classes.hierarchy.resolver();
     // The names of the TypedDicts, so that a value that cannot be one is not resolved.
@@ -184,7 +185,8 @@ pub(super) fn find_uses(
     // Each file is read on its own, and its uses are those of its own codes.
     let file_uses = |(file, reads): (usize, FileReads)| -> FileFound {
         let names = &FileNames::new(names);
-        let recorder = Recorder::start(names.table);
+        // Without a cache, the keys are not recorded.
+        let recorder = record.then(|| Recorder::start(names.table));
         // The file reads its own interface, such as its imports, besides its reads.
         record_interface(file);
         // A name built when the code runs was replaced by the names of the definitions of the whole
@@ -454,7 +456,8 @@ pub(super) fn find_uses(
                     .extend(fields);
             }
         }
-        (uses.uses, recorder.take())
+        let keys = recorder.map_or_else(|| UnitKeys::from_keys([]), Recorder::take);
+        (uses.uses, keys)
     };
     // The uses of a file that the cache kept, and whose keys did not change, are not found again.
     let mut reused = reused;
@@ -856,7 +859,7 @@ mod tests {
             root: root.clone(),
             ..Config::default()
         };
-        let found = check(&options, &[root], &mut Timings::new(false));
+        let found = check(&options, &[root], &mut Timings::new(false), true);
         let names: Vec<String> = found
             .files
             .iter()

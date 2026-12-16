@@ -1,12 +1,12 @@
-//! What the cache keeps of a file, and the hashes that tell whether it changed for other files.
+//! What the cache keeps of a file, and how to tell whether a file changed for the other files.
 //!
-//! No line, column or comment goes into a hash, so that moving code or editing a comment changes
-//! neither. The sets and maps are hashed by the sorted hashes of their entries, as they have no
-//! stable order.
+//! A file that changed is compared with what the cache kept of it: its reads, and what other files see
+//! of it, its interface. No line, column or comment is compared, so that moving code or editing a
+//! comment changes neither. The sets are compared as sets, whatever order they were gathered in.
 
 use std::hash::{Hash, Hasher};
 
-use rustc_hash::{FxHashMap, FxHasher};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use twox_hash::XxHash3_64;
 
@@ -18,7 +18,7 @@ use crate::references::{Binding, FileReads, Hints, References};
 use crate::reveals::RevealComment;
 
 /// What the cache keeps of a file as it was parsed, besides its reads: all of `FileFacts` but its
-/// reads and hashes, which the row of the file keeps.
+/// reads.
 #[derive(Serialize)]
 struct FactsOut<'a> {
     definitions: &'a [Definition],
@@ -64,12 +64,8 @@ pub(crate) fn encode_facts(facts: &FileFacts) -> Vec<u8> {
     })
 }
 
-/// Decode a file as `encode_facts` encoded it, without its reads, with the hashes of its row.
-pub(crate) fn decode_facts(
-    bytes: &[u8],
-    reads_hash: u64,
-    interface_hash: u64,
-) -> Option<FileFacts> {
+/// Decode a file as `encode_facts` encoded it, without its reads.
+pub(crate) fn decode_facts(bytes: &[u8]) -> Option<FileFacts> {
     let facts: FactsIn = super::store::decode_whole(bytes)?;
     Some(FileFacts {
         definitions: facts.definitions,
@@ -83,8 +79,6 @@ pub(crate) fn decode_facts(
         reveal_findings: facts.reveal_findings,
         lazy: std::sync::Arc::new(facts.lazy),
         is_script: facts.is_script,
-        reads_hash,
-        interface_hash,
     })
 }
 
@@ -105,175 +99,52 @@ pub(crate) fn hash_of<T: Hash + ?Sized>(value: &T) -> u64 {
     hasher.finish()
 }
 
-/// Hash what other files can see of a file: its definitions without their positions, its references
-/// other than its reads, its hints, the names that its `__getattr__` gives out, and whether it is a
-/// script.
-pub(crate) fn interface_hash(
-    definitions: &[Definition],
-    references: &References,
-    hints: &Hints,
-    lazy: &FxHashMap<String, Vec<Binding>>,
-    is_script: bool,
-) -> u64 {
-    let mut hasher = XxHash3_64::new();
-    definitions.hash(&mut hasher);
-    references.hash(&mut hasher);
-    hints.hash(&mut hasher);
-    hash_set(lazy, &mut hasher);
-    is_script.hash(&mut hasher);
-    hasher.finish()
+/// Tell whether what other files see of a file is the same in two parses of it: its definitions
+/// without their positions, its references other than its reads, its hints, the names that its
+/// `__getattr__` gives out, and whether it is a script.
+pub(crate) fn same_interface(old: &FileFacts, new: &FileFacts) -> bool {
+    old.definitions == new.definitions
+        && old.references == new.references
+        && old.hints == new.hints
+        && old.lazy == new.lazy
+        && old.is_script == new.is_script
 }
 
-/// Hash the entries of a set or a map in an order that does not depend on how it holds them.
-fn hash_set<T: Hash>(entries: impl IntoIterator<Item = T>, state: &mut impl Hasher) {
-    // Each entry by FxHash, which costs far less than starting an xxh3 for each.
-    let mut hashes: Vec<u64> = entries
-        .into_iter()
-        .map(|entry| {
-            let mut hasher = FxHasher::default();
-            entry.hash(&mut hasher);
-            hasher.finish()
-        })
-        .collect();
-    hashes.sort_unstable();
-    state.write_usize(hashes.len());
-    for hash in hashes {
-        state.write_u64(hash);
-    }
+/// Tell whether two parses of a file read the same. The lists of the reads are gathered from sets, so
+/// they are compared as sets.
+pub(crate) fn same_reads(old: &FileReads, new: &FileReads) -> bool {
+    let FileReads {
+        reads,
+        imported_reads,
+        attributes,
+        members,
+        keys,
+        whole_reads,
+        pattern_reads,
+        passed_patterns,
+        passed_self,
+        local_reads,
+        local_objects,
+        namespace_reads,
+    } = old;
+    same_set(reads, &new.reads)
+        && same_set(imported_reads, &new.imported_reads)
+        && same_set(attributes, &new.attributes)
+        && same_set(members, &new.members)
+        && same_set(keys, &new.keys)
+        && same_set(whole_reads, &new.whole_reads)
+        && same_set(pattern_reads, &new.pattern_reads)
+        && same_set(passed_patterns, &new.passed_patterns)
+        && same_set(passed_self, &new.passed_self)
+        && same_set(local_reads, &new.local_reads)
+        && same_set(local_objects, &new.local_objects)
+        && *namespace_reads == new.namespace_reads
 }
 
-impl Hash for References {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        let Self {
-            reads,
-            imported_reads,
-            attributes,
-            members,
-            keys,
-            whole_reads,
-            field_types,
-            return_types,
-            pattern_reads,
-            passed_patterns,
-            string_imports,
-            pattern_imports,
-            passed_self,
-            imports,
-            has_all,
-            bindings,
-            local_bindings,
-            aliases,
-            local_definitions,
-            local_reads,
-            local_objects,
-            namespace_reads,
-            has_name_patterns,
-        } = self;
-        hash_set(reads, state);
-        hash_set(imported_reads, state);
-        hash_set(attributes, state);
-        hash_set(members, state);
-        hash_set(keys, state);
-        hash_set(whole_reads, state);
-        hash_set(field_types, state);
-        hash_set(return_types, state);
-        hash_set(pattern_reads, state);
-        hash_set(passed_patterns, state);
-        hash_set(string_imports, state);
-        hash_set(pattern_imports, state);
-        hash_set(passed_self, state);
-        hash_set(imports, state);
-        has_all.hash(state);
-        hash_set(bindings.iter(), state);
-        hash_set(
-            local_bindings
-                .iter()
-                .map(|(index, bindings)| (index, hash_entries(bindings))),
-            state,
-        );
-        hash_set(aliases, state);
-        hash_set(local_definitions, state);
-        hash_set(local_reads, state);
-        hash_set(local_objects, state);
-        hash_set(namespace_reads, state);
-        has_name_patterns.hash(state);
-    }
-}
-
-/// The hash of the entries of a set or a map, in no order.
-fn hash_entries<T: Hash>(entries: impl IntoIterator<Item = T>) -> u64 {
-    let mut hasher = FxHasher::default();
-    hash_set(entries, &mut hasher);
-    hasher.finish()
-}
-
-impl Hash for FileReads {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        let Self {
-            reads,
-            imported_reads,
-            attributes,
-            members,
-            keys,
-            whole_reads,
-            pattern_reads,
-            passed_patterns,
-            passed_self,
-            local_reads,
-            local_objects,
-            namespace_reads,
-        } = self;
-        // The lists are gathered from sets, so their order is not kept either.
-        hash_set(reads, state);
-        hash_set(imported_reads, state);
-        hash_set(attributes, state);
-        hash_set(members, state);
-        hash_set(keys, state);
-        hash_set(whole_reads, state);
-        hash_set(pattern_reads, state);
-        hash_set(passed_patterns, state);
-        hash_set(passed_self, state);
-        hash_set(local_reads, state);
-        hash_set(local_objects, state);
-        hash_set(namespace_reads, state);
-    }
-}
-
-impl Hash for Hints {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        let Self {
-            local_calls,
-            local_patterns,
-            annotated_parameters,
-            parameters,
-            returned_calls,
-            string_calls,
-            string_keywords,
-            pattern_calls,
-            dotted_strings,
-            settings_calls,
-            config_objects,
-            with_calls,
-            lists,
-            class_strings,
-            type_adapters,
-            interface_declarations,
-        } = self;
-        hash_set(local_calls, state);
-        hash_set(local_patterns, state);
-        hash_set(annotated_parameters, state);
-        hash_set(parameters, state);
-        hash_set(returned_calls, state);
-        hash_set(string_calls, state);
-        hash_set(string_keywords, state);
-        hash_set(pattern_calls, state);
-        hash_set(dotted_strings, state);
-        hash_set(settings_calls, state);
-        hash_set(config_objects, state);
-        hash_set(with_calls, state);
-        hash_set(lists, state);
-        hash_set(class_strings, state);
-        hash_set(type_adapters, state);
-        hash_set(interface_declarations, state);
+/// Tell whether two lists that were gathered from sets hold the same entries.
+fn same_set<T: Hash + Eq>(old: &[T], new: &[T]) -> bool {
+    old.len() == new.len() && {
+        let old: FxHashSet<&T> = old.iter().collect();
+        new.iter().all(|entry| old.contains(entry))
     }
 }
