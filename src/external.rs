@@ -442,7 +442,7 @@ pub(crate) fn read_source(
 /// as `/usr`, or an interpreter such as `.venv/bin/python`.
 ///
 /// Returns the directories that exist, in order.
-pub(crate) fn environment_paths(environment: &Path) -> Vec<PathBuf> {
+fn environment_paths(environment: &Path) -> Vec<PathBuf> {
     let environment = environment_directory(environment);
     let mut paths = site_paths(&environment);
     // An environment that `uv run --with` makes for one run adds its packages to those of the
@@ -504,12 +504,34 @@ fn site_paths(environment: &Path) -> Vec<PathBuf> {
     paths
 }
 
+/// Get the directories of the environment of a project, with `environment_paths`, followed by those
+/// of its standard library, with `standard_library`.
+///
+/// They are found once for each environment in a process, as both the cache and the check need them,
+/// and finding them reads many directories.
+pub(crate) fn python_paths(environment: Option<&Path>) -> Arc<[PathBuf]> {
+    /// The directories of each environment, by the environment.
+    type Found = Vec<(Option<PathBuf>, Arc<[PathBuf]>)>;
+    static FOUND: Mutex<Found> = Mutex::new(Vec::new());
+    let mut found = lock(&FOUND);
+    if let Some((_, paths)) = found.iter().find(|(of, _)| of.as_deref() == environment) {
+        return paths.clone();
+    }
+    let paths: Arc<[PathBuf]> = environment
+        .map_or_default(environment_paths)
+        .into_iter()
+        .chain(standard_library(environment))
+        .collect();
+    found.push((environment.map(Path::to_path_buf), paths.clone()));
+    paths
+}
+
 /// Get the directories of the standard library of the Python that a project runs on.
 ///
 /// The Python of the environment of the project is used when there is one: the one that a virtual
 /// environment is made from, which its `pyvenv.cfg` names, or the environment itself if it is a
 /// `sys.prefix`. Otherwise it is the first `python3` or `python` on the `PATH`.
-pub(crate) fn standard_library(environment: Option<&Path>) -> Vec<PathBuf> {
+fn standard_library(environment: Option<&Path>) -> Vec<PathBuf> {
     let (prefixes, version) = match environment {
         Some(environment) => {
             let environment = environment_directory(environment);

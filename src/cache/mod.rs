@@ -10,10 +10,11 @@ use std::path::PathBuf;
 use twox_hash::XxHash3_64;
 
 use crate::config::Config;
-use crate::external::{environment_paths, file_stamp, standard_library};
+use crate::external::{file_stamp, python_paths};
 
 pub(crate) use records::{
-    decode_facts, decode_reads, encode_facts, encode_reads, hash_of, same_interface, same_reads,
+    decode_facts, decode_reads, encode_facts, encode_facts_with, encode_reads, hash_of,
+    same_interface, same_reads,
 };
 pub(crate) use store::Header;
 
@@ -94,10 +95,7 @@ pub(crate) fn header(options: &Config, paths: &[PathBuf]) -> Option<Header> {
     // `PYTHONPATH` need not be UTF-8, and its `Debug` string keeps every byte of it, and tells an
     // unset one from an empty one.
     hasher.write(format!("{:?}", std::env::var_os("PYTHONPATH")).as_bytes());
-    let python = options.python.as_deref();
-    let installed = python.map_or_default(environment_paths);
-    hasher.write(format!("{installed:?}").as_bytes());
-    hasher.write(format!("{:?}", standard_library(python)).as_bytes());
+    hasher.write(format!("{:?}", python_paths(options.python.as_deref())).as_bytes());
     Some(Header {
         version,
         config_hash,

@@ -145,7 +145,12 @@ impl Names {
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
         let parts: Vec<_> = self.parts.iter().map(read).collect();
         let count: usize = parts.iter().map(|part| part.texts.len()).sum();
-        let mut bytes = Vec::new();
+        let length: usize = parts
+            .iter()
+            .flat_map(|part| &part.texts)
+            .map(|text| 4 + text.len())
+            .sum();
+        let mut bytes = Vec::with_capacity(4 + length);
         bytes.extend_from_slice(&Self::length(count).to_le_bytes());
         for text in parts.iter().flat_map(|part| &part.texts) {
             bytes.extend_from_slice(&Self::length(text.len()).to_le_bytes());

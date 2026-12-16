@@ -25,10 +25,11 @@ use serde::{Deserialize, Serialize};
 use crate::cache::keys::{FileKeys, Key, UnitKeys};
 use crate::cache::store::{
     Begin, ErrorRow, ExternalEntry, ExternalRow, FileRow, Globals, Index, Record, Store,
-    StoredNames, decode_whole, encode,
+    StoredNames, Writing, WrittenIndex, decode_whole, encode,
 };
 use crate::cache::{
-    Cache, Path, decode_facts, decode_reads, encode_facts, encode_reads, same_interface, same_reads,
+    Cache, Path, decode_facts, decode_reads, encode_facts, encode_facts_with, encode_reads, header,
+    same_interface, same_reads,
 };
 use crate::classes::ClassHierarchy;
 use crate::config::Config;
@@ -38,6 +39,7 @@ use crate::files::{FileFacts, analyze_file};
 use crate::models::Finding;
 use crate::modules::{has_init, resolve};
 use crate::names::{NameId, Names as NameTable};
+use crate::references::FileReads;
 use crate::timings::Timings;
 
 use super::imports::{Siblings, search_path};
@@ -97,20 +99,24 @@ struct StoredCode {
 enum Origin {
     /// The record of a row of the cache, whose file did not change.
     Loaded(usize),
-    /// The file, parsed in this run, with its row in the cache if it had one, its stamp, and the
-    /// records of its facts and reads.
+    /// The file, parsed in this run, with its row in the cache if it had one, its stamp, the records
+    /// of its facts and of its reads once they are encoded, and what of it is as the cache kept it.
+    ///
+    /// The parse keeps every core busy, so the records are encoded later, while the check leaves most
+    /// of them idle, by `Session::encode_parsed`: before the check changes the facts of the file, by
+    /// `Session::keep_original`, or else once the check no longer does.
     Parsed {
         row: Option<usize>,
         stamp: FileStamp,
-        facts: Vec<u8>,
-        reads: Vec<u8>,
+        facts: Option<Vec<u8>>,
+        reads: Option<Vec<u8>>,
         same: Same,
     },
 }
 
-/// A file parsed in a run, or the finding that it does not parse, with the records of its facts and
-/// reads, and what of it is as the cache kept it.
-type Parsed = (Result<FileFacts, Finding>, Option<(Vec<u8>, Vec<u8>)>, Same);
+/// A file parsed in a run, or the finding that it does not parse, with what of it is as the cache kept
+/// it.
+type Parsed = (Result<FileFacts, Finding>, Same);
 
 /// What of a file that was parsed again is as the cache kept it: its reads, and its interface. Neither
 /// is for a file that the cache did not keep.
@@ -136,20 +142,37 @@ fn same_as_kept(store: &Store, row: &FileRow, facts: &FileFacts) -> Same {
 }
 
 /// What a run with a cache writes to it.
-struct Written {
+struct Written<'a> {
     files: Vec<FileRow>,
     globals: Globals,
     findings: Vec<Finding>,
+    /// The new records, as the rows refer to them while they are `Pending`.
     records: Vec<Vec<u8>>,
+    /// The write that already wrote the records of the files, while the check went on, if it began.
+    /// The rows then refer to them as `Stored`, and `records` holds those of the modules outside the
+    /// project.
+    writing: Option<Writing<'a>>,
+}
+
+/// The rows of the files of a run, with their records written while the check goes on, by
+/// `Session::prepare`.
+struct Prepared<'a> {
+    files: Vec<FileRow>,
+    /// The write under way, or None if the cache is not written: another run is writing it, or wrote
+    /// it since this one began, or it failed.
+    writing: Option<Writing<'a>>,
 }
 
 /// A check with a cache: what it read of the cache, and what it writes to it.
 pub(super) struct Session<'a> {
+    cache: &'a Cache,
+    began: &'a Begin,
     store: Option<&'a Store>,
     /// The table of names of the check, which starts with the names of the cache, by their numbers.
     pub(super) table: Arc<NameTable>,
-    /// Where the facts of each file that parses come from.
-    origins: FxHashMap<Arc<FilePath>, Origin>,
+    /// Where the facts of each file that parses come from, by its index in the project, which keeps
+    /// the files that parse in the order they were found.
+    origins: Vec<Option<Origin>>,
     /// The modules outside the project that the last run looked for and that are found as they were.
     unchanged_externals: FxHashSet<String>,
     /// What each of those modules is found as now.
@@ -176,29 +199,32 @@ pub(super) struct Session<'a> {
     rewritten: FxHashMap<usize, u64>,
     /// Each directory that was checked for an `__init__.py`, with whether it had one, sorted.
     packages: Vec<(String, bool)>,
-    written: Option<Written>,
+    prepared: Option<Prepared<'a>>,
+    written: Option<Written<'a>>,
 }
 
-/// Run a check with a cache, as `find_unused` does.
+/// Run a check with the cache in `directory`, as `find_unused` does.
 pub(super) fn run(
-    cache: &Cache,
+    directory: &std::path::Path,
     options: &Config,
     paths: &[PathBuf],
     timings: &mut Timings,
 ) -> Vec<Finding> {
-    run_with(cache, options, paths, timings)
-}
-
-fn run_with(
-    cache: &Cache,
-    options: &Config,
-    paths: &[PathBuf],
-    timings: &mut Timings,
-) -> Vec<Finding> {
-    let began = Store::open(&cache.directory, &cache.header);
-    timings.end("cache index");
-
-    let discovery = discover(paths, options);
+    // Finding what the cache is for reads the directories of the environment, and the cache is read,
+    // while the files of the project are found.
+    let (opened, discovery) = rayon::join(
+        || {
+            let header = header(options, paths)?;
+            let began = Store::open(directory, &header);
+            Some((Cache::new(directory.to_path_buf(), header), began))
+        },
+        || discover(paths, options),
+    );
+    let Some((cache, began)) = opened else {
+        // The cache is not used if the version of unref cannot be told.
+        return super::check(options, paths, timings, false).findings;
+    };
+    let cache = &cache;
     let discovered: Vec<Arc<FilePath>> = discovery.files.into_iter().map(Arc::from).collect();
     let stamps: Vec<Option<FileStamp>> = discovered
         .par_iter()
@@ -269,10 +295,6 @@ fn run_with(
         .map(|&file| {
             let path = &discovered[file];
             let result = analyze_file(path);
-            let records = result
-                .as_ref()
-                .ok()
-                .map(|facts| (encode_facts(facts), encode_reads(&facts.reads)));
             let kept = path
                 .to_str()
                 .and_then(|text| Some(&index?.files[*rows.get(text)?]));
@@ -280,7 +302,7 @@ fn run_with(
                 (Some(store), Some(row), Ok(facts)) => same_as_kept(store, row, facts),
                 _ => Same::default(),
             };
-            (result, records, same)
+            (result, same)
         })
         .collect();
     timings.end("parse and walk");
@@ -315,6 +337,7 @@ fn run_with(
                     },
                     findings: index.findings.clone(),
                     records: Vec::new(),
+                    writing: None,
                 };
                 write(cache, &began, index.names.same(), written);
             }
@@ -354,29 +377,31 @@ fn run_with(
         Path::Cold
     });
 
-    // The facts of each file, read from the cache or parsed.
-    let mut parsed: Vec<Option<Parsed>> = parsed.into_iter().map(Some).collect();
-    let mut parsed_of: Vec<Option<usize>> = vec![None; discovered.len()];
-    for (position, &file) in to_parse.iter().enumerate() {
-        parsed_of[file] = Some(position);
-    }
-    let loaded: Vec<Option<FileFacts>> = (0..discovered.len())
-        .into_par_iter()
-        .map(|file| {
-            let Seen::Row(row) = seen[file] else {
-                return None;
-            };
-            let row = &store?.index().files[row];
-            let Record::Stored { offset, length } = row.records[0] else {
-                return None;
-            };
-            decode_facts(store?.record(offset, length)?)
-        })
-        .collect();
-    let mut origins = FxHashMap::default();
+    // The facts of each file, read from the cache or parsed. The facts of a file are large, so they
+    // are moved once, from the parsed files in the order they were found.
+    let mut parsed = to_parse.iter().copied().zip(parsed).peekable();
+    let loaded: Vec<Option<FileFacts>> = match store {
+        Some(store) => (0..discovered.len())
+            .into_par_iter()
+            .map(|file| {
+                let Seen::Row(row) = seen[file] else {
+                    return None;
+                };
+                let row = &store.index().files[row];
+                let Record::Stored { offset, length } = row.records[0] else {
+                    return None;
+                };
+                decode_facts(store.record(offset, length)?)
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    let mut loaded = loaded.into_iter();
+    let mut origins = Vec::with_capacity(discovered.len());
     let mut analyzed = Vec::with_capacity(discovered.len());
     let mut error_rows = Vec::new();
-    for (file, loaded) in loaded.into_iter().enumerate() {
+    for file in 0..discovered.len() {
+        let loaded = loaded.next().flatten();
         let path = &discovered[file];
         let (result, origin) = match (seen[file], loaded) {
             (Seen::Row(row), Some(facts)) => (Ok(facts), Some(Origin::Loaded(row))),
@@ -388,36 +413,30 @@ fn run_with(
             ),
             (seen, _) => {
                 // A file whose record cannot be read is parsed again.
-                let (result, records, same) = if let Some(position) = parsed_of[file] {
-                    parsed[position].take().expect("parsed once")
-                } else {
-                    let result = analyze_file(path);
-                    let records = result
-                        .as_ref()
-                        .ok()
-                        .map(|facts| (encode_facts(facts), encode_reads(&facts.reads)));
-                    (result, records, Same::default())
-                };
+                let (result, same) =
+                    if let Some((_, parsed)) = parsed.next_if(|(parsed, _)| *parsed == file) {
+                        parsed
+                    } else {
+                        (analyze_file(path), Same::default())
+                    };
                 let row = match seen {
                     Seen::Row(row) => Some(row),
                     Seen::Error(_) | Seen::New => {
                         path.to_str().and_then(|text| rows.get(text).copied())
                     }
                 };
-                let origin = records.map(|(facts, reads)| Origin::Parsed {
+                let origin = Some(Origin::Parsed {
                     row,
                     stamp: stamps[file].unwrap_or((u64::MAX, u64::MAX, u64::MAX)),
-                    facts,
-                    reads,
+                    facts: None,
+                    reads: None,
                     same,
                 });
                 (result, origin)
             }
         };
         match (&result, origin) {
-            (Ok(_), Some(origin)) => {
-                origins.insert(path.clone(), origin);
-            }
+            (Ok(_), origin) => origins.push(origin),
             (Err(finding), _) => {
                 if let (Some(stamp), Some(text)) = (stamps[file], path.to_str()) {
                     error_rows.push(ErrorRow {
@@ -429,7 +448,6 @@ fn run_with(
                     });
                 }
             }
-            (Ok(_), None) => {}
         }
         analyzed.push(result);
     }
@@ -437,6 +455,8 @@ fn run_with(
 
     let records = Arc::new(ExternalRecords::new(stored_external_records(store)));
     let mut session = Session {
+        cache,
+        began: &began,
         store,
         table: table.clone(),
         origins,
@@ -453,6 +473,7 @@ fn run_with(
         siblings: FxHashSet::default(),
         rewritten: FxHashMap::default(),
         packages: Vec::new(),
+        prepared: None,
         written: None,
     };
     let checked = check_files(
@@ -485,7 +506,7 @@ enum Seen {
 }
 
 /// Write what a run found to the cache. A failure leaves the cache as it was, or treated as missing.
-fn write(cache: &Cache, began: &Begin, names: StoredNames, mut written: Written) {
+fn write(cache: &Cache, began: &Begin, names: StoredNames, mut written: Written<'_>) {
     // Taken after every stamp of the run, so that a file written since is never trusted.
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -518,7 +539,34 @@ fn write(cache: &Cache, began: &Begin, names: StoredNames, mut written: Written)
         findings: written.findings,
     };
     let records: Vec<&[u8]> = written.records.iter().map(Vec::as_slice).collect();
-    let _ = Store::write(&cache.directory, &index, &records, began);
+    let _ = match written.writing {
+        Some(writing) => write_rest(writing, index, &records),
+        None => Store::write(&cache.directory, &index, &records, began),
+    };
+}
+
+/// End a write that wrote the records of the files already: write the records of the modules outside
+/// the project, and then the index.
+fn write_rest(
+    mut writing: Writing<'_>,
+    mut index: Index,
+    records: &[&[u8]],
+) -> std::io::Result<()> {
+    let globals = &mut index.globals;
+    writing.store(
+        globals
+            .external_modules
+            .iter_mut()
+            .map(|row| &mut row.record),
+        records,
+    )?;
+    writing.finish(&WrittenIndex {
+        header: &index.header,
+        files: &index.files,
+        names: &index.names,
+        globals: &index.globals,
+        findings: &index.findings,
+    })
 }
 
 /// The records of the modules outside the project that the cache kept, by their source.
@@ -718,7 +766,7 @@ fn positions_only(
     to_parse: &[usize],
     parsed: &[Parsed],
     same_errors: bool,
-) -> Option<(Vec<Finding>, Written)> {
+) -> Option<(Vec<Finding>, Written<'static>)> {
     let index = store.index();
     let globals = &index.globals;
     if globals.reveals
@@ -731,7 +779,7 @@ fn positions_only(
     let mut files = index.files.clone();
     let mut records = Vec::new();
     let mut positions: FxHashMap<u32, &[(u32, u32)]> = FxHashMap::default();
-    for (&file, (result, encoded, same)) in to_parse.iter().zip(parsed) {
+    for (&file, (result, same)) in to_parse.iter().zip(parsed) {
         let row = *rows.get(discovered[file].to_str()?)?;
         let facts = result.as_ref().ok()?;
         let old_row = &index.files[row];
@@ -746,16 +794,15 @@ fn positions_only(
             return None;
         }
         positions.insert(old_row.id, &facts.positions);
-        let (facts_bytes, reads_bytes) = encoded.as_ref()?;
         let stamp = stamps[file]?;
         let new_row = &mut files[row];
         new_row.size = stamp.0;
         new_row.mtime_ns = stamp.1;
         new_row.identity = stamp.2;
         new_row.records[0] = Record::Pending(records.len());
-        records.push(facts_bytes.clone());
+        records.push(encode_facts(facts));
         new_row.records[1] = Record::Pending(records.len());
-        records.push(reads_bytes.clone());
+        records.push(encode_reads(&facts.reads));
     }
     // Every file that did not change is as it was, so a row that is not seen was removed.
     let seen = discovered
@@ -827,6 +874,7 @@ fn positions_only(
         },
         findings: findings.clone(),
         records,
+        writing: None,
     };
     Some((findings, written))
 }
@@ -914,10 +962,15 @@ impl Session<'_> {
         self.siblings.clone_from(&siblings.visited);
         self.rewritten.clone_from(&siblings.rewritten);
         let count = project.files.len();
-        let row_of: Vec<Option<usize>> = project
-            .files
+        assert_eq!(
+            self.origins.len(),
+            count,
+            "an origin for each file that parses"
+        );
+        let row_of: Vec<Option<usize>> = self
+            .origins
             .iter()
-            .map(|path| match self.origins.get(path) {
+            .map(|origin| match origin {
                 Some(Origin::Loaded(row)) => Some(*row),
                 Some(Origin::Parsed { row, .. }) => *row,
                 None => None,
@@ -957,12 +1010,11 @@ impl Session<'_> {
                 present[row] = true;
                 // An import that `import_siblings` made relative, or no longer does, changes what the
                 // file stands for to those that import from it, as its interface does.
-                let same_interface = match self.origins.get(&project.files[file]) {
+                let same_interface = match &self.origins[file] {
                     Some(Origin::Parsed { same, .. }) => same.interface,
                     Some(Origin::Loaded(_)) | None => true,
                 };
-                if !same_interface || siblings.hash_of(file) != index.files[row].siblings_hash
-                {
+                if !same_interface || siblings.hash_of(file) != index.files[row].siblings_hash {
                     changed_interfaces.insert(index.files[row].id);
                 }
             }
@@ -1056,7 +1108,7 @@ impl Session<'_> {
                 {
                     return None;
                 }
-                if let Some(Origin::Parsed { same, .. }) = self.origins.get(&project_ref.files[file])
+                if let Some(Origin::Parsed { same, .. }) = &self.origins[file]
                     && !(same.reads && same.interface)
                 {
                     return None;
@@ -1075,14 +1127,10 @@ impl Session<'_> {
         self.reused = reused.iter().map(Option::is_some).collect();
 
         // The files whose uses are found again need their reads.
-        let reads: Vec<(usize, Option<crate::references::FileReads>)> = (0..count)
+        let reads: Vec<(usize, Option<FileReads>)> = (0..count)
             .into_par_iter()
             .filter(|&file| {
-                !self.reused[file]
-                    && matches!(
-                        self.origins.get(&project_ref.files[file]),
-                        Some(Origin::Loaded(_))
-                    )
+                !self.reused[file] && matches!(&self.origins[file], Some(Origin::Loaded(_)))
             })
             .map(|file| {
                 let row = &index.files[row_of[file].expect("a loaded file has a row")];
@@ -1109,76 +1157,203 @@ impl Session<'_> {
         reused
     }
 
-    /// Keep what the check found, to write it to the cache.
-    pub(super) fn finish(
+    /// Encode the reads of a file that was parsed before the check changes them, as it does those that
+    /// read a name built when the code runs.
+    pub(super) fn keep_original_reads(&mut self, file: usize, reads: &FileReads) {
+        if let Some(Origin::Parsed {
+            reads: kept_reads, ..
+        }) = &mut self.origins[file]
+        {
+            kept_reads.get_or_insert_with(|| encode_reads(reads));
+        }
+    }
+
+    /// Encode the facts of a file that was parsed, and its reads, before the check changes them. The
+    /// check makes the imports of a script relative, and of the modules beside it that it imports.
+    pub(super) fn keep_original(&mut self, file: usize, facts: &FileFacts) {
+        if let Some(Origin::Parsed {
+            facts: kept_facts,
+            reads: kept_reads,
+            ..
+        }) = &mut self.origins[file]
+        {
+            kept_facts.get_or_insert_with(|| encode_facts(facts));
+            kept_reads.get_or_insert_with(|| encode_reads(&facts.reads));
+        }
+    }
+
+    /// Encode the facts, the reads and the uses of the files, make their rows, and write their records
+    /// to the cache. It runs while the check goes on, after the uses, which is all that it needs, while
+    /// the reachability of the graph leaves most cores idle.
+    ///
+    /// `reads` are those of the files, which the uses were found from. The facts and the reads of the
+    /// files that were parsed are encoded as they were parsed: but for those that the check changed,
+    /// which were encoded before it did, they are as the check no longer changes them.
+    ///
+    /// The files are encoded a few at a time, and their records written, so that the records of only a
+    /// few are held at once.
+    pub(super) fn prepare(
         &mut self,
         project: &Project,
         uses: &AllUses,
+        keys: &FileKeys,
+        reads: Vec<FileReads>,
+    ) {
+        const FILES_AT_ONCE: usize = 2048;
+        let index = self.store.map(Store::index);
+        let old_row = |origin: &Origin| {
+            match *origin {
+                Origin::Loaded(row) => Some(row),
+                Origin::Parsed { row, .. } => row,
+            }
+            .and_then(|row| Some(&index?.files[row]))
+        };
+        // The records of the cache that the rows keep: those of the files that did not change, and the
+        // uses that were not found again.
+        let kept: Vec<Record> = self
+            .origins
+            .iter()
+            .zip(&self.reused)
+            .flat_map(|(origin, &reused)| {
+                let origin = origin.as_ref().expect("a file that parses has an origin");
+                let row = old_row(origin);
+                let loaded = matches!(origin, Origin::Loaded(_));
+                let row = row.map(|row| row.records);
+                [
+                    row.filter(|_| loaded).map(|records| records[0]),
+                    row.filter(|_| loaded).map(|records| records[1]),
+                    row.filter(|_| reused).map(|records| records[2]),
+                ]
+            })
+            .flatten()
+            .collect();
+        let Some(mut writing) = Writing::begin(
+            &self.cache.directory,
+            &self.cache.header,
+            self.began,
+            kept.iter(),
+        )
+        .ok()
+        .flatten() else {
+            // The cache is not written, so nothing is encoded.
+            self.prepared = Some(Prepared {
+                files: Vec::new(),
+                writing: None,
+            });
+            return;
+        };
+
+        let count = project.files.len();
+        let mut files = Vec::with_capacity(count);
+        let mut reads = reads.into_iter();
+        let mut failed = false;
+        for start in (0..count).step_by(FILES_AT_ONCE) {
+            let end = (start + FILES_AT_ONCE).min(count);
+            let some_reads: Vec<FileReads> = reads.by_ref().take(end - start).collect();
+            let encoded: Vec<[Option<Vec<u8>>; 3]> = (start..end)
+                .into_par_iter()
+                .map(|file| {
+                    let (facts, reads) = match &self.origins[file] {
+                        Some(Origin::Parsed { facts, reads, .. }) => (
+                            facts.is_none().then(|| {
+                                encode_facts_with(
+                                    project.file_definitions(file),
+                                    &project.facts[file],
+                                )
+                            }),
+                            reads
+                                .is_none()
+                                .then(|| encode_reads(&some_reads[file - start])),
+                        ),
+                        _ => (None, None),
+                    };
+                    let uses = (!self.reused[file]).then(|| {
+                        self.encode_uses(project, uses, keys, file)
+                            .map_or_default(|stored| encode(&stored))
+                    });
+                    [facts, reads, uses]
+                })
+                .collect();
+            drop(some_reads);
+            let mut records: Vec<Vec<u8>> = vec![Vec::new()];
+            let first = files.len();
+            for (file, [facts_bytes, reads_bytes, uses_bytes]) in (start..end).zip(encoded) {
+                let origin = self.origins[file]
+                    .take()
+                    .expect("a file that parses has an origin");
+                let old_row = old_row(&origin);
+                let mut pending = |bytes: Vec<u8>| {
+                    records.push(bytes);
+                    Record::Pending(records.len() - 1)
+                };
+                let (stamp, facts_record, reads_record) = match origin {
+                    Origin::Loaded(_) => {
+                        let row = old_row.expect("a loaded file has a row");
+                        (
+                            (row.size, row.mtime_ns, row.identity),
+                            row.records[0],
+                            row.records[1],
+                        )
+                    }
+                    Origin::Parsed {
+                        stamp,
+                        facts,
+                        reads,
+                        ..
+                    } => (
+                        stamp,
+                        pending(facts.or(facts_bytes).expect("facts are encoded")),
+                        pending(reads.or(reads_bytes).expect("reads are encoded")),
+                    ),
+                };
+                let uses_record = match uses_bytes {
+                    Some(bytes) => pending(bytes),
+                    None => old_row.expect("reused uses have a row").records[2],
+                };
+                files.push(FileRow {
+                    id: self.ids[file],
+                    path: project.files[file].to_string_lossy().into_owned(),
+                    size: stamp.0,
+                    mtime_ns: stamp.1,
+                    identity: stamp.2,
+                    siblings_hash: self.rewritten.get(&file).copied().unwrap_or(0),
+                    records: [facts_record, reads_record, uses_record, Record::Pending(0)],
+                });
+            }
+            if !failed {
+                let slices: Vec<&[u8]> = records.iter().map(Vec::as_slice).collect();
+                failed = writing
+                    .store(
+                        files[first..].iter_mut().flat_map(|row| &mut row.records),
+                        &slices,
+                    )
+                    .is_err();
+            }
+        }
+        self.prepared = Some(Prepared {
+            files,
+            writing: (!failed).then_some(writing),
+        });
+    }
+
+    /// Keep what the check found, to write it to the cache, with the rows that `prepare` made.
+    pub(super) fn finish(
+        &mut self,
+        project: &Project,
         keys: &FileKeys,
         hierarchy: &ClassHierarchy,
         findings: &[Finding],
         anchors: &[Option<(usize, usize)>],
     ) {
         let index = self.store.map(Store::index);
-        let mut records: Vec<Vec<u8>> = vec![Vec::new()];
-        let encoded: Vec<Vec<u8>> = (0..project.files.len())
-            .into_par_iter()
-            .map(|file| {
-                if self.reused[file] {
-                    Vec::new()
-                } else {
-                    self.encode_uses(project, uses, keys, file)
-                        .map_or_default(|stored| encode(&stored))
-                }
-            })
-            .collect();
-        let mut files = Vec::with_capacity(project.files.len());
-        for (file, uses_bytes) in encoded.into_iter().enumerate() {
-            let path = &project.files[file];
-            let origin = self
-                .origins
-                .remove(path)
-                .expect("a file that parses has an origin");
-            let old_row = match origin {
-                Origin::Loaded(row) => Some(row),
-                Origin::Parsed { row, .. } => row,
-            }
-            .and_then(|row| Some(&index?.files[row]));
-            let mut pending = |bytes: Vec<u8>| {
-                records.push(bytes);
-                Record::Pending(records.len() - 1)
-            };
-            let (stamp, facts_record, reads_record) = match origin {
-                Origin::Loaded(_) => {
-                    let row = old_row.expect("a loaded file has a row");
-                    (
-                        (row.size, row.mtime_ns, row.identity),
-                        row.records[0],
-                        row.records[1],
-                    )
-                }
-                Origin::Parsed {
-                    stamp,
-                    facts,
-                    reads,
-                    ..
-                } => (stamp, pending(facts), pending(reads)),
-            };
-            let uses_record = if self.reused[file] {
-                old_row.expect("reused uses have a row").records[2]
-            } else {
-                pending(uses_bytes)
-            };
-            files.push(FileRow {
-                id: self.ids[file],
-                path: path.to_string_lossy().into_owned(),
-                size: stamp.0,
-                mtime_ns: stamp.1,
-                identity: stamp.2,
-                siblings_hash: self.rewritten.get(&file).copied().unwrap_or(0),
-                records: [facts_record, reads_record, uses_record, Record::Pending(0)],
-            });
-        }
+        let Some(Prepared { files, writing }) = self.prepared.take() else {
+            return;
+        };
+        // The cache is not written if its write could not begin.
+        let Some(writing) = writing else {
+            return;
+        };
+        let mut records: Vec<Vec<u8>> = Vec::new();
 
         // The modules outside the project that this run looked for, and those that the last run did.
         let mut entries: FxHashMap<String, ExternalEntry> = self
@@ -1302,6 +1477,7 @@ impl Session<'_> {
             globals,
             findings: findings.to_vec(),
             records,
+            writing: Some(writing),
         });
     }
 
@@ -1496,7 +1672,6 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::*;
-    use crate::cache::header;
 
     /// A project in a directory of its own, with a cache beside it.
     struct Project {
@@ -1552,13 +1727,10 @@ mod tests {
                 ..Config::default()
             };
             let paths = vec![self.root.path().join(self.checked.unwrap_or(""))];
-            let cache = Cache::new(
-                self.cache.path().to_path_buf(),
-                header(&options, &paths).unwrap(),
-            );
             let mut timings = Timings::new(true);
-            let warm = run_with(&cache, &options, &paths, &mut timings);
-            let cold = super::super::check(&options, &paths, &mut Timings::new(false), false).findings;
+            let warm = run(self.cache.path(), &options, &paths, &mut timings);
+            let cold =
+                super::super::check(&options, &paths, &mut Timings::new(false), false).findings;
             assert_eq!(
                 warm, cold,
                 "the cache gives the findings of a check without it"
@@ -1797,6 +1969,45 @@ mod tests {
         fs::remove_file(project.root.path().join("pkg/helpers.py")).unwrap();
         let (_, warm) = project.check();
         assert_eq!(warm, cold);
+    }
+
+    #[test]
+    fn records_keep_the_imports_that_a_script_and_its_siblings_were_parsed_with() {
+        // The check makes the imports of the script, and of the module beside it that it imports,
+        // relative, and the cache keeps them as they are written, which the next run makes relative.
+        let project = Project::new(&[
+            ("pkg/__init__.py", ""),
+            ("pkg/run.py", RUN),
+            (
+                "pkg/helpers.py",
+                "from tools import tool\n\n\ndef helper():\n    tool()\n",
+            ),
+            ("pkg/tools.py", "def tool():\n    pass\n"),
+            ("main.py", MAIN),
+        ]);
+        project.check();
+        let options = Config {
+            root: project.root.path().to_path_buf(),
+            ..Config::default()
+        };
+        let paths = vec![project.root.path().join("")];
+        let header = header(&options, &paths).unwrap();
+        let began = Store::open(project.cache.path(), &header);
+        let store = began.store().expect("the cache was written");
+        for row in &store.index().files {
+            let facts = analyze_file(&Arc::from(FilePath::new(&row.path))).unwrap();
+            let kept: Vec<Vec<u8>> = row.records[..2]
+                .iter()
+                .map(|record| {
+                    let Record::Stored { offset, length } = *record else {
+                        panic!("a record of a written cache is stored")
+                    };
+                    store.record(offset, length).unwrap().to_vec()
+                })
+                .collect();
+            assert_eq!(kept[0], encode_facts(&facts), "{}", row.path);
+            assert_eq!(kept[1], encode_reads(&facts.reads), "{}", row.path);
+        }
     }
 
     #[test]

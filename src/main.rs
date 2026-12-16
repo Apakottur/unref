@@ -30,7 +30,6 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use crate::cache::Cache;
 use crate::config::{OutputFormat, load_config};
 use crate::discover::{discover_for_listing, rebase};
 use crate::engine::find_unused;
@@ -235,16 +234,12 @@ fn main() -> ExitCode {
 
     options.python = environment;
     let mut timings = Timings::new(cli.timings);
-    let cache = if cli.no_cache {
-        None
-    } else {
-        let directory = cli
-            .cache_dir
+    let cache = (!cli.no_cache).then(|| {
+        cli.cache_dir
             .or_else(|| options.cache_dir.clone())
-            .unwrap_or_else(|| options.root.join(".unref_cache"));
-        cache::header(&options, &paths).map(|header| Cache::new(directory, header))
-    };
-    let findings = pool.install(|| find_unused(&options, &paths, &mut timings, cache.as_ref()));
+            .unwrap_or_else(|| options.root.join(".unref_cache"))
+    });
+    let findings = pool.install(|| find_unused(&options, &paths, &mut timings, cache.as_deref()));
     // A debugging aid: the findings of the cache are checked against those of a check without it.
     if cache.is_some() && std::env::var_os("UNREF_CHECK_CACHE").is_some() {
         let cold = pool.install(|| find_unused(&options, &paths, &mut Timings::new(false), None));

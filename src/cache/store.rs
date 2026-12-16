@@ -354,7 +354,10 @@ impl Store {
         if start < DATA_HEADER {
             return None;
         }
-        checked(self.data()?.get(start..start.checked_add(length as usize)?)?)
+        checked(
+            self.data()?
+                .get(start..start.checked_add(length as usize)?)?,
+        )
     }
 
     /// The bytes of one record, read from disk on their own if `data` was not read whole yet.
@@ -391,7 +394,56 @@ impl Store {
         new_records: &[&[u8]],
         began: &Begin,
     ) -> io::Result<()> {
-        let directory = index.header.directory(root);
+        let mut files = index.files.clone();
+        let mut globals = index.globals.clone();
+        let referenced = records(&files, &globals).copied().collect::<Vec<_>>();
+        let Some(mut writing) = Writing::begin(root, &index.header, began, referenced.iter())?
+        else {
+            return Ok(());
+        };
+        writing.store(records_mut(&mut files, &mut globals), new_records)?;
+        writing.finish(&WrittenIndex {
+            header: &index.header,
+            files: &files,
+            names: &index.names,
+            globals: &globals,
+            findings: &index.findings,
+        })
+    }
+}
+
+/// A write of the cache that is under way: its lock is held, and its records are written to `data`
+/// as they come, before the index that refers to them is.
+pub(crate) struct Writing<'a> {
+    root: PathBuf,
+    directory: PathBuf,
+    lock: fs::File,
+    /// The cache that the run read, whose `data` the records are appended to or copied from.
+    began: Option<&'a Store>,
+    data_id: u64,
+    file: io::BufWriter<fs::File>,
+    /// Where the next record goes in `data`.
+    end: u64,
+    /// The new `data`, to rename over the old one, if the records are copied to one.
+    temporary: Option<PathBuf>,
+    /// Where each record of the old `data` was copied to in the new one.
+    moved: HashMap<(u64, u32), u64>,
+}
+
+impl<'a> Writing<'a> {
+    /// Start a write of the cache under `root`, with the records of `data` that the new index refers
+    /// to, among `records`. None if the cache is not written: another run is writing it, or wrote it
+    /// since `began`.
+    ///
+    /// The new records are appended to `data` if it is still the one the run read, and the records
+    /// are copied to a new `data` otherwise or when more than half of it would not be referenced.
+    pub(crate) fn begin<'r>(
+        root: &Path,
+        header: &Header,
+        began: &'a Begin,
+        records: impl Iterator<Item = &'r Record>,
+    ) -> io::Result<Option<Self>> {
+        let directory = header.directory(root);
         let index_path = directory.join("index");
         fs::create_dir_all(&directory)?;
         let gitignore = root.join(".gitignore");
@@ -405,7 +457,7 @@ impl Store {
             .open(directory.join("lock"))?;
         match lock.try_lock() {
             Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => return Ok(()),
+            Err(fs::TryLockError::WouldBlock) => return Ok(None),
             Err(fs::TryLockError::Error(error)) => return Err(error),
         }
         let current = stamp(&index_path);
@@ -415,7 +467,7 @@ impl Store {
             Begin::Unreadable(before) => current == Some(*before),
         };
         if !unchanged {
-            return Ok(());
+            return Ok(None);
         }
         // A write that failed before its rename leaves its temporary files, which no other run is
         // writing while this one holds the lock.
@@ -424,62 +476,22 @@ impl Store {
         }
         let began = began.store();
 
-        // The records that are only counted need no bytes: they are in `data` if its length holds them.
+        // Several rows can share a record, so it is counted once.
         let old_length = began.map_or(0, |store| store.data_length);
-        let in_data = |offset: u64, length: u32| -> io::Result<u64> {
-            offset
-                .checked_add(u64::from(length))
-                .filter(|end| offset >= DATA_HEADER as u64 && *end <= old_length)
-                .map(|_| u64::from(length))
-                .ok_or_else(|| io::Error::other("a record is not in data"))
-        };
-        let old = || -> io::Result<&[u8]> {
-            began
-                .map_or(Some(&[][..]), Store::data)
-                .ok_or_else(|| io::Error::other("data cannot be read again"))
-        };
-        let stored = |offset: u64, length: u32| -> io::Result<&[u8]> {
-            let old = old()?;
-            let start = usize::try_from(offset).map_err(io::Error::other)?;
-            let end = start
-                .checked_add(length as usize)
-                .ok_or_else(|| io::Error::other("a record runs past the end of memory"))?;
-            (start >= DATA_HEADER)
-                .then(|| old.get(start..end))
-                .flatten()
-                .ok_or_else(|| io::Error::other("a record is not in data"))
-        };
-        let pending = |position: usize| -> io::Result<&[u8]> {
-            new_records
-                .get(position)
-                .copied()
-                .ok_or_else(|| io::Error::other("a pending record is not in the new records"))
-        };
-
-        // Several rows can share a record, so it is counted, and copied, once.
         let mut referenced: u64 = 0;
         let mut seen = HashSet::new();
-        for record in records(&index.files, &index.globals) {
-            let (key, length) = match *record {
-                Record::Stored { offset, length } => {
-                    (RecordKey::Stored(offset, length), in_data(offset, length)?)
-                }
-                Record::Pending(position) => (
-                    RecordKey::Pending(position),
-                    (CHECK + pending(position)?.len()) as u64,
-                ),
-            };
-            if seen.insert(key) {
-                referenced += length;
+        for record in records {
+            if let Record::Stored { offset, length } = *record
+                && seen.insert((offset, length))
+            {
+                offset
+                    .checked_add(u64::from(length))
+                    .filter(|end| offset >= DATA_HEADER as u64 && *end <= old_length)
+                    .ok_or_else(|| io::Error::other("a record is not in data"))?;
+                referenced += u64::from(length);
             }
         }
-        let new_length: u64 = new_records
-            .iter()
-            .map(|bytes| (CHECK + bytes.len()) as u64)
-            .sum();
 
-        // Append to `data` if it is still the one the run read, and compact it otherwise or when more
-        // than half of it would not be referenced.
         let data_path = directory.join("data");
         let on_disk = began.and_then(|store| {
             let mut file = fs::OpenOptions::new()
@@ -495,95 +507,140 @@ impl Store {
             let end = file.seek(SeekFrom::End(0)).ok()?;
             Some((file, store.data_id, end))
         });
-        let mut files = index.files.clone();
-        let mut globals = index.globals.clone();
-        let data_id = match on_disk {
-            Some((file, data_id, end))
-                if (end - DATA_HEADER as u64 + new_length) <= 2 * referenced.max(1) =>
-            {
-                let mut offsets = Vec::with_capacity(new_records.len());
-                let mut offset = end;
-                let mut file = io::BufWriter::with_capacity(1 << 20, file);
-                for bytes in new_records {
-                    offsets.push(offset);
-                    offset += (CHECK + bytes.len()) as u64;
-                    write_record(&mut file, bytes)?;
-                }
-                file.flush()?;
-                for record in records_mut(&mut files, &mut globals) {
-                    if let Record::Pending(position) = *record {
-                        *record = Record::Stored {
-                            offset: offsets[position],
-                            length: record_length(CHECK + new_records[position].len())?,
-                        };
-                    }
-                }
-                data_id
+        let writing = |file, data_id, end, temporary| Writing {
+            root: root.to_path_buf(),
+            directory: directory.clone(),
+            lock,
+            began,
+            data_id,
+            file: io::BufWriter::with_capacity(1 << 20, file),
+            end,
+            temporary,
+            moved: HashMap::new(),
+        };
+        Ok(Some(match on_disk {
+            Some((file, data_id, end)) if end - DATA_HEADER as u64 <= 2 * referenced => {
+                writing(file, data_id, end, None)
             }
             _ => {
                 let data_id = new_identifier();
-                // The records are written as they are copied, rather than gathered first.
                 let temporary = directory.join("data.tmp");
-                let mut file = io::BufWriter::with_capacity(1 << 20, fs::File::create(&temporary)?);
+                let mut file = fs::File::create(&temporary)?;
                 file.write_all(DATA_MAGIC)?;
                 file.write_all(&data_id.to_le_bytes())?;
-                let mut end = DATA_HEADER as u64;
-                let mut moved: HashMap<RecordKey, u64> = HashMap::new();
-                for record in records_mut(&mut files, &mut globals) {
-                    let (key, content) = match *record {
-                        Record::Stored { offset, length } => {
-                            (RecordKey::Stored(offset, length), stored(offset, length)?)
-                        }
-                        Record::Pending(position) => {
-                            (RecordKey::Pending(position), pending(position)?)
-                        }
-                    };
-                    // A stored record is copied with its hash, and a new one is written after its own.
-                    let length = match key {
-                        RecordKey::Stored(..) => content.len(),
-                        RecordKey::Pending(_) => CHECK + content.len(),
-                    };
-                    let offset = if let Some(&offset) = moved.get(&key) {
+                writing(file, data_id, DATA_HEADER as u64, Some(temporary))
+            }
+        }))
+    }
+
+    /// Write the records that are `Pending`, from `new_records`, and copy the stored ones if the
+    /// records go to a new `data`, and make them all `Stored` where they are now.
+    pub(crate) fn store<'r>(
+        &mut self,
+        records: impl Iterator<Item = &'r mut Record>,
+        new_records: &[&[u8]],
+    ) -> io::Result<()> {
+        let mut written: HashMap<usize, u64> = HashMap::new();
+        for record in records {
+            let (offset, length) = match *record {
+                Record::Pending(position) => {
+                    let bytes = new_records.get(position).copied().ok_or_else(|| {
+                        io::Error::other("a pending record is not in the new records")
+                    })?;
+                    let length = (CHECK + bytes.len()) as u64;
+                    // Several rows can share a record, so it is written once.
+                    let offset = if let Some(&offset) = written.get(&position) {
                         offset
                     } else {
-                        match key {
-                            RecordKey::Stored(..) => file.write_all(content)?,
-                            RecordKey::Pending(_) => write_record(&mut file, content)?,
-                        }
-                        moved.insert(key, end);
-                        end += length as u64;
-                        end - length as u64
+                        write_record(&mut self.file, bytes)?;
+                        written.insert(position, self.end);
+                        self.end += length;
+                        self.end - length
                     };
-                    *record = Record::Stored {
-                        offset,
-                        length: record_length(length)?,
-                    };
+                    (offset, length)
                 }
-                file.flush()?;
-                drop(file);
-                // A crash between this rename and the one of `index` leaves an index whose identifier
-                // does not match `data`, which is read as a cold cache.
-                fs::rename(&temporary, &data_path)?;
-                data_id
-            }
-        };
-
-        let written = WrittenIndex {
-            header: &index.header,
-            files: &files,
-            names: &index.names,
-            globals: &globals,
-            findings: &index.findings,
-        };
-        let mut bytes = postcard::to_extend(&(data_id, written), INDEX_MAGIC.to_vec())
-            .map_err(io::Error::other)?;
-        let check = checksum(&bytes[INDEX_MAGIC.len()..]);
-        bytes.extend_from_slice(&check);
-        replace(&directory.join("index.tmp"), &index_path, &bytes)?;
-        drop(lock);
-        remove_siblings(root, &directory);
+                Record::Stored { offset, length } if self.temporary.is_some() => {
+                    let offset = if let Some(&moved) = self.moved.get(&(offset, length)) {
+                        moved
+                    } else {
+                        let content = self.stored(offset, length)?;
+                        self.file.write_all(content)?;
+                        self.moved.insert((offset, length), self.end);
+                        self.end += u64::from(length);
+                        self.end - u64::from(length)
+                    };
+                    (offset, u64::from(length))
+                }
+                Record::Stored { .. } => continue,
+            };
+            *record = Record::Stored {
+                offset,
+                length: record_length(usize::try_from(length).map_err(io::Error::other)?)?,
+            };
+        }
         Ok(())
     }
+
+    /// The bytes of a record of the old `data`, with its hash, to copy.
+    fn stored(&self, offset: u64, length: u32) -> io::Result<&'a [u8]> {
+        let old = self
+            .began
+            .map_or(Some(&[][..]), Store::data)
+            .ok_or_else(|| io::Error::other("data cannot be read again"))?;
+        let start = usize::try_from(offset).map_err(io::Error::other)?;
+        let end = start
+            .checked_add(length as usize)
+            .ok_or_else(|| io::Error::other("a record runs past the end of memory"))?;
+        (start >= DATA_HEADER)
+            .then(|| old.get(start..end))
+            .flatten()
+            .ok_or_else(|| io::Error::other("a record is not in data"))
+    }
+
+    /// Write the index, whose records must all be stored, and end the write.
+    pub(crate) fn finish(mut self, index: &WrittenIndex<'_>) -> io::Result<()> {
+        if records(index.files, index.globals).any(|record| matches!(record, Record::Pending(_))) {
+            return Err(io::Error::other("a record of the index was not written"));
+        }
+        self.file.flush()?;
+        drop(self.file);
+        if let Some(temporary) = &self.temporary {
+            // A crash between this rename and the one of `index` leaves an index whose identifier
+            // does not match `data`, which is read as a cold cache.
+            fs::rename(temporary, self.directory.join("data"))?;
+        }
+        let mut bytes = encode_index(self.data_id, index)?;
+        let check = checksum(&bytes[INDEX_MAGIC.len()..]);
+        bytes.extend_from_slice(&check);
+        replace(
+            &self.directory.join("index.tmp"),
+            &self.directory.join("index"),
+            &bytes,
+        )?;
+        drop(self.lock);
+        remove_siblings(&self.root, &self.directory);
+        Ok(())
+    }
+}
+
+/// The bytes of `index`, after its magic, as postcard encodes `(data_id, index)`.
+///
+/// Postcard encodes a tuple or a struct as its parts one after the other, so the large parts are
+/// encoded at once, each on its own thread, and then put together.
+fn encode_index(data_id: u64, index: &WrittenIndex<'_>) -> io::Result<Vec<u8>> {
+    fn part<T: Serialize + ?Sized>(value: &T) -> io::Result<Vec<u8>> {
+        postcard::to_allocvec(value).map_err(io::Error::other)
+    }
+    let ((files, names), (globals, findings)) = rayon::join(
+        || rayon::join(|| part(index.files), || part(index.names)),
+        || rayon::join(|| part(index.globals), || part(index.findings)),
+    );
+    let mut bytes = postcard::to_extend(&(data_id, index.header), INDEX_MAGIC.to_vec())
+        .map_err(io::Error::other)?;
+    for part in [files, names, globals, findings] {
+        bytes.extend_from_slice(&part?);
+    }
+    Ok(bytes)
 }
 
 /// The records of the files and of the modules outside the project.
@@ -607,22 +664,14 @@ fn records_mut<'a>(
     )
 }
 
-/// A record of the index being written: one already in `data`, or one of the new ones. A stored record
-/// is told by its length as well as its offset, as an empty record shares its offset with the next.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum RecordKey {
-    Stored(u64, u32),
-    Pending(usize),
-}
-
 /// The index as written, with the rows whose records are all stored. It is laid out as `Index`.
 #[derive(Serialize)]
-struct WrittenIndex<'a> {
-    header: &'a Header,
-    files: &'a [FileRow],
-    names: &'a StoredNames,
-    globals: &'a Globals,
-    findings: &'a [Finding],
+pub(crate) struct WrittenIndex<'a> {
+    pub header: &'a Header,
+    pub files: &'a [FileRow],
+    pub names: &'a StoredNames,
+    pub globals: &'a Globals,
+    pub findings: &'a [Finding],
 }
 
 fn record_length(length: usize) -> io::Result<u32> {
@@ -761,6 +810,26 @@ mod tests {
                 Record::Pending(_) => panic!("pending record in a stored index"),
             })
             .collect()
+    }
+
+    #[test]
+    fn index_parts_encode_as_the_whole() {
+        let index = index(vec![row(
+            3,
+            [0, 1, 2, 3].map(|i| Record::Stored {
+                offset: 100 + i,
+                length: 5,
+            }),
+        )]);
+        let written = WrittenIndex {
+            header: &index.header,
+            files: &index.files,
+            names: &index.names,
+            globals: &index.globals,
+            findings: &index.findings,
+        };
+        let whole = postcard::to_extend(&(77_u64, &written), INDEX_MAGIC.to_vec()).unwrap();
+        assert_eq!(encode_index(77, &written).unwrap(), whole);
     }
 
     #[test]

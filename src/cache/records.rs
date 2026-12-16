@@ -50,8 +50,13 @@ struct FactsIn {
 
 /// Encode what the cache keeps of a parsed file, but its reads, which `encode_reads` encodes.
 pub(crate) fn encode_facts(facts: &FileFacts) -> Vec<u8> {
+    encode_facts_with(&facts.definitions, facts)
+}
+
+/// `encode_facts` of a file whose definitions were moved out of its facts, to `definitions`.
+pub(crate) fn encode_facts_with(definitions: &[Definition], facts: &FileFacts) -> Vec<u8> {
     super::store::encode(&FactsOut {
-        definitions: &facts.definitions,
+        definitions,
         positions: &facts.positions,
         references: &facts.references,
         hints: &facts.hints,

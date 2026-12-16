@@ -394,7 +394,10 @@ mod change_tests {
 
     #[test]
     fn blank_lines_change_nothing() {
-        let changed = same("def f():\n    return g()\n", "\n\ndef f():\n    return g()\n");
+        let changed = same(
+            "def f():\n    return g()\n",
+            "\n\ndef f():\n    return g()\n",
+        );
         assert_eq!(changed, (true, true));
     }
 
@@ -403,12 +406,19 @@ mod change_tests {
         // As a tool that sorts the imports does: the names are gathered in sets.
         let names: Vec<String> = (0..40).map(|index| format!("name_{index}")).collect();
         let write = |names: &[String]| {
-            let imports: String = names
+            let imports: Vec<String> = names
                 .iter()
-                .map(|name| format!("from package import {name}\n"))
+                .map(|name| format!("from package import {name}"))
                 .collect();
-            let calls: String = names.iter().map(|name| format!("    {name}.go()\n")).collect();
-            format!("{imports}\n\ndef f():\n{calls}")
+            let calls: Vec<String> = names
+                .iter()
+                .map(|name| format!("    {name}.go()"))
+                .collect();
+            format!(
+                "{}\n\n\ndef f():\n{}\n",
+                imports.join("\n"),
+                calls.join("\n")
+            )
         };
         let reversed: Vec<String> = names.iter().rev().cloned().collect();
         assert_eq!(same(&write(&names), &write(&reversed)), (true, true));

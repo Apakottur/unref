@@ -9,7 +9,7 @@ use ruff_python_stdlib::sys::is_known_standard_library;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::cache::hash_of;
-use crate::external::{ExternalModules, environment_paths, standard_library};
+use crate::external::{ExternalModules, python_paths};
 use crate::files::FileFacts;
 use crate::models::{Finding, Rule};
 use crate::modules::{ModuleName, resolve};
@@ -76,11 +76,9 @@ pub(super) fn search_path(roots: Vec<PathBuf>, python: Option<&Path>) -> (Vec<Pa
         }
     }
     let project_directories = search_path.len();
-    let installed = python.map_or_default(environment_paths);
     for path in python_path
         .into_iter()
-        .chain(installed)
-        .chain(standard_library(python))
+        .chain(python_paths(python).iter().cloned())
     {
         if seen.insert(path.clone()) {
             search_path.push(path);
@@ -99,11 +97,14 @@ pub(super) fn search_path(roots: Vec<PathBuf>, python: Option<&Path>) -> (Vec<Pa
 ///
 /// Returns what tells the imports that were made relative, with the files whose imports were looked
 /// at, so that reads of them read later are made relative the same way.
+///
+/// `before_change` is given the facts of each file as they were before they are changed.
 pub(super) fn import_siblings(
     facts: &mut [FileFacts],
     names: &[ModuleName],
     files_by_name: &FxHashMap<String, Vec<usize>>,
     external: &mut ExternalModules,
+    before_change: &mut dyn FnMut(usize, &FileFacts),
 ) -> Siblings {
     // The names of the modules and packages of the project, with every package above a module.
     let known: FxHashSet<String> = files_by_name
@@ -131,6 +132,7 @@ pub(super) fn import_siblings(
         };
         siblings.visited.insert(file);
         let mut found: Vec<String> = Vec::new();
+        before_change(file, &facts[file]);
         import_relative(&mut facts[file], |module, level| {
             let sibling = siblings.sibling(package, module, level, external);
             let is_sibling = sibling.is_some();
