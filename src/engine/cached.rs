@@ -290,9 +290,13 @@ pub(super) fn run(
     let to_parse: Vec<usize> = (0..discovered.len())
         .filter(|&file| matches!(seen[file], Seen::New))
         .collect();
-    let parsed: Vec<Parsed> = to_parse
-        .par_iter()
-        .map(|&file| {
+    // The files that are parsed, by their index, which are None for the others.
+    let parsed: Vec<Option<Parsed>> = (0..discovered.len())
+        .into_par_iter()
+        .map(|file| {
+            if !matches!(seen[file], Seen::New) {
+                return None;
+            }
             let path = &discovered[file];
             let result = analyze_file(path);
             let kept = path
@@ -302,7 +306,7 @@ pub(super) fn run(
                 (Some(store), Some(row), Ok(facts)) => same_as_kept(store, row, facts),
                 _ => Same::default(),
             };
-            (result, same)
+            Some((result, same))
         })
         .collect();
     timings.end("parse and walk");
@@ -377,80 +381,82 @@ pub(super) fn run(
         Path::Cold
     });
 
-    // The facts of each file, read from the cache or parsed. The facts of a file are large, so they
-    // are moved once, from the parsed files in the order they were found.
-    let mut parsed = to_parse.iter().copied().zip(parsed).peekable();
-    let loaded: Vec<Option<FileFacts>> = match store {
-        Some(store) => (0..discovered.len())
-            .into_par_iter()
-            .map(|file| {
-                let Seen::Row(row) = seen[file] else {
-                    return None;
-                };
-                let row = &store.index().files[row];
-                let Record::Stored { offset, length } = row.records[0] else {
-                    return None;
-                };
-                decode_facts(store.record(offset, length)?)
-            })
-            .collect(),
-        None => Vec::new(),
-    };
-    let mut loaded = loaded.into_iter();
-    let mut origins = Vec::with_capacity(discovered.len());
-    let mut analyzed = Vec::with_capacity(discovered.len());
-    let mut error_rows = Vec::new();
-    for file in 0..discovered.len() {
-        let loaded = loaded.next().flatten();
-        let path = &discovered[file];
-        let (result, origin) = match (seen[file], loaded) {
-            (Seen::Row(row), Some(facts)) => (Ok(facts), Some(Origin::Loaded(row))),
-            (Seen::Error(error), _) => (
-                Err(index.expect("errors of an index").globals.errors[error]
-                    .finding
-                    .clone()),
-                None,
-            ),
-            (seen, _) => {
-                // A file whose record cannot be read is parsed again.
-                let (result, same) =
-                    if let Some((_, parsed)) = parsed.next_if(|(parsed, _)| *parsed == file) {
-                        parsed
-                    } else {
-                        (analyze_file(path), Same::default())
-                    };
-                let row = match seen {
+    // The facts of each file, read from the cache or parsed. The facts of the files are large, so the
+    // facts read from the cache are put where the parsed ones are, and all are moved once, to the
+    // check.
+    let mut parsed = parsed;
+    let origins: Vec<Option<Origin>> = parsed
+        .par_iter_mut()
+        .enumerate()
+        .map(|(file, parsed)| {
+            let path = &discovered[file];
+            let parsed_origin = |same| Origin::Parsed {
+                row: match seen[file] {
                     Seen::Row(row) => Some(row),
                     Seen::Error(_) | Seen::New => {
                         path.to_str().and_then(|text| rows.get(text).copied())
                     }
-                };
-                let origin = Some(Origin::Parsed {
-                    row,
-                    stamp: stamps[file].unwrap_or((u64::MAX, u64::MAX, u64::MAX)),
-                    facts: None,
-                    reads: None,
-                    same,
-                });
-                (result, origin)
-            }
-        };
-        match (&result, origin) {
-            (Ok(_), origin) => origins.push(origin),
-            (Err(finding), _) => {
-                if let (Some(stamp), Some(text)) = (stamps[file], path.to_str()) {
-                    error_rows.push(ErrorRow {
-                        path: text.to_string(),
-                        size: stamp.0,
-                        mtime_ns: stamp.1,
-                        identity: stamp.2,
-                        finding: finding.clone(),
-                    });
+                },
+                stamp: stamps[file].unwrap_or((u64::MAX, u64::MAX, u64::MAX)),
+                facts: None,
+                reads: None,
+                same,
+            };
+            match (seen[file], &*parsed) {
+                (_, Some((_, same))) => Some(parsed_origin(*same)),
+                (Seen::Error(error), None) => {
+                    let finding = index.expect("errors of an index").globals.errors[error]
+                        .finding
+                        .clone();
+                    *parsed = Some((Err(finding), Same::default()));
+                    None
                 }
+                (Seen::Row(row), None) => {
+                    let loaded = store.and_then(|store| {
+                        let Record::Stored { offset, length } = store.index().files[row].records[0]
+                        else {
+                            return None;
+                        };
+                        decode_facts(store.record(offset, length)?)
+                    });
+                    if let Some(facts) = loaded {
+                        *parsed = Some((Ok(facts), Same::default()));
+                        Some(Origin::Loaded(row))
+                    } else {
+                        // A file whose record cannot be read is parsed again.
+                        *parsed = Some((analyze_file(path), Same::default()));
+                        Some(parsed_origin(Same::default()))
+                    }
+                }
+                (Seen::New, None) => unreachable!("a new file is parsed"),
             }
-        }
-        analyzed.push(result);
-    }
+        })
+        .collect();
+    let analyzed = || {
+        parsed
+            .iter()
+            .map(|parsed| &parsed.as_ref().expect("each file is parsed or read").0)
+    };
+    // Only the files that parse are in the project.
+    let origins: Vec<Option<Origin>> = analyzed()
+        .zip(origins)
+        .filter(|(result, _)| result.is_ok())
+        .map(|(_, origin)| origin)
+        .collect();
+    let error_rows: Vec<ErrorRow> = analyzed()
+        .enumerate()
+        .filter_map(|(file, result)| {
+            let finding = result.as_ref().err()?;
+            let stamp = stamps[file]?;
+            Some(ErrorRow {
+                path: discovered[file].to_str()?.to_string(),
+                size: stamp.0,
+                mtime_ns: stamp.1,
+                identity: stamp.2,
+                finding: finding.clone(),
+            })
+        })
+        .collect();
     timings.end("cache read");
 
     let records = Arc::new(ExternalRecords::new(stored_external_records(store)));
@@ -482,7 +488,9 @@ pub(super) fn run(
         timings,
         discovery.errors,
         &discovered,
-        analyzed,
+        parsed
+            .into_iter()
+            .map(|parsed| parsed.expect("each file is parsed or read").0),
         Some(&mut session),
         true,
     );
@@ -764,7 +772,7 @@ fn positions_only(
     stamps: &[Option<FileStamp>],
     rows: &FxHashMap<&str, usize>,
     to_parse: &[usize],
-    parsed: &[Parsed],
+    parsed: &[Option<Parsed>],
     same_errors: bool,
 ) -> Option<(Vec<Finding>, Written<'static>)> {
     let index = store.index();
@@ -779,7 +787,8 @@ fn positions_only(
     let mut files = index.files.clone();
     let mut records = Vec::new();
     let mut positions: FxHashMap<u32, &[(u32, u32)]> = FxHashMap::default();
-    for (&file, (result, same)) in to_parse.iter().zip(parsed) {
+    for &file in to_parse {
+        let (result, same) = parsed[file].as_ref().expect("the file was parsed");
         let row = *rows.get(discovered[file].to_str()?)?;
         let facts = result.as_ref().ok()?;
         let old_row = &index.files[row];

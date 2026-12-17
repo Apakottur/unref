@@ -140,7 +140,7 @@ fn check_files(
     timings: &mut Timings,
     discovery_errors: Vec<Finding>,
     discovered: &[Arc<Path>],
-    analyzed: Vec<Result<FileFacts, Finding>>,
+    analyzed: impl IntoIterator<Item = Result<FileFacts, Finding>>,
     mut session: Option<&mut cached::Session>,
     record: bool,
 ) -> Check {
@@ -151,8 +151,9 @@ fn check_files(
         .collect();
 
     let mut syntax_errors: FxHashMap<Arc<Path>, Finding> = FxHashMap::default();
-    let mut files = Vec::new();
-    let mut facts = Vec::new();
+    // The facts of a file are large, so their list is given its size at once.
+    let mut files = Vec::with_capacity(discovered.len());
+    let mut facts = Vec::with_capacity(discovered.len());
     for (path, result) in discovered.iter().zip(analyzed) {
         match result {
             Ok(file_facts) => {
