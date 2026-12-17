@@ -140,6 +140,11 @@ impl Names {
         self.parts.iter().map(|part| read(part).texts.len()).sum()
     }
 
+    /// The count of the names, as `to_bytes` writes it first.
+    pub(crate) fn count_bytes(&self) -> [u8; 4] {
+        Self::length(self.len()).to_le_bytes()
+    }
+
     /// Write the names as bytes: the count as a little-endian `u32`, then for each name its length as a
     /// little-endian `u32` and its UTF-8 bytes, part by part and in each part in the order of the positions.
     pub(crate) fn to_bytes(&self) -> Vec<u8> {

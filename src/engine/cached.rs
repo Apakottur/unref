@@ -200,6 +200,9 @@ pub(super) struct Session<'a> {
     /// Each directory that was checked for an `__init__.py`, with whether it had one, sorted.
     packages: Vec<(String, bool)>,
     prepared: Option<Prepared<'a>>,
+    /// The bytes of the table of names, as `prepare` found it, which are written if no name was added
+    /// since.
+    names: Option<Vec<u8>>,
     written: Option<Written<'a>>,
 }
 
@@ -480,6 +483,7 @@ pub(super) fn run(
         rewritten: FxHashMap::default(),
         packages: Vec::new(),
         prepared: None,
+        names: None,
         written: None,
     };
     let checked = check_files(
@@ -496,7 +500,14 @@ pub(super) fn run(
     );
     if let Some(mut written) = session.written.take() {
         written.globals.errors = error_rows;
-        write(cache, &began, StoredNames::Table(table), written);
+        // The bytes of the names start with their count.
+        let names = match session.names.take() {
+            Some(bytes) if bytes.get(..4) == Some(&table.count_bytes()) => {
+                StoredNames::Bytes(bytes)
+            }
+            _ => StoredNames::Table(table),
+        };
+        write(cache, &began, names, written);
     }
     timings.end("cache write");
     checked.findings
@@ -1343,6 +1354,8 @@ impl Session<'_> {
             files,
             writing: (!failed).then_some(writing),
         });
+        // Few names, if any, are added after the uses, so the names are written as they are now.
+        self.names = Some(self.table.to_bytes());
     }
 
     /// Keep what the check found, to write it to the cache, with the rows that `prepare` made.

@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
+use rayon::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use twox_hash::XxHash3_64;
 
@@ -631,9 +632,23 @@ fn encode_index(data_id: u64, index: &WrittenIndex<'_>) -> io::Result<Vec<u8>> {
     fn part<T: Serialize + ?Sized>(value: &T) -> io::Result<Vec<u8>> {
         postcard::to_allocvec(value).map_err(io::Error::other)
     }
+    // The findings are many, so they are encoded a part at a time too: postcard encodes a list as its
+    // length and then its elements.
+    let findings = || -> io::Result<Vec<u8>> {
+        let parts: Vec<io::Result<Vec<u8>>> = index
+            .findings
+            .par_chunks(1 << 10)
+            .map(|findings| part(&Elements(findings)))
+            .collect();
+        let mut bytes = part(&index.findings.len())?;
+        for part in parts {
+            bytes.extend_from_slice(&part?);
+        }
+        Ok(bytes)
+    };
     let ((files, names), (globals, findings)) = rayon::join(
         || rayon::join(|| part(index.files), || part(index.names)),
-        || rayon::join(|| part(index.globals), || part(index.findings)),
+        || rayon::join(|| part(index.globals), findings),
     );
     let mut bytes = postcard::to_extend(&(data_id, index.header), INDEX_MAGIC.to_vec())
         .map_err(io::Error::other)?;
@@ -641,6 +656,20 @@ fn encode_index(data_id: u64, index: &WrittenIndex<'_>) -> io::Result<Vec<u8>> {
         bytes.extend_from_slice(&part?);
     }
     Ok(bytes)
+}
+
+/// The elements of a list, which postcard encodes one after the other without its length, as a tuple.
+struct Elements<'a, T>(&'a [T]);
+
+impl<T: Serialize> Serialize for Elements<'_, T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeTuple as _;
+        let mut tuple = serializer.serialize_tuple(self.0.len())?;
+        for element in self.0 {
+            tuple.serialize_element(element)?;
+        }
+        tuple.end()
+    }
 }
 
 /// The records of the files and of the modules outside the project.
@@ -814,13 +843,25 @@ mod tests {
 
     #[test]
     fn index_parts_encode_as_the_whole() {
-        let index = index(vec![row(
+        let mut index = index(vec![row(
             3,
             [0, 1, 2, 3].map(|i| Record::Stored {
                 offset: 100 + i,
                 length: 5,
             }),
         )]);
+        // More findings than are encoded at once.
+        index.findings = (0..2500)
+            .map(|line| {
+                Finding::new(
+                    PathBuf::from("a.py"),
+                    line,
+                    2,
+                    Rule::UnusedFunction,
+                    format!("f{line}"),
+                )
+            })
+            .collect();
         let written = WrittenIndex {
             header: &index.header,
             files: &index.files,
