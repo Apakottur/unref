@@ -4,8 +4,7 @@
 use ruff_python_ast::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::files::FileFacts;
-use crate::references::{ImportedRead, ModulePattern, NAME_GAP, Read, Receiver};
+use crate::references::{FileReads, ImportedRead, ModulePattern, NAME_GAP, Read, Receiver};
 use crate::resolver::{imported_name, join};
 
 use super::{Classes, Project};
@@ -17,9 +16,10 @@ use super::{Classes, Project};
 /// matches only the members of the classes that a read of a literal name would find. A chain of
 /// attributes whose name matches none is read up to that name.
 ///
-/// `facts` are the facts of the files of the project, taken out of it.
-pub(super) fn expand_name_patterns(facts: &mut [FileFacts], project: &Project, classes: &Classes) {
-    if !facts
+/// `reads` are the reads of the files of the project, taken out of their facts.
+pub(super) fn expand_name_patterns(reads: &mut [FileReads], project: &Project, classes: &Classes) {
+    if !project
+        .facts
         .iter()
         .any(|file_facts| file_facts.references.has_name_patterns)
     {
@@ -36,11 +36,10 @@ pub(super) fn expand_name_patterns(facts: &mut [FileFacts], project: &Project, c
         by_first,
         found: FxHashMap::default(),
     };
-    for (file, file_facts) in facts.iter_mut().enumerate() {
-        if !file_facts.references.has_name_patterns {
+    for (file, references) in reads.iter_mut().enumerate() {
+        if !project.facts[file].references.has_name_patterns {
             continue;
         }
-        let references = &mut file_facts.reads;
         let module = &project.names[file].name;
         let reads: Vec<Read> = references
             .reads

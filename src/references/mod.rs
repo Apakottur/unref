@@ -47,16 +47,18 @@ pub(crate) use types::{
 /// `symbols_only` leaves out the reads of names and attributes, for a module outside the project,
 /// whose definitions and imports are kept but whose code is not checked.
 ///
-/// Returns the definitions, in the order of the file, the references, and the hints for frameworks.
+/// Returns the definitions, in the order of the file, the line and column of each, the references, and the
+/// hints for frameworks.
 pub(crate) fn walk_module(
     module: &ast::ModModule,
     positions: &SourcePositions,
     symbols_only: bool,
-) -> (Vec<Definition>, References, Hints) {
+) -> (Vec<Definition>, Vec<(u32, u32)>, References, Hints) {
     let mut walker = Walker {
         positions,
         symbols_only,
         definitions: Vec::new(),
+        locations: Vec::new(),
         classes: FxHashMap::default(),
         references: References::default(),
         hints: Hints::default(),
@@ -88,7 +90,13 @@ pub(crate) fn walk_module(
         }
     }
     walker.definitions.shrink_to_fit();
-    (walker.definitions, walker.references, walker.hints)
+    walker.locations.shrink_to_fit();
+    (
+        walker.definitions,
+        walker.locations,
+        walker.references,
+        walker.hints,
+    )
 }
 
 /// Walk a module once, and add what it defines and refers to.
@@ -99,6 +107,8 @@ struct Walker<'p, 'a> {
     symbols_only: bool,
     /// The definitions to add to.
     definitions: Vec<Definition>,
+    /// The line and column of the name of each definition, by its index.
+    locations: Vec<(u32, u32)>,
     /// The classes found so far, by their name in the module, each the first class of that name.
     classes: FxHashMap<String, Index>,
     /// The references to add to.

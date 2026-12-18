@@ -9,6 +9,8 @@ pub(crate) struct Timings {
     start: Option<Instant>,
     /// Each phase that ended, with its wall time.
     phases: Vec<(&'static str, Duration)>,
+    /// The way that the run went with its cache, if it had one.
+    path: Option<crate::cache::Path>,
 }
 
 impl Timings {
@@ -17,7 +19,13 @@ impl Timings {
         Self {
             start: enabled.then(Instant::now),
             phases: Vec::new(),
+            path: None,
         }
+    }
+
+    /// Keep the way that the run went with its cache, which is printed before the phases.
+    pub(crate) fn path(&mut self, path: crate::cache::Path) {
+        self.path = Some(path);
     }
 
     /// End the current phase, under the given name, and start the next one.
@@ -27,6 +35,11 @@ impl Timings {
             self.phases.push((phase, now - *start));
             *start = now;
         }
+    }
+
+    /// The way that the run went with its cache, if it had one.
+    pub(crate) fn taken(&self) -> Option<crate::cache::Path> {
+        self.path
     }
 
     /// Print the wall time of each phase, and their total, in milliseconds, if they were measured.
@@ -41,6 +54,9 @@ impl Timings {
             .max()
             .unwrap_or(0);
         let mut stderr = std::io::stderr().lock();
+        if let Some(path) = self.path {
+            let _ = writeln!(stderr, "cache: {}", path.name());
+        }
         for (phase, time) in &self.phases {
             let _ = writeln!(stderr, "{phase:<width$} {:>10.1} ms", milliseconds(*time));
         }

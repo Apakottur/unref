@@ -8,11 +8,12 @@ use ruff_python_stdlib::builtins::is_python_builtin;
 use ruff_python_stdlib::sys::is_known_standard_library;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::external::{ExternalModules, environment_paths, standard_library};
+use crate::cache::hash_of;
+use crate::external::{ExternalModules, python_paths};
 use crate::files::FileFacts;
 use crate::models::{Finding, Rule};
 use crate::modules::{ModuleName, resolve};
-use crate::references::Binding;
+use crate::references::{Binding, FileReads};
 use crate::resolver::{Resolver, imported_name, join};
 
 use super::Project;
@@ -75,11 +76,9 @@ pub(super) fn search_path(roots: Vec<PathBuf>, python: Option<&Path>) -> (Vec<Pa
         }
     }
     let project_directories = search_path.len();
-    let installed = python.map_or_default(environment_paths);
     for path in python_path
         .into_iter()
-        .chain(installed)
-        .chain(standard_library(python))
+        .chain(python_paths(python).iter().cloned())
     {
         if seen.insert(path.clone()) {
             search_path.push(path);
@@ -95,58 +94,141 @@ pub(super) fn search_path(roots: Vec<PathBuf>, python: Option<&Path>) -> (Vec<Pa
 ///
 /// A module of the project or of the environment with the name comes first, as Python finds it when
 /// the module is imported rather than run.
+///
+/// Returns what tells the imports that were made relative, with the files whose imports were looked
+/// at, so that reads of them read later are made relative the same way.
+///
+/// `before_change` is given the facts of each file as they were before they are changed.
 pub(super) fn import_siblings(
     facts: &mut [FileFacts],
     names: &[ModuleName],
     files_by_name: &FxHashMap<String, Vec<usize>>,
     external: &mut ExternalModules,
-) {
+    before_change: &mut dyn FnMut(usize, &FileFacts),
+) -> Siblings {
     // The names of the modules and packages of the project, with every package above a module.
-    let known: FxHashSet<&str> = files_by_name
+    let known: FxHashSet<String> = files_by_name
         .keys()
         .flat_map(|name| {
             name.match_indices('.')
                 .map(|(index, _)| &name[..index])
                 .chain([name.as_str()])
         })
+        .map(str::to_string)
         .collect();
-    let package_of = |file: usize| {
-        let name = &names[file];
-        (!name.is_package)
-            .then(|| name.name.rsplit_once('.').map(|(package, _)| package))
-            .flatten()
+    let mut siblings = Siblings {
+        known,
+        is_elsewhere: FxHashMap::default(),
+        visited: FxHashSet::default(),
+        rewritten: FxHashMap::default(),
     };
     let mut pending: Vec<usize> = (0..facts.len())
-        .filter(|&file| facts[file].is_script && package_of(file).is_some())
+        .filter(|&file| facts[file].is_script && package_of(names, file).is_some())
         .collect();
     let mut seen: FxHashSet<usize> = pending.iter().copied().collect();
-    let mut is_elsewhere: FxHashMap<String, bool> = FxHashMap::default();
     while let Some(file) = pending.pop() {
-        let Some(package) = package_of(file) else {
+        let Some(package) = package_of(names, file) else {
             continue;
         };
-        let mut siblings: Vec<String> = Vec::new();
+        siblings.visited.insert(file);
+        let mut found: Vec<String> = Vec::new();
+        before_change(file, &facts[file]);
         import_relative(&mut facts[file], |module, level| {
-            let Some(top) = module.and_then(|module| module.split('.').next()) else {
-                return false;
-            };
-            let sibling = format!("{package}.{top}");
-            let is_sibling = level == 0
-                && !known.contains(top)
-                && known.contains(sibling.as_str())
-                && !*is_elsewhere
-                    .entry(top.to_string())
-                    .or_insert_with(|| external.exists(top));
-            if is_sibling {
-                siblings.push(sibling);
-            }
+            let sibling = siblings.sibling(package, module, level, external);
+            let is_sibling = sibling.is_some();
+            found.extend(sibling);
             is_sibling
         });
-        for sibling in siblings {
+        if !found.is_empty() {
+            found.sort_unstable();
+            found.dedup();
+            siblings.rewritten.insert(file, hash_of(&found).max(1));
+        }
+        for sibling in found {
             for &imported in files_by_name.get(&sibling).into_iter().flatten() {
-                if package_of(imported).is_some() && seen.insert(imported) {
+                if package_of(names, imported).is_some() && seen.insert(imported) {
                     pending.push(imported);
                 }
+            }
+        }
+    }
+    siblings
+}
+
+/// The package of a module that is not a package itself.
+fn package_of(names: &[ModuleName], file: usize) -> Option<&str> {
+    let name = &names[file];
+    (!name.is_package)
+        .then(|| name.name.rsplit_once('.').map(|(package, _)| package))
+        .flatten()
+}
+
+/// What tells the imports of the modules beside scripts that are made relative, as `import_siblings`
+/// finds them.
+pub(super) struct Siblings {
+    known: FxHashSet<String>,
+    is_elsewhere: FxHashMap<String, bool>,
+    /// The files whose imports were looked at.
+    pub(super) visited: FxHashSet<usize>,
+    /// A hash of the modules that the imports of each file that were made relative import, for the
+    /// files with any, never 0.
+    pub(super) rewritten: FxHashMap<usize, u64>,
+}
+
+impl Siblings {
+    /// The hash of the imports of a file that were made relative, or 0 for none.
+    pub(super) fn hash_of(&self, file: usize) -> u64 {
+        self.rewritten.get(&file).copied().unwrap_or(0)
+    }
+}
+
+impl Siblings {
+    /// Get the module beside a module of a package that an import of a module, with its number of
+    /// leading dots, imports, if it is made relative.
+    fn sibling(
+        &mut self,
+        package: &str,
+        module: Option<&str>,
+        level: u32,
+        external: &mut ExternalModules,
+    ) -> Option<String> {
+        let top = module.and_then(|module| module.split('.').next())?;
+        let sibling = format!("{package}.{top}");
+        let is_sibling = level == 0
+            && !self.known.contains(top)
+            && self.known.contains(sibling.as_str())
+            && !*self
+                .is_elsewhere
+                .entry(top.to_string())
+                .or_insert_with(|| external.exists(top));
+        is_sibling.then_some(sibling)
+    }
+
+    /// Make the reads of a file that were read after `import_siblings` relative as it made the others.
+    pub(super) fn relative_reads(
+        &mut self,
+        names: &[ModuleName],
+        file: usize,
+        reads: &mut FileReads,
+        external: &mut ExternalModules,
+    ) {
+        if !self.visited.contains(&file) {
+            return;
+        }
+        let Some(package) = package_of(names, file) else {
+            return;
+        };
+        for read in &mut reads.imported_reads {
+            if self
+                .sibling(
+                    package,
+                    read.binding.module.as_deref(),
+                    read.binding.level,
+                    external,
+                )
+                .is_some()
+            {
+                read.binding.level = 1;
             }
         }
     }
@@ -195,10 +277,11 @@ fn import_relative(
 ///
 /// Returns a finding for each package, by its top-level name, at the first class that inherits from
 /// it, grouped by the file of the class.
+/// Each finding is by its file, with the index in the file of the class that it is at.
 pub(super) fn missing_packages(
     project: &Project,
     resolver: &Resolver,
-) -> FxHashMap<usize, Vec<Finding>> {
+) -> FxHashMap<usize, Vec<(Finding, usize)>> {
     let mut found: FxHashMap<String, bool> = FxHashMap::default();
     // A module of the project can be imported by a shorter name than the one it has from the paths
     // that are checked, as a module next to a script is.
@@ -207,11 +290,12 @@ pub(super) fn missing_packages(
         .iter()
         .flat_map(|name| name.name.split('.'))
         .collect();
-    // The first class of each package, by its file, line and column.
-    let mut first: FxHashMap<String, (&Path, u32, u32, usize)> = FxHashMap::default();
+    // The first class of each package, by its file, line and column, with its index in the file.
+    let mut first: FxHashMap<String, (&Path, u32, u32, usize, usize)> = FxHashMap::default();
     for file in 0..project.files.len() {
         let symbols = resolver.module(file);
-        for definition in project.file_definitions(file) {
+        let positions = project.file_positions(file);
+        for (index, definition) in project.file_definitions(file).iter().enumerate() {
             for base in &definition.bases {
                 let written = base
                     .split_once('.')
@@ -246,12 +330,8 @@ pub(super) fn missing_packages(
                 if packages.iter().any(is_found) {
                     continue;
                 }
-                let place = (
-                    &*project.files[file],
-                    definition.line,
-                    definition.column,
-                    file,
-                );
+                let (line, column) = positions[index];
+                let place = (&*project.files[file], line, column, file, index);
                 for package in packages {
                     let earliest = first.entry(package).or_insert(place);
                     if place < *earliest {
@@ -261,15 +341,16 @@ pub(super) fn missing_packages(
             }
         }
     }
-    let mut missing: FxHashMap<usize, Vec<Finding>> = FxHashMap::default();
-    for (package, (path, line, column, file)) in first {
-        missing.entry(file).or_default().push(Finding::new(
+    let mut missing: FxHashMap<usize, Vec<(Finding, usize)>> = FxHashMap::default();
+    for (package, (path, line, column, file, index)) in first {
+        let finding = Finding::new(
             path.to_path_buf(),
             line,
             column,
             Rule::ImportNotFound,
             package,
-        ));
+        );
+        missing.entry(file).or_default().push((finding, index));
     }
     missing
 }

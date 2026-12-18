@@ -83,6 +83,8 @@ fn has_end(names: &FxHashSet<String>, package: &str, ends: &[&str]) -> bool {
 pub(crate) struct ProjectFile<'a> {
     pub path: &'a Path,
     pub definitions: &'a [Definition],
+    /// The line and column of the name of each definition, by its index.
+    pub positions: &'a [(u32, u32)],
     pub references: &'a References,
     pub hints: &'a Hints,
 }
@@ -406,6 +408,16 @@ impl<'a> Context<'a> {
         self.files[module].definitions.iter().filter(move |other| {
             other.kind == Kind::Attribute && class.is_some() && other.class == class
         })
+    }
+
+    /// Get the line of the name of a definition of a module, which is one of its definitions.
+    fn line(&self, definition: &Definition, module: usize) -> u32 {
+        let file = &self.files[module];
+        let index = file
+            .definitions
+            .iter()
+            .position(|other| std::ptr::eq(other, definition));
+        index.map_or(0, |index| file.positions[index].0)
     }
 
     /// Check whether an expression of a module resolves to one of the given dotted names.

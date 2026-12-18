@@ -27,6 +27,9 @@ static CODING: LazyLock<Regex> = LazyLock::new(|| {
 pub(crate) struct FileFacts {
     /// The definitions of the file.
     pub definitions: Vec<Definition>,
+    /// The line and column of the name of each definition, by its index, each starting at 1. The
+    /// column is in characters.
+    pub positions: Vec<(u32, u32)>,
     /// What the file refers to.
     pub references: References,
     /// The reads of the file that only the uses of its code are found from, which are taken once
@@ -74,15 +77,24 @@ pub(crate) fn analyze_file(path: &Arc<Path>) -> Result<FileFacts, Finding> {
         syntax_error(line, column, error.error.to_string())
     })?;
 
-    let (definitions, mut references, hints) = walk_module(parsed.syntax(), &positions, false);
+    let (definitions, definition_positions, mut references, hints) =
+        walk_module(parsed.syntax(), &positions, false);
     let reads = references.take_reads();
     let (ignore_comments, ignore_findings) =
         find_ignore_comments(&text, parsed.tokens(), &positions, path);
     let (reveal_comments, reveal_findings) =
         find_reveal_comments(&text, parsed.tokens(), &positions, path);
-    let lazy = Arc::new(lazy_imports(&parsed, &positions, &definitions, &references));
+    let lazy = Arc::new(lazy_imports(
+        &parsed,
+        &positions,
+        &definitions,
+        &definition_positions,
+        &references,
+    ));
+    let is_script = is_script(parsed.syntax());
     Ok(FileFacts {
         definitions,
+        positions: definition_positions,
         references,
         reads,
         hints,
@@ -91,7 +103,7 @@ pub(crate) fn analyze_file(path: &Arc<Path>) -> Result<FileFacts, Finding> {
         reveal_comments,
         reveal_findings,
         lazy,
-        is_script: is_script(parsed.syntax()),
+        is_script,
     })
 }
 
@@ -109,8 +121,15 @@ pub(crate) fn analyze_symbols(path: &Path) -> Option<ModuleFacts> {
     let text = decode_source(&bytes).ok()?;
     let positions = SourcePositions::new(&text);
     let parsed = ruff_python_parser::parse_module(&text).ok()?;
-    let (definitions, references, _) = walk_module(parsed.syntax(), &positions, true);
-    let lazy = Arc::new(lazy_imports(&parsed, &positions, &definitions, &references));
+    let (definitions, definition_positions, references, _) =
+        walk_module(parsed.syntax(), &positions, true);
+    let lazy = Arc::new(lazy_imports(
+        &parsed,
+        &positions,
+        &definitions,
+        &definition_positions,
+        &references,
+    ));
     Some(ModuleFacts {
         definitions,
         references,
@@ -245,6 +264,7 @@ fn lazy_imports(
     parsed: &Parsed<ModModule>,
     positions: &SourcePositions,
     definitions: &[Definition],
+    definition_positions: &[(u32, u32)],
     references: &References,
 ) -> FxHashMap<String, Vec<Binding>> {
     // The last definition of `__getattr__` at the top level of the module is the one that counts.
@@ -262,11 +282,14 @@ fn lazy_imports(
     let mut lazy: FxHashMap<String, Vec<Binding>> = FxHashMap::default();
     // No two functions of a module have their name at the same place.
     let Some(function) = line.and_then(|line| {
-        definitions.iter().position(|definition| {
-            definition.kind == Kind::Function
-                && definition.line == line
-                && definition.name == "__getattr__"
-        })
+        definitions
+            .iter()
+            .zip(definition_positions)
+            .position(|(definition, position)| {
+                definition.kind == Kind::Function
+                    && position.0 == line
+                    && definition.name == "__getattr__"
+            })
     }) else {
         return lazy;
     };
@@ -312,5 +335,92 @@ mod tests {
             ])
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod change_tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use crate::cache::{
+        decode_facts, decode_reads, encode_facts, encode_reads, same_interface, same_reads,
+    };
+
+    fn facts(source: &str) -> super::FileFacts {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path: Arc<Path> = Arc::from(directory.path().join("module.py"));
+        std::fs::write(&path, source).expect("writes");
+        super::analyze_file(&path).expect("parses")
+    }
+
+    /// Tell whether the reads and the interface of a file are the same after an edit, as a run with a
+    /// cache tells, with the parse before the edit as the cache kept it.
+    fn same(before: &str, after: &str) -> (bool, bool) {
+        let before = facts(before);
+        let kept = decode_facts(&encode_facts(&before)).expect("decodes");
+        let kept_reads = decode_reads(&encode_reads(&before.reads)).expect("decodes");
+        let after = facts(after);
+        (
+            same_reads(&kept_reads, &after.reads),
+            same_interface(&kept, &after),
+        )
+    }
+
+    #[test]
+    fn comments_change_nothing() {
+        let changed = same(
+            "def f():\n    return g()\n",
+            "# note\n\ndef f():\n    # why\n    return g()\n",
+        );
+        assert_eq!(changed, (true, true));
+    }
+
+    #[test]
+    fn a_body_changes_the_reads_only() {
+        // A plain call, as the calls that a function returns are hints that frameworks read.
+        let changed = same("def f():\n    g()\n", "def f():\n    h()\n");
+        assert_eq!(changed, (false, true));
+    }
+
+    #[test]
+    fn a_definition_changes_the_interface() {
+        let changed = same(
+            "def f():\n    return g()\n",
+            "def f():\n    return g()\n\ndef k():\n    pass\n",
+        );
+        assert!(!changed.1);
+    }
+
+    #[test]
+    fn blank_lines_change_nothing() {
+        let changed = same(
+            "def f():\n    return g()\n",
+            "\n\ndef f():\n    return g()\n",
+        );
+        assert_eq!(changed, (true, true));
+    }
+
+    #[test]
+    fn an_order_of_imports_or_reads_changes_nothing() {
+        // As a tool that sorts the imports does: the names are gathered in sets.
+        let names: Vec<String> = (0..40).map(|index| format!("name_{index}")).collect();
+        let write = |names: &[String]| {
+            let imports: Vec<String> = names
+                .iter()
+                .map(|name| format!("from package import {name}"))
+                .collect();
+            let calls: Vec<String> = names
+                .iter()
+                .map(|name| format!("    {name}.go()"))
+                .collect();
+            format!(
+                "{}\n\n\ndef f():\n{}\n",
+                imports.join("\n"),
+                calls.join("\n")
+            )
+        };
+        let reversed: Vec<String> = names.iter().rev().cloned().collect();
+        assert_eq!(same(&write(&names), &write(&reversed)), (true, true));
     }
 }

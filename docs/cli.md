@@ -13,6 +13,8 @@ Command-line options override the corresponding [configuration](configuration.md
 - `--extend-exclude <FILE_PATTERN>`: Patterns added to the [`exclude`](configuration.md#exclude) option.
 - `--force-exclude`, `--no-force-exclude`: The [`force-exclude`](configuration.md#force-exclude) option.
 - `--respect-gitignore`, `--no-respect-gitignore`: The [`respect-gitignore`](configuration.md#respect-gitignore) option.
+- `--cache-dir <CACHE_DIR>`: The [`cache-dir`](configuration.md#cache-dir) option, relative to the current directory.
+- `--no-cache`: Neither read nor write the cache. Wins over `--cache-dir` and the `cache-dir` option.
 - `--show-files`: Print the files that would be checked, and exit.
 - `--exit-zero`, `-e`: Exit with status 0 even if something is found.
 - `--jobs <JOBS>`, `-j <JOBS>`: Number of threads. Defaults to one for each CPU.

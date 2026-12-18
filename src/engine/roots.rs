@@ -102,7 +102,8 @@ pub(super) fn find_roots(
             .filter(|(roots, _, _)| roots.is_empty() || is_under(path, roots))
             .collect();
         let ignored_in_file = ignored_codes(&project.facts[file].ignore_comments);
-        let class_names = class_body_names(project.file_definitions(file));
+        let class_names =
+            class_body_names(project.file_definitions(file), project.file_positions(file));
         for id in project.ids_of_file(file) {
             let definition = &project.definitions[id];
             let class = project.class_name(id);
@@ -131,7 +132,7 @@ pub(super) fn find_roots(
             // What the frameworks, and classes of the standard library, find and call by themselves.
             } else if rules.uses(definition, file) {
                 Some(Root::Framework)
-            } else if registers_on_class_name(definition, &class_names) {
+            } else if registers_on_class_name(definition, project.position(id).0, &class_names) {
                 Some(Root::Registered)
             // The options of a definition are those of the project, plus those of every override
             // that covers it.
@@ -147,7 +148,9 @@ pub(super) fn find_roots(
             };
             if let Some(root) = root {
                 kept.push((id, root));
-            } else if ignored_in_file.contains(&(definition.line, definition.kind.code().name())) {
+            } else if ignored_in_file
+                .contains(&(project.position(id).0, definition.kind.code().name()))
+            {
                 ignored.push(id);
             }
         }
@@ -221,13 +224,16 @@ fn matches_options(
 }
 
 /// Get the line where each name of a class body is first bound, by the class and the name.
-fn class_body_names(definitions: &[Definition]) -> FxHashMap<(Index, &str), u32> {
+fn class_body_names<'a>(
+    definitions: &'a [Definition],
+    positions: &[(u32, u32)],
+) -> FxHashMap<(Index, &'a str), u32> {
     let mut names = FxHashMap::default();
-    for definition in definitions {
+    for (definition, position) in definitions.iter().zip(positions) {
         if let Some(class) = definition.class {
             names
                 .entry((class, definition.name.as_str()))
-                .or_insert(definition.line);
+                .or_insert(position.0);
         }
     }
     names
@@ -238,6 +244,7 @@ fn class_body_names(definitions: &[Definition]) -> FxHashMap<(Index, &str), u32>
 /// of the name itself, such as a setter of a property, is left to what reads the name.
 fn registers_on_class_name(
     definition: &Definition,
+    line: u32,
     class_names: &FxHashMap<(Index, &str), u32>,
 ) -> bool {
     let Some(class) = definition.class else {
@@ -248,7 +255,7 @@ fn registers_on_class_name(
             name != definition.name
                 && class_names
                     .get(&(class, name))
-                    .is_some_and(|&line| line < definition.line)
+                    .is_some_and(|&bound| bound < line)
         })
     })
 }

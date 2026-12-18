@@ -17,6 +17,7 @@ each run, so `uv run scripts/compare.py count BINARY FILE` counts them once for 
 """
 
 import contextlib
+import functools
 import json
 import math
 import os
@@ -186,6 +187,16 @@ def _clone(name: str, directory: Path, commit: str | None = None) -> str | None:
         return None
 
 
+@functools.cache
+def _no_cache(binary: Path) -> tuple[str, ...]:
+    """
+    The option that turns off the cache of a binary, so that every run is cold, or none for a binary from before
+    the cache, such as one of main.
+    """
+    result = shpyx.run([str(binary), "--help"], verify_return_code=False)
+    return ("--no-cache",) if "--no-cache" in result.stdout else ()
+
+
 def _check(binary: Path, project: Path) -> tuple[shpyx.ShellCmdResult, float]:
     """Run a binary on a project with a single thread, and return the result and its peak memory in MiB."""
     read, write = os.pipe()
@@ -198,6 +209,7 @@ def _check(binary: Path, project: Path) -> tuple[shpyx.ShellCmdResult, float]:
             _MEMORY_HELPER,
             str(write),
             str(binary),
+            *_no_cache(binary),
             "--jobs",
             "1",
         ]
@@ -217,7 +229,9 @@ def _instructions(binary: Path, project: Path) -> int | None:
         "--cachegrind-out-file=/dev/null",
     ]
     start = time.perf_counter()
-    result = shpyx.run([*command, binary, "--jobs", "1"], exec_dir=project, verify_return_code=False)
+    result = shpyx.run(
+        [*command, binary, *_no_cache(binary), "--jobs", "1"], exec_dir=project, verify_return_code=False
+    )
     print(f"Counted the instructions of a binary on {project.name} in {time.perf_counter() - start:.0f}s")
     match = re.search(r"I\s+refs:\s+([\d,]+)", result.stderr)
     return int(match.group(1).replace(",", "")) if match else None
@@ -621,7 +635,7 @@ def compare(
         if compared.get(_TIMED_PROJECT) is not None:
             for name, options in (("single core", ["--jobs", "1"]), ("multi core", [])):
                 start = time.perf_counter()
-                commands = [[str(binary), *options] for binary in (base, head)]
+                commands = [[str(binary), *_no_cache(binary), *options] for binary in (base, head)]
                 times.append(_time(name, commands, directory / _TIMED_PROJECT))
                 print(f"Timed {name} in {time.perf_counter() - start:.0f}s")
 

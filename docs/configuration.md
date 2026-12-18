@@ -242,6 +242,24 @@ status.
 show-transitive = true
 ```
 
+### `cache-dir`
+
+`unref` keeps what it finds in a cache, so that the next run redoes only what changed. By default it is
+the `.unref_cache` directory at the root of the project. It holds a `.gitignore` that ignores everything in
+it, so there is nothing to add to yours. A relative `cache-dir` is taken from the project root.
+
+```toml
+[tool.unref]
+cache-dir = ".cache/unref"
+```
+
+A cache that cannot be read or written never fails the check: the run goes without it. To go without
+it on purpose, use [`--no-cache`](cli.md#options).
+
+To debug the cache, set the `UNREF_CHECK_CACHE` environment variable. Each run then also checks the
+project without the cache, and if the findings differ, it prints those the cache added or missed, with
+the way the run went with its cache, and exits with status 3.
+
 ### `strict-entry-points`
 
 Report modules that nothing runs or imports, as [`unused-module`](rules.md#unused-module). By default,

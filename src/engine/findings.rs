@@ -122,10 +122,11 @@ pub(super) fn transitive_findings(
 ///
 /// Returns a finding for each unused definition, for each problem with an ignore comment, and for each
 /// file that does not parse, sorted by file, line and column. An overloaded function is one finding,
-/// at the definition that stands for it in `overloads`.
+/// at the definition that stands for it in `overloads`. Each finding comes with the file and the
+/// index in it of the definition that it is at, if it is at one.
 pub(super) fn findings(
     project: &Project,
-    missing: &FxHashMap<usize, Vec<Finding>>,
+    missing: &FxHashMap<usize, Vec<(Finding, usize)>>,
     discovered: &[Arc<Path>],
     syntax_errors: &FxHashMap<Arc<Path>, Finding>,
     used: &[bool],
@@ -135,7 +136,7 @@ pub(super) fn findings(
     is_transitive: &Transitive,
     overloads: &[DefinitionId],
     revealer: Option<&Revealer>,
-) -> Vec<Finding> {
+) -> Vec<(Finding, Option<(usize, usize)>)> {
     let file_of: FxHashMap<&Arc<Path>, usize> = project
         .files
         .iter()
@@ -145,31 +146,34 @@ pub(super) fn findings(
     let mut all = Vec::new();
     for path in discovered {
         if let Some(finding) = syntax_errors.get(path) {
-            all.push(finding.clone());
+            all.push((finding.clone(), None));
             continue;
         }
         // A file that is read and parsed is in the project.
         let file = file_of[path];
-        let mut file_findings: Vec<Finding> = project
+        let first = project.first_definition[file];
+        let mut file_findings: Vec<(Finding, Option<(usize, usize)>)> = project
             .ids_of_file(file)
             .filter(|id| !used[*id] && overloads[*id] == *id)
             .map(|id| {
                 let definition = &project.definitions[id];
-                Finding {
+                let (line, column) = project.position(id);
+                let finding = Finding {
                     path: path.to_path_buf(),
-                    line: definition.line,
-                    column: definition.column,
+                    line,
+                    column,
                     code: definition.kind.code(),
                     name: definition.name.clone(),
                     transitive: is_transitive.contains(id),
                     detail: String::new(),
                     notes: Vec::new(),
-                }
+                };
+                (finding, Some((file, id - first)))
             })
             .collect();
         // A module that does not run is a finding at its start, by its name.
         if unused_modules.binary_search(&file).is_ok() {
-            file_findings.push(Finding {
+            let finding = Finding {
                 transitive: is_transitive.modules.contains(&file),
                 ..Finding::new(
                     path.to_path_buf(),
@@ -178,7 +182,8 @@ pub(super) fn findings(
                     Rule::UnusedModule,
                     project.names[file].name.clone(),
                 )
-            });
+            };
+            file_findings.push((finding, None));
         }
 
         // A code of an ignore comment that ignores nothing is a finding itself.
@@ -187,37 +192,57 @@ pub(super) fn findings(
             .filter(|id| project.definition_files[**id] == file)
             .map(|id| {
                 let definition = &project.definitions[*id];
-                (definition.line, definition.kind.code().name())
+                (project.position(*id).0, definition.kind.code().name())
             })
             .collect();
         if needed_modules.binary_search(&file).is_ok() {
             ignored.push((MODULE_LINE, Rule::UnusedModule.name()));
         }
         let file_facts = &project.facts[file];
-        // A package that is not found can be ignored at the class that its finding is at.
+        // A package that is not found can be ignored at the class that its finding is at. In a file
+        // without ignore comments, each such finding stays at its class, which the cache moves it
+        // with.
+        let missing = missing.get(&file).map_or(&[][..], Vec::as_slice);
+        let anchored = file_facts.ignore_comments.is_empty() && ignored.is_empty();
         let ignorable: Vec<Finding> = file_facts
             .ignore_findings
             .iter()
-            .chain(missing.get(&file).into_iter().flatten())
+            .chain(
+                missing
+                    .iter()
+                    .filter(|_| !anchored)
+                    .map(|(finding, _)| finding),
+            )
             .cloned()
             .collect();
-        file_findings.extend(apply_ignore_comments(
-            path,
-            &file_facts.ignore_comments,
-            &ignorable,
-            &ignored,
-        ));
+        file_findings.extend(
+            apply_ignore_comments(path, &file_facts.ignore_comments, &ignorable, &ignored)
+                .into_iter()
+                .map(|finding| (finding, None)),
+        );
+        if anchored {
+            file_findings.extend(
+                missing
+                    .iter()
+                    .map(|(finding, index)| (finding.clone(), Some((file, *index)))),
+            );
+        }
         // An ignore comment cannot ignore a revealed definition, which is reported so that the reveal
         // comment is not left in the code.
-        file_findings.extend(reveal_findings(
-            project,
-            revealer,
-            path,
-            file,
-            used,
-            &is_transitive.definitions,
-        ));
-        file_findings.sort_by_key(|finding| (finding.line, finding.column, finding.code.name()));
+        file_findings.extend(
+            reveal_findings(
+                project,
+                revealer,
+                path,
+                file,
+                used,
+                &is_transitive.definitions,
+            )
+            .into_iter()
+            .map(|finding| (finding, None)),
+        );
+        file_findings
+            .sort_by_key(|(finding, _)| (finding.line, finding.column, finding.code.name()));
         all.extend(file_findings);
     }
     all

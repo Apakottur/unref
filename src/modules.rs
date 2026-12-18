@@ -94,11 +94,22 @@ impl Directories {
     /// Check whether a directory has an `__init__.py`.
     fn is_package(&self, directory: &Path) -> bool {
         self.packages.get(directory).unwrap_or_else(|| {
-            let is_package = directory.join(INIT).is_file();
+            let is_package = has_init(directory);
             self.packages.insert(directory.to_path_buf(), is_package);
             is_package
         })
     }
+
+    /// Every directory that was checked for an `__init__.py`, with whether it had one. The names of
+    /// the modules depend on them, and some are outside the paths that are checked or excluded.
+    pub(crate) fn packages(&self) -> Vec<(PathBuf, bool)> {
+        self.packages.entries()
+    }
+}
+
+/// Check whether a directory has an `__init__.py`, as a regular package does.
+pub(crate) fn has_init(directory: &Path) -> bool {
+    directory.join(INIT).is_file()
 }
 
 /// Get the name that a Python file is imported by.

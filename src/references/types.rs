@@ -4,11 +4,12 @@ use std::sync::Arc;
 
 use ruff_python_ast::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
 
 /// A name that a module imports: the module it is imported from, as it is written, the number of
 /// leading dots, and the imported name. The name is None for `import module`, which binds the module
 /// itself.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct Binding {
     pub module: Option<String>,
     pub level: u32,
@@ -20,7 +21,7 @@ pub(crate) struct Binding {
 pub(crate) type Bindings = FxHashMap<String, Vec<Binding>>;
 
 /// A definition of a module, by its index in the definitions of the module, in the order of the file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct Index(pub u32);
 
 impl Index {
@@ -47,7 +48,7 @@ pub(crate) const NAME_GAP: char = '\0';
 /// A read of a name, or of a chain of attributes that starts with one (`package.module.name`).
 ///
 /// The names are kept as the syntax tree holds them, which copies a long name without allocating.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct Read {
     pub owner: Owner,
     pub root: Name,
@@ -62,7 +63,7 @@ pub(crate) struct Read {
 }
 
 /// A read of an imported name, or of a chain of attributes that starts with one.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct ImportedRead {
     pub owner: Owner,
     pub binding: Binding,
@@ -73,7 +74,7 @@ pub(crate) struct ImportedRead {
 }
 
 /// The object that a member is read from, when the class that it is in is plain, with the class.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum Receiver {
     /// The first parameter of a method of the class, as `self.name` or `cls.name`.
     Own(Index),
@@ -82,7 +83,7 @@ pub(crate) enum Receiver {
 }
 
 /// A name that is imported from another module (`from module import name`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct Import {
     pub owner: Owner,
     /// The module, as it is written.
@@ -97,7 +98,7 @@ pub(crate) struct Import {
 /// those whose names hold its literal parts in order, with any text between them. The first part is
 /// written as for an `import` statement, with the number of leading dots. There are always at least two
 /// parts, the first and the last of which can be empty.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct ModulePattern {
     pub parts: Vec<String>,
     pub level: u32,
@@ -113,25 +114,26 @@ impl ModulePattern {
     }
 
     /// Check whether the name of a module matches the pattern, once its first part is resolved.
-    pub(crate) fn matches(parts: &[String], module: &str) -> bool {
+    pub(crate) fn matches(parts: &[impl AsRef<str>], module: &str) -> bool {
         let [first, middle @ .., last] = parts else {
             return false;
         };
-        let Some(mut rest) = module.strip_prefix(first.as_str()) else {
+        let Some(mut rest) = module.strip_prefix(first.as_ref()) else {
             return false;
         };
         for part in middle {
-            let Some(index) = rest.find(part.as_str()) else {
+            let part = part.as_ref();
+            let Some(index) = rest.find(part) else {
                 return false;
             };
             rest = &rest[index + part.len()..];
         }
-        rest.ends_with(last.as_str())
+        rest.ends_with(last.as_ref())
     }
 }
 
 /// A value that is read as a whole, which reads every key of a TypedDict.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct WholeRead {
     pub owner: Owner,
     /// The dotted name of what the value is the result of calling, as it is written, such as
@@ -153,7 +155,7 @@ pub(crate) struct WholeRead {
 /// What a Python module refers to, which the engine follows to find what is used.
 ///
 /// Each reference is made from an owner: the function that it is in, or the module itself.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct References {
     /// The reads of the names of the module itself, without the local variables and parameters. A name
     /// that is listed in `__all__` is read as a plain name. A read of a name that the module
@@ -234,7 +236,7 @@ pub(crate) struct References {
 /// The reads of a module that only the uses of its code are found from, taken out of its references
 /// so that they are freed once its uses are found. Each is as its field of `References`, in a list:
 /// the sets that they are gathered in hold room for more, which the lists that are kept do not.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct FileReads {
     pub reads: Vec<Read>,
     pub imported_reads: Vec<ImportedRead>,
@@ -283,7 +285,7 @@ impl References {
 /// What a Python module reveals about its values that only the rules of frameworks read, such as the
 /// variables that hold an application of a web framework, or the modules that Django names by a
 /// string. The walk finds them with the references, and the engine leaves them to the frameworks.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Hints {
     /// The local variables of the functions that are assigned the result of a call.
     pub local_calls: LocalCalls,
@@ -349,7 +351,7 @@ pub(crate) struct Hints {
 }
 
 /// The class that a call can declare interfaces of zope.interface for.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum Implementer {
     /// The class that the call decorates, such as `@implementer(IClock)`.
     Decorated(Index),
@@ -359,7 +361,7 @@ pub(crate) enum Implementer {
 }
 
 /// A string of a class body that names a member, with where it is written.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum ClassString {
     /// In an option of Django's admin, such as `list_display`.
     AdminOption(String),
@@ -373,7 +375,7 @@ pub(crate) enum ClassString {
 
 /// What `config.from_object` of Flask is given: a dotted name as it is written, such as `Config` or
 /// `__name__`, or a string that names a module or a class in it, such as `"config.Production"`.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum ConfigObject {
     Name(String),
     String(String),

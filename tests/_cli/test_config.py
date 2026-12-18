@@ -502,3 +502,36 @@ def test_config_not_found(tmp_path: Path) -> None:
 
     assert result.exit_code == 1
     assert result.stdout == "app/cli.py:1:5: unused-function 'main'\napp/skip.py:1:5: unused-function 'skipped'\n"
+
+
+def test_cache_dir_config(tmp_path: Path) -> None:
+    shutil.copytree(CASES_DIR / "function", tmp_path / "project")
+    project = tmp_path / "project"
+    write_config(project, '[tool.unref]\ncache-dir = "configured"\n', "pyproject.toml")
+
+    result = run(cwd=project)
+
+    assert result.exit_code == 1
+    assert (project / "configured" / ".gitignore").is_file()
+    assert not (project / ".unref_cache").exists()
+
+
+def test_cache_dir_option_overrides_config(tmp_path: Path) -> None:
+    shutil.copytree(CASES_DIR / "function", tmp_path / "project")
+    project = tmp_path / "project"
+    write_config(project, '[tool.unref]\ncache-dir = "configured"\n', "pyproject.toml")
+
+    result = run(cache_dir="option", cwd=project)
+
+    assert result.exit_code == 1
+    assert (project / "option" / ".gitignore").is_file()
+    assert not (project / "configured").exists()
+
+
+def test_cache_dir_config_invalid(tmp_path: Path) -> None:
+    config = write_config(tmp_path, "cache-dir = 1\n")
+
+    result = run(CASES_DIR / "function", config=config)
+
+    assert result.exit_code == 2
+    assert "Option 'cache-dir'" in result.stderr

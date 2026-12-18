@@ -17,6 +17,8 @@ dist
 
 # Temporary files
 tmp
+# The cache of unref, which tests make in the projects they run on.
+.unref_cache
 .cspellcache
 
 # Docs

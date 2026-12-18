@@ -767,10 +767,12 @@ fn is_filter_set(context: &Context, module: usize, class: &str) -> bool {
 /// Check whether an attribute of a model of a module is its default manager: the first attribute of
 /// the model that is set to a manager.
 fn is_default_manager(context: &Context, attribute: &Definition, module: usize) -> bool {
-    is_manager(context, attribute, module)
-        && !context
+    is_manager(context, attribute, module) && {
+        let line = context.line(attribute, module);
+        !context
             .class_attributes(attribute, module)
-            .any(|other| other.line < attribute.line && is_manager(context, other, module))
+            .any(|other| context.line(other, module) < line && is_manager(context, other, module))
+    }
 }
 
 /// Check whether an attribute of a module is set to a manager: an instance of `Manager` or of a

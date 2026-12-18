@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use ruff_python_ast::token::{TokenKind, Tokens};
 use ruff_text_size::Ranged;
+use serde::{Deserialize, Serialize};
 
 use crate::models::{Finding, Rule};
 use crate::positions::{SourcePositions, to_u32};
@@ -16,7 +17,7 @@ static START: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"#\s*unref:\s*reveal").expect("valid pattern"));
 
 /// An `# unref: reveal` comment.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RevealComment {
     /// The line of the comment, starting at 1.
     pub line: u32,

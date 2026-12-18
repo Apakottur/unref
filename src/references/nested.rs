@@ -255,13 +255,7 @@ impl<'a> Walker<'_, '_> {
             bases,
             other_bases,
             metaclass,
-            ..self.definition(
-                Kind::Class,
-                &class.name,
-                class.name.start(),
-                enclosing_class,
-                function,
-            )
+            ..self.definition(Kind::Class, &class.name, enclosing_class, function)
         };
         // A class of the name of one before it is one class with it.
         let first = *self
@@ -274,7 +268,7 @@ impl<'a> Walker<'_, '_> {
         let mut class_scope = Scope::new(ScopeKind::Class);
         class_scope.class = Some(first);
         class_scope.outer = Some(self.reads_target(self.scope));
-        self.definitions.push(definition);
+        self.add_definition(definition, class.name.start());
         self.add_interface_decorators(first, &class.decorator_list);
 
         let (scope, binder) = (self.scope, self.binder);

@@ -260,7 +260,7 @@ def test_timings() -> None:
     # The hidden option prints the wall time of each phase to the standard error, and changes nothing else.
     case = CASES_DIR / "method"
 
-    result = run(case, timings=True)
+    result = run(case, timings=True, no_cache=True)
 
     assert result.exit_code == 1
     assert result.stdout == f"{case}/main.py:1:7: unused-class 'Class'\n"
@@ -280,3 +280,115 @@ def test_timings() -> None:
         "total",
     ]
     assert all(line.endswith(" ms") for line in result.stderr.splitlines())
+
+
+def _project(directory: Path) -> Path:
+    shutil.copytree(CASES_DIR / "function", directory)
+    return directory
+
+
+def test_cache_default(tmp_path: Path) -> None:
+    project = _project(tmp_path / "project")
+
+    result = run(cwd=project)
+
+    assert result.exit_code == 1
+    assert (project / ".unref_cache" / ".gitignore").read_text() == "*\n"
+
+
+def test_cache_default_at_root(tmp_path: Path) -> None:
+    # The cache is at the root of the project even when run from a directory under it.
+    project = _project(tmp_path / "project")
+    write_config(project, "[tool.unref]\n", "pyproject.toml")
+    (project / "sub").mkdir()
+
+    result = run(cwd=project / "sub")
+
+    assert result.exit_code == 1
+    assert (project / ".unref_cache" / ".gitignore").is_file()
+    assert not (project / "sub" / ".unref_cache").exists()
+
+
+def test_cache_same_findings(tmp_path: Path) -> None:
+    project = _project(tmp_path / "project")
+
+    cold = run(cwd=project)
+    warm = run(cwd=project)
+    uncached = run(no_cache=True, cwd=project)
+
+    assert cold == warm == uncached
+
+
+def test_no_cache(tmp_path: Path) -> None:
+    project = _project(tmp_path / "project")
+
+    result = run(no_cache=True, cwd=project)
+
+    assert result.exit_code == 1
+    assert not (project / ".unref_cache").exists()
+
+
+def test_cache_dir(tmp_path: Path) -> None:
+    project = _project(tmp_path / "project")
+
+    result = run(cache_dir="other", cwd=project)
+
+    assert result.exit_code == 1
+    assert (project / "other" / ".gitignore").is_file()
+    assert not (project / ".unref_cache").exists()
+
+
+def test_no_cache_wins_over_cache_dir(tmp_path: Path) -> None:
+    project = _project(tmp_path / "project")
+    write_config(project, '[tool.unref]\ncache-dir = "configured"\n', "pyproject.toml")
+
+    result = run(no_cache=True, cache_dir="other", cwd=project)
+
+    assert result.exit_code == 1
+    assert sorted(path.name for path in project.iterdir()) == ["main.py", "pyproject.toml"]
+
+
+def test_cache_dir_from_subdirectory(tmp_path: Path) -> None:
+    # A relative `--cache-dir` is taken from the current directory, not from the project root.
+    project = _project(tmp_path / "project")
+    write_config(project, "[tool.unref]\n", "pyproject.toml")
+    (project / "sub").mkdir()
+
+    result = run(cache_dir="other", cwd=project / "sub")
+
+    assert result.exit_code == 1
+    assert (project / "sub" / "other" / ".gitignore").is_file()
+    assert not (project / "other").exists()
+    assert not (project / ".unref_cache").exists()
+
+
+def test_cache_dir_is_not_checked(tmp_path: Path) -> None:
+    project = _project(tmp_path / "project")
+    run(cwd=project)
+
+    result = run(show_files=True, cwd=project)
+
+    assert result.stdout == "main.py\n"
+
+
+def test_cache_unusable(tmp_path: Path) -> None:
+    # A cache that cannot be written never fails the check.
+    project = _project(tmp_path / "project")
+    (project / "blocked").write_text("")
+
+    result = run(cache_dir="blocked/cache", cwd=project)
+
+    assert result.exit_code == 1
+    assert result.stdout == "main.py:1:5: unused-function 'function'\n"
+
+
+def test_timings_path(tmp_path: Path) -> None:
+    project = _project(tmp_path / "project")
+
+    cold = run(timings=True, cwd=project)
+    unchanged = run(timings=True, cwd=project)
+    uncached = run(timings=True, no_cache=True, cwd=project)
+
+    assert "cache: cold\n" in cold.stderr
+    assert "cache: unchanged\n" in unchanged.stderr
+    assert "cache:" not in uncached.stderr

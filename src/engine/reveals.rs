@@ -245,9 +245,13 @@ impl<'a> Revealer<'a> {
             _ => &read.text,
         };
         let mut cache = self.occurrences.borrow_mut();
-        let written = cache
-            .entry(file)
-            .or_insert_with(|| occurrences(&project.files[file], project.file_definitions(file)));
+        let written = cache.entry(file).or_insert_with(|| {
+            occurrences(
+                &project.files[file],
+                project.file_definitions(file),
+                project.file_positions(file),
+            )
+        });
         let in_code = || written.iter().filter(|found| found.owner == owner);
         let at = |found: &Occurrence, what: String| Located {
             line: found.line,
@@ -281,10 +285,7 @@ impl<'a> Revealer<'a> {
         }
         if located.is_empty() {
             let (line, column) = match self.function_of(code) {
-                Some(function) => (
-                    project.definitions[function].line,
-                    project.definitions[function].column,
-                ),
+                Some(function) => project.position(function),
                 None => (1, 1),
             };
             located.push(Located { line, column, what });
@@ -363,7 +364,7 @@ pub(super) fn reveal_findings(
     for comment in &file_facts.reveal_comments {
         let on_line: Vec<DefinitionId> = project
             .ids_of_file(file)
-            .filter(|id| project.definitions[*id].line == comment.line)
+            .filter(|id| project.position(*id).0 == comment.line)
             .collect();
         if on_line.is_empty() {
             findings.push(Finding::new(
@@ -376,10 +377,11 @@ pub(super) fn reveal_findings(
         }
         for id in on_line {
             let definition = &project.definitions[id];
+            let (line, column) = project.position(id);
             let mut finding = Finding::new(
                 path.to_path_buf(),
-                definition.line,
-                definition.column,
+                line,
+                column,
                 Rule::RevealedUsage,
                 definition.qualified_name.clone(),
             );

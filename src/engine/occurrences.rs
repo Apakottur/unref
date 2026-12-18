@@ -42,7 +42,11 @@ pub(super) struct Occurrence {
 
 /// Find where the names, attributes and strings of a module are written, by the function whose code
 /// they are in, as its definitions give the functions. A module that cannot be read again has none.
-pub(super) fn occurrences(path: &Path, definitions: &[Definition]) -> Vec<Occurrence> {
+pub(super) fn occurrences(
+    path: &Path,
+    definitions: &[Definition],
+    locations: &[(u32, u32)],
+) -> Vec<Occurrence> {
     let Ok(bytes) = std::fs::read(path) else {
         return Vec::new();
     };
@@ -55,9 +59,10 @@ pub(super) fn occurrences(path: &Path, definitions: &[Definition]) -> Vec<Occurr
     let positions = SourcePositions::new(&text);
     let functions = definitions
         .iter()
+        .zip(locations)
         .enumerate()
-        .filter(|(_, definition)| definition.kind.is_function())
-        .map(|(index, definition)| ((definition.line, definition.column), Index::new(index)))
+        .filter(|(_, (definition, _))| definition.kind.is_function())
+        .map(|(index, (_, &location))| (location, Index::new(index)))
         .collect();
     let mut scanner = Scanner {
         positions: &positions,

@@ -35,3 +35,18 @@ def read_method():
 read_whole()
 read_members()
 read_method()
+
+
+class Shape(Enum):
+    # An enum in a method of an enum is read by its own name, which does not read the outer enum.
+    SQUARE = 1
+    CIRCLE = 2  # expect: 5 [unused-attribute]
+
+    def sides(self):
+        class Count(Enum):
+            FOUR = 4
+
+        return list(Count)
+
+
+Shape.SQUARE.sides()

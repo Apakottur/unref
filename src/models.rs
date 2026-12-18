@@ -3,6 +3,8 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 /// The default of the `dummy-variable-rgx` option, the same as Ruff's.
 pub(crate) const DEFAULT_DUMMY_VARIABLE_RGX: &str = r"^(_+|(_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$";
 
@@ -67,7 +69,7 @@ impl Framework {
 }
 
 /// The rule of a finding, by its code, which an ignore comment can name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum Rule {
     UnusedFunction,
     UnusedClass,
@@ -180,7 +182,7 @@ impl fmt::Display for Rule {
 ///
 /// Its `Display` gives what the command prints, `path:line:column: code 'name'`, followed by the
 /// detail and then by each note on a line of its own.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Finding {
     /// The file of the finding.
     pub path: PathBuf,

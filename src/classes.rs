@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashSet;
 
+use crate::cache::keys::KeyedMemo;
 use crate::definitions::LOCALS;
 use crate::resolver::{Names, Resolver, Trace};
-use crate::sync::Memo;
 
 /// The classes of a project, with the base classes that they inherit from and their decorators, on top
 /// of the name resolver of the project.
@@ -22,7 +22,7 @@ pub(crate) struct ClassHierarchy {
     metaclasses: Cache,
     resolved_decorators: Cache,
     resolved: Cache,
-    followed: Memo<String, Names>,
+    followed: KeyedMemo<String, Names>,
 }
 
 impl ClassHierarchy {
@@ -30,13 +30,29 @@ impl ClassHierarchy {
     pub(crate) fn new(resolver: Resolver) -> Self {
         Self {
             resolver,
-            ancestors: Memo::default(),
-            inherited: Memo::default(),
-            metaclasses: Memo::default(),
-            resolved_decorators: Memo::default(),
-            resolved: Memo::default(),
-            followed: Memo::default(),
+            ancestors: KeyedMemo::default(),
+            inherited: KeyedMemo::default(),
+            metaclasses: KeyedMemo::default(),
+            resolved_decorators: KeyedMemo::default(),
+            resolved: KeyedMemo::default(),
+            followed: KeyedMemo::default(),
         }
+    }
+
+    /// Forget the keys that the answers of the hierarchy and of the resolver were computed from, and
+    /// keep none from now on, once no unit records keys any more.
+    pub(crate) fn close_keys(&self) {
+        for cache in [
+            &self.ancestors,
+            &self.inherited,
+            &self.metaclasses,
+            &self.resolved_decorators,
+            &self.resolved,
+        ] {
+            cache.close();
+        }
+        self.followed.close();
+        self.resolver.close_keys();
     }
 
     /// The name resolver of the project, which the hierarchy follows names with.
@@ -175,11 +191,11 @@ impl ClassHierarchy {
         if let Some(found) = self.followed.get(name) {
             return found;
         }
-        let mut trace = Trace::default();
-        self.resolver.trace(name.to_string(), &mut trace);
-        let found = Arc::new(self.with_ancestors(trace));
-        self.followed.insert(name.to_string(), found.clone());
-        found
+        self.followed.compute(name.to_string(), || {
+            let mut trace = Trace::default();
+            self.resolver.trace(name.to_string(), &mut trace);
+            Arc::new(self.with_ancestors(trace))
+        })
     }
 
     /// Follow the base classes of the classes that a trace reaches, and of theirs in turn, and get the
@@ -196,7 +212,7 @@ impl ClassHierarchy {
 }
 
 /// A cache of sets of dotted names, by a module and a name in it.
-type Cache = Memo<(usize, String), Names>;
+type Cache = KeyedMemo<(usize, String), Names>;
 
 /// Get the names cached for a name of a module, or compute them and cache them.
 ///
@@ -212,7 +228,5 @@ fn cached(
     if let Some(found) = cache.get(&key) {
         return found;
     }
-    let found = Arc::new(compute());
-    cache.insert(key, found.clone());
-    found
+    cache.compute(key, || Arc::new(compute()))
 }
