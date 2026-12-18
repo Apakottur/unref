@@ -268,20 +268,21 @@ def test_warm_run(case: Path, tmp_path: Path) -> None:
 
     for edit, path_taken in _EDITS:
         taken = "partial" if path_taken == "positions only" and reveals else path_taken
+        name = getattr(edit, "__name__", "an edit")
         if not edit(project):
             continue
         expected = project.run(no_cache=True)
         warm = project.run(timings=True)
-        assert (warm.exit_code, warm.stdout) == (expected.exit_code, expected.stdout), edit.__name__
+        assert (warm.exit_code, warm.stdout) == (expected.exit_code, expected.stdout), name
         if taken is not None:
-            assert _taken(warm) == taken, edit.__name__
+            assert _taken(warm) == taken, name
         # The next run reuses what this one wrote.
         again = project.run(timings=True)
         assert (again.exit_code, again.stdout) == (
             expected.exit_code,
             expected.stdout,
-        ), edit.__name__
-        assert _taken(again) == "unchanged", edit.__name__
+        ), name
+        assert _taken(again) == "unchanged", name
 
 
 def test_check_cache(tmp_path: Path) -> None:
