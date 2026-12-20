@@ -138,6 +138,7 @@ rsplit
 rustc
 rustup
 saleor
+scrutinee
 sdist
 seekable
 setattr
