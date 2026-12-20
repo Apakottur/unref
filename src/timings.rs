@@ -38,6 +38,7 @@ impl Timings {
     }
 
     /// The way that the run went with its cache, if it had one.
+    #[cfg(test)]
     pub(crate) fn taken(&self) -> Option<crate::cache::Path> {
         self.path
     }

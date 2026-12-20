@@ -240,15 +240,6 @@ fn main() -> ExitCode {
             .unwrap_or_else(|| options.root.join(".unref_cache"))
     });
     let findings = pool.install(|| find_unused(&options, &paths, &mut timings, cache.as_deref()));
-    // A debugging aid: the findings of the cache are checked against those of a check without it.
-    if cache.is_some() && std::env::var_os("UNREF_CHECK_CACHE").is_some() {
-        let cold = pool.install(|| find_unused(&options, &paths, &mut Timings::new(false), None));
-        if cold != findings {
-            report_cache_difference(&findings, &cold, timings.taken());
-            return ExitCode::from(CHECK_CACHE_FAILED);
-        }
-    }
-
     let output_format = cli.output_format.unwrap_or(options.output_format);
     let show_transitive = flag(
         cli.show_transitive,
@@ -325,49 +316,6 @@ fn directory_under_root(root: &Path) -> PathBuf {
 fn parse_jobs(value: &str) -> Result<NonZeroUsize, String> {
     let jobs: usize = value.parse().map_err(|error| format!("{error}"))?;
     NonZeroUsize::new(jobs).ok_or_else(|| "the number of jobs must be at least 1".to_string())
-}
-
-/// The exit status of a run whose cache gives other findings than a check without it, under
-/// `UNREF_CHECK_CACHE`.
-const CHECK_CACHE_FAILED: u8 = 3;
-
-/// Print which findings the cache gave that a check without it does not, and the other way around,
-/// with the way that the run went with its cache.
-#[expect(clippy::print_stderr, reason = "the difference is for the user")]
-fn report_cache_difference(cached: &[Finding], cold: &[Finding], path: Option<cache::Path>) {
-    let line = |finding: &Finding| {
-        let transitive = if finding.transitive {
-            " (transitive)"
-        } else {
-            ""
-        };
-        format!("{finding}{transitive}")
-    };
-    let cached_lines: Vec<String> = cached.iter().map(line).collect();
-    let cold_lines: Vec<String> = cold.iter().map(line).collect();
-    eprintln!(
-        "Error: UNREF_CHECK_CACHE: the cache ({}) gave {} findings where a check without it gives {}",
-        path.map_or("no path", cache::Path::name),
-        cached.len(),
-        cold.len()
-    );
-    for added in cached_lines
-        .iter()
-        .filter(|line| !cold_lines.contains(line))
-    {
-        eprintln!("  added: {added}");
-    }
-    for missing in cold_lines
-        .iter()
-        .filter(|line| !cached_lines.contains(line))
-    {
-        eprintln!("  missing: {missing}");
-    }
-    if cached_lines.iter().all(|line| cold_lines.contains(line))
-        && cold_lines.iter().all(|line| cached_lines.contains(line))
-    {
-        eprintln!("  the same findings, in another order or with other details");
-    }
 }
 
 /// Print an error and give the exit status of an error.

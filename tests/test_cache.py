@@ -55,7 +55,6 @@ class _Project:
         show_files: bool = False,
         no_cache: bool = False,
         timings: bool = False,
-        env: dict[str, str | None] | None = None,
     ) -> Result:
         # An environment that is active in the shell that runs the tests is not the one of the case.
         return run(
@@ -66,7 +65,7 @@ class _Project:
             no_cache=no_cache,
             timings=timings,
             cwd=self.root,
-            env={"VIRTUAL_ENV": None, **(env or {})},
+            env={"VIRTUAL_ENV": None},
         )
 
     def touch(self, *paths: Path) -> None:
@@ -283,14 +282,3 @@ def test_warm_run(case: Path, tmp_path: Path) -> None:
             expected.stdout,
         ), name
         assert _taken(again) == "unchanged", name
-
-
-def test_check_cache(tmp_path: Path) -> None:
-    # The debugging aid checks a warm run against a run without the cache, and changes nothing if they agree.
-    project = _Project(CASES_DIR / "function", tmp_path)
-    expected = project.run(no_cache=True)
-    project.run()
-
-    result = project.run(env={"UNREF_CHECK_CACHE": "1"})
-
-    assert result == expected
