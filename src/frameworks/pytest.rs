@@ -4,8 +4,6 @@
 //! calls the setup and teardown functions of a module, class or method, the hooks of its plugins,
 //! `pytest_*`, their `pytest_plugins`, and the fixtures, wherever they are.
 
-use std::path::Path;
-
 use rustc_hash::FxHashSet;
 
 use crate::definitions::{Definition, Kind};
@@ -68,7 +66,7 @@ impl Rules for Pytest {
 
     fn class(&mut self, context: &Context, module: usize, class: &Definition) {
         let name = &class.qualified_name;
-        if is_pytest_class(context.path(module), name) {
+        if context.pytest_file(module).collects_class(name) {
             self.bases
                 .extend(context.hierarchy.ancestors(module, name).iter().cloned());
         }
@@ -91,9 +89,7 @@ impl Rules for Pytest {
     /// pytest imports the test files and each `conftest.py` by their paths, and the plugins that
     /// `pytest_plugins` names.
     fn runs(&self, context: &Context, module: usize) -> bool {
-        let path = context.path(module);
-        file_name(path) == PYTEST_CONFTEST
-            || is_pytest_file(path)
+        context.pytest_file(module) != Collection::Other
             || self.plugins.contains(&context.module_names[module].name)
             || context.root_names[module]
                 .as_ref()
@@ -102,11 +98,8 @@ impl Rules for Pytest {
 
     /// Check whether pytest finds and calls a definition by itself.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
-        let (kind, name, path) = (
-            definition.kind,
-            definition.name.as_str(),
-            context.path(module),
-        );
+        let kind = definition.kind;
+        let name = definition.name.as_str();
         // The hooks of a plugin, which can be any module or object that pytest registers.
         if kind.is_function() && name.starts_with("pytest_") {
             return true;
@@ -117,16 +110,17 @@ impl Rules for Pytest {
             return false;
         }
 
+        let file = context.pytest_file(module);
         let Some(class) = context.class_name(definition, module) else {
             if kind == Kind::Variable && name == PYTEST_PLUGINS {
                 return true;
             }
-            if file_name(path) == PYTEST_CONFTEST {
+            if file == Collection::Conftest {
                 return kind == Kind::Variable
                     && (PYTEST_MODULE_VARIABLES.contains(&name)
                         || PYTEST_CONFTEST_VARIABLES.contains(&name));
             }
-            return is_pytest_file(path)
+            return file == Collection::Tests
                 && ((kind == Kind::Function
                     && (name.starts_with("test") || PYTEST_MODULE_FUNCTIONS.contains(&name)))
                     || (kind == Kind::Class && name.starts_with("Test"))
@@ -134,27 +128,50 @@ impl Rules for Pytest {
         };
 
         if kind == Kind::Class {
-            return is_pytest_class(path, &definition.qualified_name);
+            return file.collects_class(&definition.qualified_name);
         }
         ((kind == Kind::Method
             && (name.starts_with("test") || PYTEST_CLASS_METHODS.contains(&name)))
             || (kind == Kind::Attribute && name == "pytestmark"))
-            && (is_pytest_class(path, class)
+            && (file.collects_class(class)
                 || self.bases.contains(&context.dotted_name(module, class)))
     }
 }
 
-/// Check whether pytest collects the tests of a file.
-fn is_pytest_file(path: &Path) -> bool {
-    PYTEST_FILES
-        .iter()
-        .any(|pattern| fnmatch(file_name(path), pattern))
+/// What pytest collects from a file by its name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Collection {
+    Tests,
+    Conftest,
+    Other,
 }
 
-/// Check whether pytest collects a class of a module: a class of a test file whose name starts with
-/// `Test`, at the top level or in such a class.
-fn is_pytest_class(path: &Path, name: &str) -> bool {
-    is_pytest_file(path) && name.split('.').all(|part| part.starts_with("Test"))
+impl Collection {
+    fn from_name(name: &str) -> Self {
+        if name == PYTEST_CONFTEST {
+            Self::Conftest
+        } else if PYTEST_FILES.iter().any(|pattern| fnmatch(name, pattern)) {
+            Self::Tests
+        } else {
+            Self::Other
+        }
+    }
+
+    /// A test class is at the top level of a test file or nested in other test classes.
+    fn collects_class(self, name: &str) -> bool {
+        self == Self::Tests && name.split('.').all(|part| part.starts_with("Test"))
+    }
+}
+
+impl Context<'_> {
+    fn pytest_file(&self, module: usize) -> Collection {
+        self.pytest_files.get_or_init(|| {
+            self.files
+                .iter()
+                .map(|file| Collection::from_name(file_name(file.path)))
+                .collect()
+        })[module]
+    }
 }
 
 /// The fixtures of the project and the parameters that pytest passes them to, which the frameworks
@@ -200,7 +217,7 @@ impl Fixtures {
                 if names.contains(name.as_str())
                     && tests_and_fixtures.contains(&(module, *function))
                 {
-                    parameters.insert((module, *function, name.clone()));
+                    parameters.insert((module, *function, name.to_string()));
                 }
             }
         }

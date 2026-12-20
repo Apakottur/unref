@@ -10,8 +10,6 @@ mod scopes;
 mod type_strings;
 mod types;
 
-use std::sync::Arc;
-
 use ruff_python_ast::visitor::{
     Visitor, walk_except_handler, walk_expr, walk_pattern, walk_stmt, walk_type_param,
     walk_with_item,
@@ -19,7 +17,7 @@ use ruff_python_ast::visitor::{
 use ruff_python_ast::{
     self as ast, CmpOp, ExceptHandler, Expr, ExprContext, Pattern, Stmt, TypeParam,
 };
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::definitions::Definition;
 use crate::positions::SourcePositions;
@@ -34,6 +32,19 @@ pub(crate) use types::{
     Binding, Bindings, ClassString, ConfigObject, FileReads, Hints, Implementer, Import,
     ImportedRead, Index, ModulePattern, NAME_GAP, Owner, Read, Receiver, References, WholeRead,
 };
+
+/// A bare name or a name qualified by a single identifier, as in `typing.cast`.
+/// Check these directly on the syntax tree to avoid building a string for every call.
+fn simple_name(expr: &Expr) -> Option<(&str, &str)> {
+    match expr {
+        Expr::Name(name) => Some(("", name.id.as_str())),
+        Expr::Attribute(attribute) => match &*attribute.value {
+            Expr::Name(base) => Some((base.id.as_str(), attribute.attr.as_str())),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 /// Find what a Python module defines and refers to.
 ///
@@ -74,21 +85,7 @@ pub(crate) fn walk_module(
     };
     walker.visit_body(&module.body);
     // What reaches the module is read from the module itself, or from what it imports.
-    walker.close(0, &FxHashSet::default(), Target::Module);
-    walker.references.bindings = Arc::new(std::mem::take(&mut walker.scopes[0].imports));
-    for scope in &mut walker.scopes {
-        if let Some(function) = scope.function
-            && scope.kind == ScopeKind::Function
-            && !scope.imports.is_empty()
-        {
-            walker
-                .references
-                .local_bindings
-                .entry(function)
-                .or_default()
-                .extend(std::mem::take(&mut scope.imports));
-        }
-    }
+    walker.close(0, Target::Module);
     walker.definitions.shrink_to_fit();
     walker.locations.shrink_to_fit();
     (
@@ -115,7 +112,7 @@ struct Walker<'p, 'a> {
     references: References,
     /// The hints for frameworks to add to.
     hints: Hints,
-    /// Every scope that was entered, by its index.
+    /// The active scopes, from the module to the innermost scope.
     scopes: Vec<Scope>,
     /// The scope that the node being walked is in.
     scope: usize,
@@ -186,7 +183,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
             }
             Stmt::For(loop_) => {
                 // A loop over a mapping reads its keys.
-                self.add_whole_read(&loop_.iter, None);
+                self.add_whole_read(&loop_.iter);
                 walk_stmt(self, stmt);
             }
             Stmt::Return(ast::StmtReturn {
@@ -197,7 +194,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
             }
             Stmt::TypeAlias(alias) => {
                 // Its value is evaluated when it is used, but what it reads is still read.
-                self.define_target(&alias.name, false, None, None, None, None);
+                self.define_target(&alias.name, false, None);
                 if let Expr::Name(name) = &*alias.name {
                     self.add_alias(name.id.as_str(), &alias.value);
                 }
@@ -216,7 +213,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
         // loop is not collected: like Ruff, which leaves it to a rule of its own, unref does not count
         // an unused loop variable as an unused variable.
         if let Some(target) = &item.optional_vars {
-            self.define_target(target, false, None, None, None, None);
+            self.define_target(target, false, None);
         }
         self.add_with_call(item);
         walk_with_item(self, item);
@@ -228,7 +225,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
                 if name.ctx == ExprContext::Load {
                     self.add_read(&name.id, Vec::new(), None, false);
                 } else {
-                    self.bind(name.id.as_str());
+                    self.bind(&name.id);
                 }
             }
             Expr::Attribute(attribute) => {
@@ -282,7 +279,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
             Expr::Dict(dict) => {
                 // `{**value}` reads every key of the value.
                 for item in dict.iter().filter(|item| item.key.is_none()) {
-                    self.add_whole_read(&item.value, None);
+                    self.add_whole_read(&item.value);
                 }
                 for item in dict {
                     if let Some(key) = &item.key {
@@ -342,14 +339,14 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
             }
             Expr::Named(named) => {
                 // The target of a walrus is assigned, as by an assignment.
-                self.define_target(&named.target, false, None, None, None, None);
+                self.define_target(&named.target, false, None);
                 self.visit_passed(&named.value);
                 if let Expr::Name(name) = &*named.target {
                     let mut binder = self.binder;
                     while let Some(enclosing) = self.scopes[binder].enclosing {
                         binder = enclosing;
                     }
-                    self.scopes[binder].bound.insert(name.id.to_string());
+                    self.scopes[binder].bound.insert(name.id.clone());
                 }
             }
             _ => walk_expr(self, expr),
@@ -374,7 +371,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
     fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
         let ExceptHandler::ExceptHandler(inner) = handler;
         if let Some(name) = &inner.name {
-            self.bind(name.as_str());
+            self.bind(&name.id);
         }
         walk_except_handler(self, handler);
     }
@@ -387,7 +384,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
             | Pattern::MatchStar(ast::PatternMatchStar {
                 name: Some(name), ..
             }) => {
-                self.bind(name.as_str());
+                self.bind(&name.id);
             }
             Pattern::MatchMapping(mapping) => {
                 // A mapping pattern reads its keys.
@@ -395,7 +392,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
                     self.add_key(key);
                 }
                 if let Some(rest) = &mapping.rest {
-                    self.bind(rest.as_str());
+                    self.bind(&rest.id);
                 }
             }
             Pattern::MatchClass(class) => {
@@ -406,5 +403,48 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
             _ => {}
         }
         walk_pattern(self, pattern);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Index, SourcePositions, walk_module};
+
+    #[test]
+    fn parameters_belong_to_their_function() {
+        let source = concat!(
+            "def outer(first, *, last):\n",
+            "    def inner(second): pass\n",
+            "def empty(): pass\n",
+            "def other(first): pass\n",
+        );
+        let parsed = ruff_python_parser::parse_module(source).expect("valid source");
+        let (_, _, _, hints) = walk_module(parsed.syntax(), &SourcePositions::new(source), false);
+        assert!(hints.has_parameter(Index::new(0), "last"));
+        assert!(!hints.has_parameter(Index::new(0), "second"));
+        assert!(hints.has_parameter(Index::new(1), "second"));
+        assert!(!hints.has_parameter(Index::new(1), "first"));
+        assert!(!hints.has_parameter(Index::new(2), "first"));
+        assert!(hints.has_parameter(Index::new(3), "first"));
+    }
+
+    #[test]
+    fn comprehension_target_shadows_the_container_annotation() {
+        let source = concat!(
+            "def dump(rows: list[Row]):\n",
+            "    [save(rows) for _ in rows]\n",
+            "    [skip(rows) for rows in rows]\n",
+        );
+        let parsed = ruff_python_parser::parse_module(source).expect("valid source");
+        let (_, _, references, _) =
+            walk_module(parsed.syntax(), &SourcePositions::new(source), false);
+        let reads = |reader| {
+            references
+                .whole_reads
+                .iter()
+                .any(|read| read.value == "Row" && read.reader.as_deref() == Some(reader))
+        };
+        assert!(reads("save"));
+        assert!(!reads("skip"));
     }
 }

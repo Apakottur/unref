@@ -62,6 +62,7 @@ getattr
 getattribute
 gitdir
 hasattr
+hashbrown
 httpx
 ignorelist
 inlines
@@ -140,6 +141,7 @@ rsplit
 rustc
 rustup
 saleor
+scrutinee
 sdist
 seekable
 serde

@@ -4,11 +4,12 @@
 use std::sync::OnceLock;
 
 use rayon::prelude::*;
+use ruff_python_ast::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::cache::keys::record_context;
 use crate::classes::ClassHierarchy;
-use crate::definitions::{Definition, Kind, property_name, setter_key};
+use crate::definitions::{Definition, Kind, property_name};
 use crate::resolver::join;
 
 use super::{DefinitionId, Project};
@@ -56,12 +57,12 @@ pub(super) struct Classes<'a> {
     lineages: Vec<[OnceLock<Vec<ClassId>>; 2]>,
     /// The members of the classes, by their name and then their class. A field of a `TypedDict` is
     /// read as a key instead.
-    by_member: FxHashMap<String, FxHashMap<ClassId, Vec<DefinitionId>>>,
+    by_member: FxHashMap<Name, FxHashMap<ClassId, Vec<DefinitionId>>>,
     /// The members, by their name, of the classes that any member read can stand for: the
     /// protocols, which a class matches without inheriting from them, and the classes that inherit
     /// from a base class that is not known, such as a call or a variable, and the classes that
     /// inherit from those.
-    loose: FxHashMap<String, Vec<DefinitionId>>,
+    loose: FxHashMap<Name, Vec<DefinitionId>>,
 }
 
 impl<'a> Classes<'a> {
@@ -166,9 +167,9 @@ impl<'a> Classes<'a> {
                         .any(|&class| unknown_bases[class])
             })
             .collect();
-        let mut by_member: FxHashMap<String, FxHashMap<ClassId, Vec<DefinitionId>>> =
+        let mut by_member: FxHashMap<Name, FxHashMap<ClassId, Vec<DefinitionId>>> =
             FxHashMap::default();
-        let mut loose: FxHashMap<String, Vec<DefinitionId>> = FxHashMap::default();
+        let mut loose: FxHashMap<Name, Vec<DefinitionId>> = FxHashMap::default();
         let mut attributes = vec![Vec::new(); definitions.len()];
         for (id, definition) in project.definitions.iter().enumerate() {
             if let Some(class) = project.class_of(id) {
@@ -180,19 +181,16 @@ impl<'a> Classes<'a> {
                         continue;
                     }
                 }
-                let mut names = vec![definition.name.clone()];
-                if definition.is_setter() {
-                    names.push(setter_key(&definition.name).to_string());
-                }
-                for name in names {
+                for name in definition.member_names() {
                     if is_loose[class] {
                         loose.entry(name.clone()).or_default().push(id);
                     }
+                    // A class usually has just one definition of a member.
                     by_member
                         .entry(name)
                         .or_default()
                         .entry(class)
-                        .or_default()
+                        .or_insert_with(|| Vec::with_capacity(1))
                         .push(id);
                 }
             }
@@ -419,7 +417,7 @@ impl<'a> Classes<'a> {
             if !definition.kind.is_function() || definition.decorators.is_empty() {
                 continue;
             }
-            let Some(by_class) = self.by_member.get(&definition.name) else {
+            let Some(by_class) = self.by_member.get(definition.name.as_str()) else {
                 continue;
             };
             let class = self.ids[class] as usize;

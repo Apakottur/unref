@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use hashbrown::Equivalent;
 use rustc_hash::FxHashSet;
 
 use crate::cache::keys::KeyedMemo;
@@ -214,6 +215,16 @@ impl ClassHierarchy {
 /// A cache of sets of dotted names, by a module and a name in it.
 type Cache = KeyedMemo<(usize, String), Names>;
 
+/// Borrow the name for a lookup. The fields hash in the same order as the stored pair.
+#[derive(Hash)]
+struct Lookup<'a>(usize, &'a str);
+
+impl Equivalent<(usize, String)> for Lookup<'_> {
+    fn equivalent(&self, (module, name): &(usize, String)) -> bool {
+        self.0 == *module && self.1 == name
+    }
+}
+
 /// Get the names cached for a name of a module, or compute them and cache them.
 ///
 /// The cache is not locked while the names are computed, since computing them can read this cache
@@ -224,9 +235,25 @@ fn cached(
     name: &str,
     compute: impl FnOnce() -> FxHashSet<String>,
 ) -> Names {
-    let key = (module, name.to_string());
-    if let Some(found) = cache.get(&key) {
+    if let Some(found) = cache.get(&Lookup(module, name)) {
         return found;
     }
-    cache.compute(key, || Arc::new(compute()))
+    cache.compute((module, name.to_owned()), || Arc::new(compute()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cache, cached};
+    use rustc_hash::FxHashSet;
+    use std::sync::Arc;
+
+    #[test]
+    fn cached_names_are_scoped_to_the_module() {
+        let cache = Cache::default();
+        let first = cached(&cache, 0, "Model", FxHashSet::default);
+        let other = cached(&cache, 1, "Model", FxHashSet::default);
+        assert!(!Arc::ptr_eq(&first, &other));
+        let again = cached(&cache, 0, "Model", || panic!("expected a cache hit"));
+        assert!(Arc::ptr_eq(&first, &again));
+    }
 }

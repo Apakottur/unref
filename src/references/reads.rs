@@ -10,7 +10,7 @@ use crate::resolver::join;
 use super::dynamic_imports::string_name;
 use super::scopes::ScopeKind;
 use super::type_strings::type_arguments;
-use super::{Index, NAME_GAP, Read, Receiver, Walker};
+use super::{Index, NAME_GAP, Read, Receiver, Walker, simple_name};
 
 /// The methods of a mapping that read a key, given as their first argument.
 const KEY_METHODS: [&str; 3] = ["get", "pop", "setdefault"];
@@ -27,16 +27,6 @@ const PATCHERS: [&str; 7] = [
     "object",
     "reload",
     "isinstance",
-];
-/// The functions that read an attribute named by their second argument, as `value.name` does.
-const ATTRIBUTE_READERS: [&str; 3] = ["getattr", "hasattr", "object.__getattribute__"];
-/// The functions that make a callable that reads the attributes named by their arguments from any
-/// object.
-const ATTRIBUTE_GETTERS: [&str; 4] = [
-    "operator.attrgetter",
-    "attrgetter",
-    "operator.methodcaller",
-    "methodcaller",
 ];
 
 impl<'a> Walker<'_, '_> {
@@ -241,7 +231,7 @@ impl<'a> Walker<'_, '_> {
                     let binding = self.import_of(module)?;
                     let source = match &binding.name {
                         Some(name) => join(binding.module.as_deref()?, name),
-                        None => binding.module.clone()?,
+                        None => binding.module.as_ref()?.to_string(),
                     };
                     Some(join(&source, rest) == "sys.modules")
                 })
@@ -292,15 +282,13 @@ impl<'a> Walker<'_, '_> {
                 self.add_module_read(first);
             }
         }
-        // What is called by its dotted name, but not the result of a call, as in `attrgetter("a")()`.
-        let dotted = matches!(&*call.func, Expr::Name(_) | Expr::Attribute(_))
-            .then(|| dotted_name(&call.func, Unwrap::Call))
-            .flatten();
+        let function = simple_name(&call.func);
         // `attrgetter("name")` and `methodcaller("name")` read `name` of any object, and
         // `attrgetter("first.second")` reads `first`, then `second`.
-        if let Some(dotted) = &dotted
-            && ATTRIBUTE_GETTERS.contains(&dotted.as_str())
-        {
+        if matches!(
+            function,
+            Some(("" | "operator", "attrgetter" | "methodcaller"))
+        ) {
             let names: Vec<_> = call
                 .arguments
                 .args
@@ -322,9 +310,10 @@ impl<'a> Walker<'_, '_> {
         }
         // `getattr(value, "name")`, `hasattr(value, "name")` and
         // `object.__getattribute__(value, "name")` read `value.name`.
-        if let Some(dotted) = &dotted
-            && ATTRIBUTE_READERS.contains(&dotted.as_str())
-            && call.arguments.keywords.is_empty()
+        if matches!(
+            function,
+            Some(("", "getattr" | "hasattr") | ("object", "__getattribute__"))
+        ) && call.arguments.keywords.is_empty()
             && let [value, key, rest @ ..] = &*call.arguments.args
             && let Some(name) = self.attribute_name_of(key)
         {

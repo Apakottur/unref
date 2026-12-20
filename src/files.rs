@@ -296,11 +296,13 @@ fn lazy_imports(
     let function = Index::new(function);
     for import in &references.imports {
         if import.owner == Some(function) && import.name != "*" {
-            lazy.entry(import.name.clone()).or_default().push(Binding {
-                module: import.module.clone(),
-                level: import.level,
-                name: Some(import.name.clone()),
-            });
+            lazy.entry(import.name.to_string())
+                .or_default()
+                .push(Binding {
+                    module: import.module.clone(),
+                    level: import.level,
+                    name: Some(import.name.clone()),
+                });
         }
     }
     lazy

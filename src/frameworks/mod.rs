@@ -109,12 +109,18 @@ pub(crate) struct Context<'a> {
     /// The name that each file is also imported by from the project root, if it has one.
     root_names: &'a [Option<String>],
     hierarchy: &'a ClassHierarchy,
+    /// How pytest collects each file, shared with the search for fixtures.
+    pytest_files: OnceLock<Vec<pytest::Collection>>,
     /// The fixtures of pytest, which are found once, when a framework first asks for them.
     fixtures: OnceLock<pytest::Fixtures>,
     /// The functions at the top level that return or yield the result of a call, which are found
     /// once, when a framework first asks for them.
     returning_functions: OnceLock<FxHashMap<String, (usize, Index)>>,
 }
+
+/// The TypedDicts that frameworks read whole, grouped by module. Each read gives its owner
+/// and the dotted name as written in the module.
+pub(crate) type TypedDictReads<'a> = FxHashMap<usize, Vec<(Owner, &'a str)>>;
 
 /// The rules of one framework.
 ///
@@ -168,11 +174,8 @@ trait Rules: Send + Sync {
         false
     }
 
-    /// Get the TypedDicts that the framework reads whole, as validating or serializing them does, each
-    /// by the module and the function that the read is in, and its dotted name as it is written there.
-    fn typed_dict_reads(&self, _context: &Context) -> Vec<(usize, Owner, String)> {
-        Vec::new()
-    }
+    /// Record the TypedDicts that the framework reads whole by validating or serializing them.
+    fn typed_dict_reads<'a>(&self, _context: &'a Context, _reads: &mut TypedDictReads<'a>) {}
 }
 
 /// Make the rules of a framework.
@@ -249,6 +252,7 @@ impl<'a> FrameworkRules<'a> {
             module_names,
             root_names,
             hierarchy,
+            pytest_files: OnceLock::new(),
             fixtures: OnceLock::new(),
             returning_functions: OnceLock::new(),
         };
@@ -268,7 +272,7 @@ impl<'a> FrameworkRules<'a> {
                         if definition.kind == Kind::Class {
                             rules.class(&context, module, definition);
                         } else if definition.kind == Kind::Variable
-                            && let Some(written) = &definition.call
+                            && let Some(written) = definition.call()
                         {
                             let call = Call {
                                 written,
@@ -330,12 +334,13 @@ impl<'a> FrameworkRules<'a> {
         Some(self.frameworks[position])
     }
 
-    /// Get the TypedDicts that the frameworks read whole, as `Rules::typed_dict_reads` gets them.
-    pub(crate) fn typed_dict_reads(&self) -> Vec<(usize, Owner, String)> {
-        self.rules
-            .iter()
-            .flat_map(|framework| framework.typed_dict_reads(&self.context))
-            .collect()
+    /// Get the TypedDicts that the frameworks read whole, by module.
+    pub(crate) fn typed_dict_reads(&self) -> TypedDictReads<'_> {
+        let mut reads = TypedDictReads::default();
+        for framework in &self.rules {
+            framework.typed_dict_reads(&self.context, &mut reads);
+        }
+        reads
     }
 }
 
@@ -393,8 +398,7 @@ impl<'a> Context<'a> {
         ends: &[&str],
     ) -> bool {
         definition
-            .call
-            .as_ref()
+            .call()
             .is_some_and(|call| has_end(&self.hierarchy.resolve(module, call), package, ends))
     }
 
@@ -471,8 +475,7 @@ impl<'a> Context<'a> {
     #[inline]
     fn is_field(&self, definition: &Definition, module: usize) -> bool {
         definition
-            .annotation
-            .as_ref()
+            .annotation()
             .is_some_and(|annotation| !self.resolves_to(module, annotation, &CLASS_VARIABLES))
     }
 }

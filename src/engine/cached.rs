@@ -43,8 +43,8 @@ use crate::references::FileReads;
 use crate::timings::Timings;
 
 use super::imports::{Siblings, search_path};
-use super::uses::{AllUses, FileFound, Uses};
-use super::{CodeId, Project, check_files, with_discovery_errors};
+use super::uses::{AllUses, ExtraUses, FileFound, Uses};
+use super::{Project, check_files, with_discovery_errors};
 
 /// The size and modification time of a file.
 type Stamp = (u64, u64);
@@ -1519,7 +1519,9 @@ impl Session<'_> {
                 u32::try_from(id - project.first_definition[file]).ok()?,
             ))
         };
+        let empty = ExtraUses::default();
         let code = |uses: &Uses| -> Option<StoredCode> {
+            let extra = uses.extra.as_deref().unwrap_or(&empty);
             let number = |name: &NameId| name.number();
             Some(StoredCode {
                 names: uses
@@ -1528,25 +1530,25 @@ impl Session<'_> {
                     .map(|(file, name)| Some((file_id(*file)?, name.number())))
                     .collect::<Option<_>>()?,
                 attributes: uses.attributes.iter().map(number).collect(),
-                keys: uses.keys.iter().map(number).collect(),
-                objects: uses
+                keys: extra.keys.iter().map(number).collect(),
+                objects: extra
                     .objects
                     .iter()
                     .map(|(file, parts)| {
                         Some((file_id(*file)?, parts.iter().map(number).collect()))
                     })
                     .collect::<Option<_>>()?,
-                patterns: uses
+                patterns: extra
                     .patterns
                     .iter()
                     .map(|(parts, name)| (parts.iter().map(number).collect(), name.number()))
                     .collect(),
-                escaped: uses
+                escaped: extra
                     .escaped
                     .iter()
                     .map(|file| file_id(*file))
                     .collect::<Option<_>>()?,
-                stars: uses
+                stars: extra
                     .stars
                     .iter()
                     .map(|file| file_id(*file))
@@ -1641,10 +1643,10 @@ impl Changes<'_> {
         let own = project.ids_of_file(file).len();
         let mut codes = Vec::with_capacity(stored.codes.len());
         for (owner, code) in stored.codes {
-            let code_id: CodeId = if owner == MODULE {
-                file
+            let owner = if owner == MODULE {
+                None
             } else if (owner as usize) < own {
-                project.function_code(project.first_definition[file] + owner as usize)
+                Some(crate::references::Index::new(owner as usize))
             } else {
                 return None;
             };
@@ -1659,30 +1661,41 @@ impl Changes<'_> {
                     .into_iter()
                     .map(name)
                     .collect::<Option<_>>()?,
-                keys: code.keys.into_iter().map(name).collect::<Option<_>>()?,
-                objects: code
-                    .objects
-                    .into_iter()
-                    .map(|(id, parts)| Some((file_of(id)?, names(parts)?)))
-                    .collect::<Option<_>>()?,
-                patterns: code
-                    .patterns
-                    .into_iter()
-                    .map(|(parts, last)| Some((names(parts)?, name(last)?)))
-                    .collect::<Option<_>>()?,
-                escaped: code
-                    .escaped
-                    .into_iter()
-                    .map(file_of)
-                    .collect::<Option<_>>()?,
-                stars: code.stars.into_iter().map(file_of).collect::<Option<_>>()?,
+                extra: if code.keys.is_empty()
+                    && code.objects.is_empty()
+                    && code.patterns.is_empty()
+                    && code.escaped.is_empty()
+                    && code.stars.is_empty()
+                {
+                    None
+                } else {
+                    Some(Box::new(ExtraUses {
+                        keys: code.keys.into_iter().map(name).collect::<Option<_>>()?,
+                        objects: code
+                            .objects
+                            .into_iter()
+                            .map(|(id, parts)| Some((file_of(id)?, names(parts)?)))
+                            .collect::<Option<_>>()?,
+                        patterns: code
+                            .patterns
+                            .into_iter()
+                            .map(|(parts, last)| Some((names(parts)?, name(last)?)))
+                            .collect::<Option<_>>()?,
+                        escaped: code
+                            .escaped
+                            .into_iter()
+                            .map(file_of)
+                            .collect::<Option<_>>()?,
+                        stars: code.stars.into_iter().map(file_of).collect::<Option<_>>()?,
+                    }))
+                },
                 definitions: code
                     .definitions
                     .into_iter()
                     .map(definition)
                     .collect::<Option<_>>()?,
             };
-            codes.push((code_id, uses));
+            codes.push((owner, uses));
         }
         Some((codes, UnitKeys::from_keys(keys)))
     }

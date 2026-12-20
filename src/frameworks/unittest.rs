@@ -58,7 +58,7 @@ impl Rules for Unittest {
                     && let Some(source) =
                         module_name.resolve(binding.module.as_deref(), binding.level)
                 {
-                    self.imported.insert((source, name.clone()));
+                    self.imported.insert((source, name.to_string()));
                 }
             }
         }
@@ -88,6 +88,9 @@ impl Rules for Unittest {
             if definition.kind == Kind::Variable {
                 return name == "__unittest";
             }
+            if definition.kind != Kind::Function || !UNITTEST_MODULE_FUNCTIONS.contains(&name) {
+                return false;
+            }
             let file = file_name(context.path(module));
             let is_test = fnmatch(file, UNITTEST_FILES);
             let is_imported = || {
@@ -99,9 +102,7 @@ impl Rules for Unittest {
                 .flatten()
                 .any(|source| self.imported.contains(&(source.clone(), name.to_string())))
             };
-            return definition.kind == Kind::Function
-                && UNITTEST_MODULE_FUNCTIONS.contains(&name)
-                && ((calls(name, is_test) && (is_test || file == PACKAGE_FILE)) || is_imported());
+            return (calls(name, is_test) && (is_test || file == PACKAGE_FILE)) || is_imported();
         };
         definition.kind == Kind::Method
             && (name.starts_with("test") || UNITTEST_METHODS.contains(&name))

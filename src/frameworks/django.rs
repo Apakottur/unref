@@ -669,8 +669,7 @@ impl Rules for Django {
                     .variables
                     .contains(&context.dotted_name(module, name)))
             || definition
-                .call
-                .as_ref()
+                .call()
                 .is_some_and(|call| context.resolves_to(module, call, &DJANGO_APPLICATIONS))
     }
 }
@@ -688,15 +687,14 @@ impl Django {
         let name = definition.name.as_str();
         // The class that a string is in, or a subclass of it, has the member.
         let named_in = |classes: &FxHashMap<String, Vec<(usize, String)>>| {
+            let Some(named_classes) = classes.get(name) else {
+                return false;
+            };
             let dotted = context.dotted_name(module, class);
-            classes
-                .get(name)
-                .into_iter()
-                .flatten()
-                .any(|(other, named)| {
-                    (*other == module && named == class)
-                        || context.inherits(*other, named, &[dotted.as_str()])
-                })
+            named_classes.iter().any(|(other, named)| {
+                (*other == module && named == class)
+                    || context.inherits(*other, named, &[dotted.as_str()])
+            })
         };
         match definition.kind {
             Kind::Method => {
@@ -729,7 +727,8 @@ fn uses_member(context: &Context, definition: &Definition, module: usize, class:
                         || context.inherits(module, class, &DJANGO_FORMS)))
                 || (context.calls_end(definition, module, DJANGO_FILTER, &DJANGO_FILTERS)
                     && is_filter_set(context, module, class))
-                || (context.inherits(module, class, &DJANGO_MODELS)
+                || (definition.call().is_some()
+                    && context.inherits(module, class, &DJANGO_MODELS)
                     && is_default_manager(context, definition, module))
         }
         Kind::Method => {
@@ -778,7 +777,7 @@ fn is_default_manager(context: &Context, attribute: &Definition, module: usize) 
 /// Check whether an attribute of a module is set to a manager: an instance of `Manager` or of a
 /// subclass of it, or what `as_manager` of a `QuerySet` makes.
 fn is_manager(context: &Context, attribute: &Definition, module: usize) -> bool {
-    attribute.call.as_ref().is_some_and(|call| {
+    attribute.call().is_some_and(|call| {
         context.resolves_to(module, call, &DJANGO_MANAGERS)
             || call
                 .strip_suffix(DJANGO_AS_MANAGER)
@@ -873,7 +872,7 @@ fn django_modules(
             if definition.kind == Kind::Variable
                 && is_top_level(definition)
                 && definition.name == DJANGO_ROOT_URLCONF
-                && let Some(urls) = &definition.string
+                && let Some(urls) = definition.string()
             {
                 root_urls.extend(modules(urls));
             }

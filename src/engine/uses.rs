@@ -12,6 +12,7 @@ use crate::cache::keys::{
     record_interface, record_module_name,
 };
 use crate::definitions::property_name;
+use crate::frameworks::TypedDictReads;
 use crate::names::{NameId, Names as NameTable};
 use crate::references::{FileReads, Owner, Receiver, WholeRead};
 use crate::resolver::{Resolver, imported_name, join};
@@ -26,6 +27,17 @@ pub(super) struct Uses {
     pub(super) names: FxHashSet<(usize, NameId)>,
     /// The names that the code reads as attributes of an object.
     pub(super) attributes: FxHashSet<NameId>,
+    /// The functions and classes that are local variables of a function, the members of a class read
+    /// in its class body, and the members that a read through a class or its first parameter can
+    /// stand for, that the code reads.
+    pub(super) definitions: FxHashSet<DefinitionId>,
+    /// Only allocate the less common kinds of reads when one occurs.
+    pub(super) extra: Option<Box<ExtraUses>>,
+}
+
+/// Reads of mapping keys, enums, module patterns, escaped modules and star imports.
+#[derive(Default)]
+pub(super) struct ExtraUses {
     /// The string keys that the code reads from a mapping.
     pub(super) keys: FxHashSet<NameId>,
     /// The objects of the modules of the project that the code reads, each with its module and the
@@ -39,10 +51,6 @@ pub(super) struct Uses {
     pub(super) escaped: FxHashSet<usize>,
     /// The modules that the code star imports.
     pub(super) stars: FxHashSet<usize>,
-    /// The functions and classes that are local variables of a function, the members of a class read
-    /// in its class body, and the members that a read through a class or its first parameter can
-    /// stand for, that the code reads.
-    pub(super) definitions: FxHashSet<DefinitionId>,
 }
 
 /// What the code of each module and function of a project uses, by its code. Most functions use
@@ -56,25 +64,24 @@ pub(super) struct AllUses {
 impl AllUses {
     const NONE: u32 = u32::MAX;
 
-    fn new(codes: usize) -> Self {
-        Self {
-            slots: vec![Self::NONE; codes],
-            uses: Vec::new(),
+    /// Each file has already collected all the reads of its owners, including framework reads.
+    fn from_files(project: &Project, files: Vec<Vec<(Owner, Uses)>>) -> Self {
+        let mut slots = vec![Self::NONE; project.files.len() + project.definitions.len()];
+        let mut uses = Vec::with_capacity(files.iter().map(Vec::len).sum());
+        for (file, owners) in files.into_iter().enumerate() {
+            for (owner, reads) in owners {
+                slots[project.code(file, owner)] =
+                    u32::try_from(uses.len()).expect("fewer codes than u32::MAX");
+                uses.push(reads);
+            }
         }
+        Self { slots, uses }
     }
 
-    /// Set the uses of a code that has none yet.
-    fn insert(&mut self, code: CodeId, uses: Uses) {
-        self.slots[code] = u32::try_from(self.uses.len()).expect("fewer codes than u32::MAX");
-        self.uses.push(uses);
-    }
-
-    /// Get the modules that any code passes on as objects.
-    pub(super) fn escaped_modules(&self) -> FxHashSet<usize> {
-        self.uses
-            .iter()
-            .flat_map(|uses| uses.escaped.iter().copied())
-            .collect()
+    /// Only the owners with extra reads can use a module pattern, pass on a module or
+    /// import it with a star.
+    pub(super) fn extra(&self) -> impl Iterator<Item = &ExtraUses> {
+        self.uses.iter().filter_map(|uses| uses.extra.as_deref())
     }
 
     /// Get the uses of a code, or None if it uses nothing.
@@ -89,23 +96,31 @@ impl AllUses {
 type Objects = Arc<[(usize, NameId, Vec<Name>)]>;
 
 /// What the codes of one file use, each with its code, and the keys that the uses of the file read.
-pub(super) type FileFound = (Vec<(CodeId, Uses)>, UnitKeys);
+pub(super) type FileFound = (Vec<(Owner, Uses)>, UnitKeys);
 
-/// What the codes of one file use, in the order that each first uses something.
-#[derive(Default)]
+/// What the owners of one file use, in the order that each first uses something.
 struct FileUses {
-    positions: FxHashMap<CodeId, usize>,
-    uses: Vec<(CodeId, Uses)>,
+    /// Slot zero is the module. Each definition has the slot after its index in the file.
+    positions: Vec<usize>,
+    uses: Vec<(Owner, Uses)>,
 }
 
 impl FileUses {
-    /// Get the uses of a code, to add to them.
-    fn entry(&mut self, code: CodeId) -> &mut Uses {
-        let position = *self.positions.entry(code).or_insert_with(|| {
-            self.uses.push((code, Uses::default()));
-            self.uses.len() - 1
-        });
-        &mut self.uses[position].1
+    fn new(definitions: usize) -> Self {
+        Self {
+            positions: vec![usize::MAX; definitions + 1],
+            uses: Vec::new(),
+        }
+    }
+
+    /// Get the uses of an owner, to add to them.
+    fn entry(&mut self, owner: Owner) -> &mut Uses {
+        let position = &mut self.positions[owner.map_or(0, |index| index.get() + 1)];
+        if *position == usize::MAX {
+            *position = self.uses.len();
+            self.uses.push((owner, Uses::default()));
+        }
+        &mut self.uses[*position].1
     }
 }
 
@@ -130,17 +145,24 @@ pub(super) fn find_uses(
     names: &NameTable,
     classes: &Classes,
     reads: Vec<FileReads>,
-    framework_reads: &[(usize, Owner, String)],
+    framework_reads: &TypedDictReads,
     reused: Vec<Option<FileFound>>,
     record: bool,
 ) -> (AllUses, FileKeys, Vec<FileReads>) {
     let resolver = classes.hierarchy.resolver();
-    // The names of the TypedDicts, so that a value that cannot be one is not resolved.
-    let mut typed_dict_names: FxHashSet<&str> = classes
-        .typed_dicts()
-        .map(|(class, _)| project.definitions[class].name.as_str())
-        .collect();
-    // And the variables of modules that are assigned one, such as `Message = Request | Response`.
+    // The graph matches string keys only to TypedDict fields. Keep their names so that
+    // unrelated mapping reads need no space in the graph.
+    let mut typed_dict_names = FxHashSet::default();
+    let mut field_names = FxHashSet::default();
+    for (class, fields) in classes.typed_dicts() {
+        typed_dict_names.insert(project.definitions[class].name.as_str());
+        field_names.extend(
+            fields
+                .iter()
+                .map(|&id| project.definitions[id].name.as_str()),
+        );
+    }
+    // Include module variables assigned a TypedDict, such as `Message = Request | Response`.
     let aliases: Vec<&str> = project
         .facts
         .iter()
@@ -157,8 +179,7 @@ pub(super) fn find_uses(
     // The answers that the files share keep the keys that they were found from, which each file that
     // reads them records.
     let star_imported_names: KeyedMemo<usize, Arc<Vec<(usize, NameId)>>> = KeyedMemo::default();
-    // Each with the number of the parts of its longest start that is a module of the project, plus one.
-    let imported_cache: KeyedMemo<String, (Objects, usize)> = KeyedMemo::default();
+    let imported_cache: KeyedMemo<String, Objects> = KeyedMemo::default();
     // An object is only read for the members of an enum, so the others, which are most, are not kept.
     let mut enum_names: FxHashMap<usize, FxHashSet<&str>> = FxHashMap::default();
     for (class, _) in classes.enums() {
@@ -174,15 +195,6 @@ pub(super) fn find_uses(
             (1..=parts.len()).any(|index| names.contains(parts[..index].join(".").as_str()))
         })
     };
-    // A framework that validates or serializes a TypedDict reads the values of its fields whole, which
-    // are uses of the file that reads them.
-    let mut framework_by_file: FxHashMap<usize, Vec<(Owner, &str)>> = FxHashMap::default();
-    for (file, owner, value) in framework_reads {
-        framework_by_file
-            .entry(*file)
-            .or_default()
-            .push((*owner, value.as_str()));
-    }
     // Each file is read on its own, and its uses are those of its own codes.
     let file_uses = |file: usize, reads: &FileReads| -> FileFound {
         let names = &FileNames::new(names);
@@ -213,28 +225,47 @@ pub(super) fn find_uses(
                 record_external(names, module.split('.').next().unwrap_or(module));
             }
         }
-        let mut uses = FileUses::default();
+        let mut uses = FileUses::new(project.file_definitions(file).len());
         let mut whole_reads = WholeReads::default();
         let references = &project.facts[file].references;
         let module = &project.names[file].name;
         for read in &reads.reads {
-            let owner_uses = uses.entry(project.code(file, read.owner));
+            let owner_uses = uses.entry(read.owner);
             owner_uses.names.insert((file, names.intern(&read.root)));
-            let mut parts = vec![read.root.clone()];
-            parts.extend(read.attributes.iter().cloned());
-            // Each attribute, and the one read from the result of the call, is read from the chain
-            // before it.
-            for (index, attribute) in read.attributes.iter().chain(&read.called).enumerate() {
-                owner_uses.add_member_of(names, classes, module, &parts[..=index], attribute);
+            // A plain name needs no chain unless it can read an enum.
+            if read.reads_object {
+                record_context();
             }
-            if read.reads_object && reads_enum(file, &parts) {
-                owner_uses.objects.insert((file, intern_all(names, &parts)));
+            if read.reads_object && enum_names.contains_key(&file) {
+                let parts: Vec<_> = std::iter::once(&read.root)
+                    .chain(&read.attributes)
+                    .cloned()
+                    .collect();
+                if reads_enum(file, &parts) {
+                    owner_uses
+                        .extra_mut()
+                        .objects
+                        .insert((file, intern_all(names, &parts)));
+                }
+            }
+            // Each attribute, and the one read from the result of the call, is read from the
+            // chain before it.
+            if !read.attributes.is_empty() || read.called.is_some() {
+                let mut written = join(module, &read.root);
+                for attribute in &read.attributes {
+                    owner_uses.add_member(names, classes.read_from(&written, attribute), attribute);
+                    written.push('.');
+                    written.push_str(attribute);
+                }
+                if let Some(called) = &read.called {
+                    owner_uses.add_member(names, classes.read_from(&written, called), called);
+                }
             }
         }
 
         for read in &reads.imported_reads {
-            let owner_uses = uses.entry(project.code(file, read.owner));
-            let Some(imported) = imported_name(&project.names[file], &read.binding) else {
+            let owner_uses = uses.entry(read.owner);
+            let Some(mut dotted) = imported_name(&project.names[file], &read.binding) else {
                 owner_uses.attributes.extend(
                     read.attributes
                         .iter()
@@ -243,35 +274,35 @@ pub(super) fn find_uses(
                 );
                 continue;
             };
-            let mut parts: Vec<Name> = imported.split('.').map(Name::new).collect();
-            parts.extend(read.attributes.iter().cloned());
+            // What follows the last name that a module of the project holds is read from an object.
+            let mut first = 0;
+            let mut end = dotted.len();
+            for (index, attribute) in read.attributes.iter().enumerate() {
+                record_module_name(names, &dotted);
+                let module = project.files_by_name.contains_key(&dotted);
+                dotted.push('.');
+                dotted.push_str(attribute);
+                if module {
+                    first = index + 1;
+                    end = dotted.len();
+                }
+            }
             // A module of the project read as an object, other than to read a name from it.
             if read.passed {
-                owner_uses
-                    .escaped
-                    .extend(passed_modules(project, names, &parts).iter().copied());
+                let modules = passed_modules(project, names, &dotted);
+                if !modules.is_empty() {
+                    owner_uses.extra_mut().escaped.extend(modules);
+                }
             }
             // The import alone does not use the name: a read of it does, in each module that it is
             // imported through.
             // Many files read the same imported names, so what each stands for is found once.
-            let dotted = parts.join(".");
-            let (objects, module_end) = imported_cache.get(dotted.as_str()).unwrap_or_else(|| {
+            let objects = imported_cache.get(dotted.as_str()).unwrap_or_else(|| {
                 imported_cache.compute(dotted.clone(), || {
-                    let objects = imported_objects(project, resolver, &dotted)
+                    imported_objects(project, resolver, &dotted)
                         .into_iter()
                         .map(|(file, parts)| (file, names.intern(&parts[0]), parts))
-                        .collect();
-                    let module_end = dotted
-                        .match_indices('.')
-                        .enumerate()
-                        .filter(|(_, (end, _))| {
-                            record_module_name(names, &dotted[..*end]);
-                            project.files_by_name.contains_key(&dotted[..*end])
-                        })
-                        .map(|(index, _)| index + 2)
-                        .max()
-                        .unwrap_or(0);
-                    (objects, module_end)
+                        .collect()
                 })
             });
             owner_uses
@@ -282,46 +313,49 @@ pub(super) fn find_uses(
                     .iter()
                     .filter(|(file, _, parts)| reads_enum(*file, parts))
                     .map(|(file, _, parts)| (*file, intern_all(names, parts)));
-                owner_uses.objects.extend(enums);
+                for object in enums {
+                    owner_uses.extra_mut().objects.insert(object);
+                }
             }
             if let Some(called) = &read.called {
-                owner_uses.add_member_of(names, classes, "", &parts, called);
+                owner_uses.add_member(names, classes.read_from(&dotted, called), called);
             }
-            if read.attributes.is_empty() {
-                continue;
-            }
-            // What follows the last name that a module of the project holds is read from an object.
-            let first_of_object = module_end.max(parts.len() - read.attributes.len());
-            for index in first_of_object..parts.len() {
-                owner_uses.add_member_of(names, classes, "", &parts[..index], &parts[index]);
+            for attribute in &read.attributes[first..] {
+                owner_uses.add_member(
+                    names,
+                    classes.read_from(&dotted[..end], attribute),
+                    attribute,
+                );
+                end += 1 + attribute.len();
             }
         }
 
         for import in &references.imports {
+            if import.name != "*" {
+                continue;
+            }
             let module = project.names[file]
                 .resolve(import.module.as_deref(), import.level)
                 .unwrap_or_default();
             record_module_name(names, &module);
             for &imported in project.files_by_name.get(&module).into_iter().flatten() {
-                let owner_uses = uses.entry(project.code(file, import.owner));
-                if import.name == "*" {
-                    owner_uses.stars.insert(imported);
-                    let found = star_imported_names.get(&imported).unwrap_or_else(|| {
-                        star_imported_names.compute(imported, || {
-                            let found = imported_public_names(project, resolver, imported)
-                                .into_iter()
-                                .map(|(file, name)| (file, names.intern(&name)))
-                                .collect();
-                            Arc::new(found)
-                        })
-                    });
-                    owner_uses.names.extend(found.iter().copied());
-                }
+                let owner_uses = uses.entry(import.owner);
+                owner_uses.extra_mut().stars.insert(imported);
+                let found = star_imported_names.get(&imported).unwrap_or_else(|| {
+                    star_imported_names.compute(imported, || {
+                        let found = imported_public_names(project, resolver, imported)
+                            .into_iter()
+                            .map(|(file, name)| (file, names.intern(&name)))
+                            .collect();
+                        Arc::new(found)
+                    })
+                });
+                owner_uses.names.extend(found.iter().copied());
             }
         }
 
         for owner in &reads.passed_self {
-            uses.entry(project.code(file, *owner)).escaped.insert(file);
+            uses.entry(*owner).extra_mut().escaped.insert(file);
         }
         for (owner, pattern) in &reads.passed_patterns {
             let mut parts = pattern.parts.clone();
@@ -331,24 +365,23 @@ pub(super) fn find_uses(
                 record_context();
                 let matching = (0..project.files.len())
                     .filter(|&module| project.matches_pattern(module, &parts));
-                uses.entry(project.code(file, *owner))
-                    .escaped
-                    .extend(matching);
+                for module in matching {
+                    uses.entry(*owner).extra_mut().escaped.insert(module);
+                }
             }
         }
         for (owner, pattern, name) in &reads.pattern_reads {
             let mut parts = pattern.parts.clone();
             if let Some(first) = project.names[file].resolve(Some(&parts[0]), pattern.level) {
                 parts[0] = first;
-                uses.entry(project.code(file, *owner))
+                uses.entry(*owner)
+                    .extra_mut()
                     .patterns
                     .insert((intern_all(names, &parts), names.intern(name)));
             }
         }
         for (owner, name) in &reads.attributes {
-            uses.entry(project.code(file, *owner))
-                .attributes
-                .insert(names.intern(name));
+            uses.entry(*owner).attributes.insert(names.intern(name));
         }
         for (owner, receiver, name) in &reads.members {
             let (Receiver::Own(class) | Receiver::Super(class)) = *receiver;
@@ -362,13 +395,16 @@ pub(super) fn find_uses(
             {
                 found.extend(classes.own_attributes(project, class, plain));
             }
-            uses.entry(project.code(file, *owner))
-                .add_member(names, found, name);
+            uses.entry(*owner).add_member(names, found, name);
         }
         for (owner, name) in &reads.keys {
-            uses.entry(project.code(file, *owner))
-                .keys
-                .insert(names.intern(name));
+            record_context();
+            if field_names.contains(name.as_str()) {
+                uses.entry(*owner)
+                    .extra_mut()
+                    .keys
+                    .insert(names.intern(name));
+            }
         }
         for read in &reads.whole_reads {
             let mut fields = whole_read_fields(
@@ -407,13 +443,11 @@ pub(super) fn find_uses(
                         },
                     })
             {
-                uses.entry(project.code(file, read.owner))
-                    .definitions
-                    .extend(fields);
+                uses.entry(read.owner).definitions.extend(fields);
             }
         }
         for (owner, index) in &reads.local_reads {
-            uses.entry(project.code(file, *owner))
+            uses.entry(*owner)
                 .definitions
                 .insert(project.first_definition[file] + index);
         }
@@ -424,7 +458,7 @@ pub(super) fn find_uses(
                 .iter()
                 .filter(|definition| definition.class.is_none())
                 .map(|definition| (file, names.intern(&definition.name)));
-            uses.entry(project.code(file, *owner)).names.extend(read);
+            uses.entry(*owner).names.extend(read);
         }
         // An object of a function is read by its name in the module, such as an enum in a function.
         for (owner, index, attributes) in &reads.local_objects {
@@ -433,14 +467,15 @@ pub(super) fn find_uses(
             let mut parts = vec![Name::new(&definition.qualified_name)];
             parts.extend(attributes.iter().cloned());
             if reads_enum(file, &parts) {
-                uses.entry(project.code(file, *owner))
+                uses.entry(*owner)
+                    .extra_mut()
                     .objects
                     .insert((file, intern_all(names, &parts)));
             }
         }
         // The fields that a framework reads whole, found apart from the reads of the file itself.
         let mut whole_reads = WholeReads::default();
-        for &(owner, value) in framework_by_file.get(&file).into_iter().flatten() {
+        for &(owner, value) in framework_reads.get(&file).into_iter().flatten() {
             let fields = whole_read_fields(
                 project,
                 classes,
@@ -452,9 +487,7 @@ pub(super) fn find_uses(
                 true,
             );
             if !fields.is_empty() {
-                uses.entry(project.code(file, owner))
-                    .definitions
-                    .extend(fields);
+                uses.entry(owner).definitions.extend(fields);
             }
         }
         let keys = recorder.map_or_else(|| UnitKeys::from_keys([]), Recorder::take);
@@ -474,23 +507,18 @@ pub(super) fn find_uses(
         })
         .unzip();
     let kept: Vec<FileReads> = kept.into_iter().flatten().collect();
-    let mut uses = AllUses::new(project.files.len() + project.definitions.len());
-    uses.uses.reserve_exact(
-        found
-            .iter()
-            .map(|(file_uses, _)| file_uses.len())
-            .sum::<usize>(),
-    );
     let mut keys = FileKeys::with_capacity(
         found.len(),
         found.iter().map(|(_, file_keys)| file_keys.len()).sum(),
     );
-    for (file_uses, file_keys) in found {
-        for (code, code_uses) in file_uses {
-            uses.insert(code, code_uses);
-        }
-        keys.push(&file_keys);
-    }
+    let files = found
+        .into_iter()
+        .map(|(file_uses, file_keys)| {
+            keys.push(&file_keys);
+            file_uses
+        })
+        .collect();
+    let uses = AllUses::from_files(project, files);
     (uses, keys, kept)
 }
 
@@ -583,6 +611,9 @@ fn whole_read_fields<'a>(
 ) -> Vec<DefinitionId> {
     // The TypedDicts and their fields depend on the classes of the whole project.
     record_context();
+    if typed_dict_names.is_empty() {
+        return Vec::new();
+    }
     // A TypedDict is called by its name, or by a name that it is imported as.
     let (root, _) = value.split_once('.').unwrap_or((value, ""));
     let last = value.rsplit('.').next().unwrap_or(value);
@@ -671,23 +702,19 @@ fn is_inherited_external(
 /// Find the modules of the project that a dotted name, as imported, stands for. A name of a package
 /// stands for its module unless the package binds the name to something else, as
 /// `from .directive import directive` does.
-fn passed_modules<'a>(project: &'a Project, names: &FileNames, parts: &[Name]) -> &'a [usize] {
-    let full = parts.join(".");
-    record_module_name(names, &full);
-    let Some(files) = project.files_by_name.get(&full) else {
+fn passed_modules<'a>(project: &'a Project, names: &FileNames, full: &str) -> &'a [usize] {
+    record_module_name(names, full);
+    let Some(files) = project.files_by_name.get(full) else {
         return &[];
     };
-    let Some((last, package)) = parts.split_last() else {
-        return &[];
-    };
-    let package = package.join(".");
-    record_module_name(names, &package);
-    for &file in project.files_by_name.get(&package).into_iter().flatten() {
+    let (package, last) = full.rsplit_once('.').unwrap_or(("", full));
+    record_module_name(names, package);
+    for &file in project.files_by_name.get(package).into_iter().flatten() {
         record_interface(file);
         let references = &project.facts[file].references;
         let rebound = references
             .bindings
-            .get(last.as_str())
+            .get(last)
             .into_iter()
             .flatten()
             .any(|binding| {
@@ -696,7 +723,7 @@ fn passed_modules<'a>(project: &'a Project, names: &FileNames, parts: &[Name]) -
         let defined = project
             .file_definitions(file)
             .iter()
-            .any(|definition| definition.class.is_none() && definition.name == last.as_str());
+            .any(|definition| definition.class.is_none() && definition.name == last);
         if rebound || defined {
             return &[];
         }
@@ -775,20 +802,8 @@ fn imported_objects(
 }
 
 impl Uses {
-    /// Add a read of a member from a chain of names, such as `name` from `package.module.Class`.
-    ///
-    /// `module` is the module that the chain is written in, or empty for a chain that starts with
-    /// the name of a module.
-    fn add_member_of(
-        &mut self,
-        names: &FileNames,
-        classes: &Classes,
-        module: &str,
-        chain: &[Name],
-        name: &Name,
-    ) {
-        let written = join(module, &chain.join("."));
-        self.add_member(names, classes.read_from(&written, name), name);
+    fn extra_mut(&mut self) -> &mut ExtraUses {
+        self.extra.get_or_insert_default()
     }
 
     /// Add a read of a member: the definitions that it can stand for, or its name if it is not known
@@ -950,5 +965,27 @@ mod tests {
                 assert!(!file_keys[index + 1..].contains(key), "{file_keys:?}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod file_uses_tests {
+    use super::FileUses;
+    use crate::references::Index;
+
+    #[test]
+    fn file_uses_keep_the_module_and_functions_separate() {
+        let mut file = FileUses::new(5);
+        let first = Some(Index::new(0));
+        let last = Some(Index::new(4));
+        file.entry(last).extra_mut().stars.insert(7);
+        file.entry(None).definitions.insert(1);
+        file.entry(first).definitions.insert(2);
+
+        assert!(file.entry(None).definitions.contains(&1));
+        assert!(!file.entry(first).definitions.contains(&1));
+        assert!(file.entry(first).extra.is_none());
+        assert!(file.entry(last).extra.as_ref().unwrap().stars.contains(&7));
+        assert_eq!(file.uses.len(), 3);
     }
 }

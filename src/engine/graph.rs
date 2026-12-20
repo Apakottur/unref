@@ -4,7 +4,6 @@ use std::collections::VecDeque;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::definitions::setter_key;
 use crate::names::{NameId, Names as NameTable};
 use crate::references::Binding;
 use crate::resolver::join;
@@ -110,7 +109,6 @@ pub(super) enum ReadKind {
 /// What the uses of the code followed so far read, so that each is looked up once.
 #[derive(Default)]
 struct Seen {
-    names: FxHashSet<(usize, NameId)>,
     attributes: FxHashSet<NameId>,
     keys: FxHashSet<NameId>,
     objects: FxHashSet<(usize, Box<[NameId]>)>,
@@ -150,6 +148,16 @@ impl<'a> Graph<'a> {
         let mut by_attribute: FxHashMap<NameId, Vec<DefinitionId>> = FxHashMap::default();
         let mut by_key: FxHashMap<NameId, Vec<DefinitionId>> = FxHashMap::default();
         let mut public: FxHashMap<usize, Vec<DefinitionId>> = FxHashMap::default();
+        // Only a few modules are passed on as objects or star imported, and few names are
+        // read through a module pattern. Index just those, even for code not yet reached.
+        let mut escaped = FxHashSet::default();
+        let mut star_imports = FxHashSet::default();
+        let mut patterns = FxHashSet::default();
+        for code in uses.extra() {
+            escaped.extend(code.escaped.iter().copied());
+            star_imports.extend(code.stars.iter().copied());
+            patterns.extend(code.patterns.iter().map(|(_, name)| *name));
+        }
         for (id, file, definition) in project.definitions_by_file() {
             // Only a definition of the module itself is read by its name. A function or class that is a
             // local variable of a function, and a member of a class read in its class body, are read
@@ -158,19 +166,23 @@ impl<'a> Graph<'a> {
                 .references
                 .local_definitions
                 .contains(&(id - project.first_definition[file]));
-            let name = names.intern(&definition.name);
             if !is_local && definition.class.is_none() {
-                by_name.entry((file, name)).or_default().push(id);
+                by_name
+                    .entry((file, names.intern(&definition.name)))
+                    .or_insert_with(|| Vec::with_capacity(1))
+                    .push(id);
             }
             // A field of a TypedDict is read as a key, and only a method or another attribute is read
             // as an attribute of an object.
             if classes.is_field(project, id) {
-                by_key.entry(name).or_default().push(id);
+                by_key
+                    .entry(names.intern(&definition.name))
+                    .or_default()
+                    .push(id);
             } else if definition.class.is_some() {
-                by_attribute.entry(name).or_default().push(id);
-                if definition.is_setter() {
+                for member in definition.member_names() {
                     by_attribute
-                        .entry(names.intern(&setter_key(&definition.name)))
+                        .entry(names.intern(&member))
                         .or_default()
                         .push(id);
                 }
@@ -179,7 +191,8 @@ impl<'a> Graph<'a> {
             // already, or every public name of the module if there is no `__all__`. A method, an
             // attribute, or a function or class that is a local variable of a function is not a name
             // of the module.
-            if !project.facts[file].references.has_all
+            if star_imports.contains(&file)
+                && !project.facts[file].references.has_all
                 && !definition.name.starts_with('_')
                 && definition.class.is_none()
                 && !is_local
@@ -213,13 +226,18 @@ impl<'a> Graph<'a> {
         let mut module_names: FxHashMap<usize, Vec<(NameId, DefinitionId)>> = FxHashMap::default();
         let mut module_level: FxHashMap<NameId, Vec<DefinitionId>> = FxHashMap::default();
         for (&(file, name), ids) in &by_name {
-            let found = module_names.entry(file).or_default();
-            found.extend(ids.iter().map(|&id| (name, id)));
-            module_level.entry(name).or_default().extend(ids);
+            if escaped.contains(&file) {
+                module_names
+                    .entry(file)
+                    .or_default()
+                    .extend(ids.iter().map(|&id| (name, id)));
+            }
+            if patterns.contains(&name) {
+                module_level.entry(name).or_default().extend(ids);
+            }
         }
-        // A module passed on as an object also gives out the names that it imports.
         let resolver = classes.hierarchy.resolver();
-        for file in uses.escaped_modules() {
+        for file in escaped {
             let imported = imported_names(project, resolver, file);
             let found = imported.into_iter().flat_map(|(name, (origin, original))| {
                 // A name that has no number is the name of no definition of a module.
@@ -304,6 +322,7 @@ impl<'a> Graph<'a> {
         roots: impl IntoIterator<Item = DefinitionId>,
     ) -> Vec<bool> {
         self.add(roots, Reason::Root);
+        let mut found = Vec::new();
         while let Some(code) = self.pending.pop_front() {
             let Some(uses) = self.uses.get(code) else {
                 for file in self.imports.get(&code).cloned().unwrap_or_default() {
@@ -312,10 +331,9 @@ impl<'a> Graph<'a> {
                 continue;
             };
             let mut seen = std::mem::take(&mut self.seen);
-            let mut found: Vec<DefinitionId> = Vec::new();
             self.look_up(uses, Some(&mut seen), &mut found);
             self.seen = seen;
-            self.add(found, Reason::Code(code));
+            self.add(found.drain(..), Reason::Code(code));
             for file in self.imports.get(&code).cloned().unwrap_or_default() {
                 self.run_module(file);
             }
@@ -391,9 +409,7 @@ impl<'a> Graph<'a> {
         found: &mut impl Extend<DefinitionId>,
     ) {
         for name in &uses.names {
-            if seen.as_mut().is_none_or(|seen| seen.names.insert(*name)) {
-                found.extend(self.by_name.get(name).into_iter().flatten().copied());
-            }
+            found.extend(self.by_name.get(name).into_iter().flatten().copied());
         }
         for attribute in &uses.attributes {
             if seen
@@ -411,48 +427,50 @@ impl<'a> Graph<'a> {
                 found.extend(loose.get(attribute).into_iter().flatten().copied());
             }
         }
-        for read in &uses.patterns {
-            if seen.as_mut().is_none_or(|seen| {
-                !seen.patterns.contains(read) && seen.patterns.insert(read.clone())
-            }) {
-                found.extend(self.pattern_read(&read.0, read.1));
+        if let Some(extra) = &uses.extra {
+            for read in &extra.patterns {
+                if seen.as_mut().is_none_or(|seen| {
+                    !seen.patterns.contains(read) && seen.patterns.insert(read.clone())
+                }) {
+                    found.extend(self.pattern_read(&read.0, read.1));
+                }
             }
-        }
-        for &module in &uses.escaped {
-            let names = self.module_names.get(&module).into_iter().flatten();
-            match seen.as_mut() {
-                Some(seen) => {
-                    if seen.escaped.insert(module) {
-                        for (name, id) in names {
-                            if seen.attributes.contains(name) {
-                                found.extend([*id]);
+            for &module in &extra.escaped {
+                let names = self.module_names.get(&module).into_iter().flatten();
+                match seen.as_mut() {
+                    Some(seen) => {
+                        if seen.escaped.insert(module) {
+                            for (name, id) in names {
+                                if seen.attributes.contains(name) {
+                                    found.extend([*id]);
+                                }
+                                seen.loose.entry(*name).or_default().push(*id);
                             }
-                            seen.loose.entry(*name).or_default().push(*id);
                         }
                     }
+                    None => found.extend(
+                        names
+                            .filter(|(name, _)| self.seen.attributes.contains(name))
+                            .map(|(_, id)| *id),
+                    ),
                 }
-                None => found.extend(
-                    names
-                        .filter(|(name, _)| self.seen.attributes.contains(name))
-                        .map(|(_, id)| *id),
-                ),
             }
-        }
-        for key in &uses.keys {
-            if seen.as_mut().is_none_or(|seen| seen.keys.insert(*key)) {
-                found.extend(self.by_key.get(key).into_iter().flatten().copied());
+            for key in &extra.keys {
+                if seen.as_mut().is_none_or(|seen| seen.keys.insert(*key)) {
+                    found.extend(self.by_key.get(key).into_iter().flatten().copied());
+                }
             }
-        }
-        for read in &uses.objects {
-            if seen.as_mut().is_none_or(|seen| {
-                !seen.objects.contains(read) && seen.objects.insert(read.clone())
-            }) {
-                found.extend(self.enums_read(read.0, &read.1));
+            for read in &extra.objects {
+                if seen.as_mut().is_none_or(|seen| {
+                    !seen.objects.contains(read) && seen.objects.insert(read.clone())
+                }) {
+                    found.extend(self.enums_read(read.0, &read.1));
+                }
             }
-        }
-        for star in &uses.stars {
-            if seen.as_mut().is_none_or(|seen| seen.stars.insert(*star)) {
-                found.extend(self.public.get(star).into_iter().flatten().copied());
+            for star in &extra.stars {
+                if seen.as_mut().is_none_or(|seen| seen.stars.insert(*star)) {
+                    found.extend(self.public.get(star).into_iter().flatten().copied());
+                }
             }
         }
         found.extend(uses.definitions.iter().copied());
@@ -569,34 +587,37 @@ impl<'a> Graph<'a> {
                 add(ReadKind::Attribute, self.names.text(*attribute));
             }
         }
-        for (parts, name) in &uses.patterns {
-            if self.pattern_read(parts, *name).any(|found| found == id) {
-                add(ReadKind::Pattern, self.names.text(*name));
+        if let Some(extra) = &uses.extra {
+            for (parts, name) in &extra.patterns {
+                if self.pattern_read(parts, *name).any(|found| found == id) {
+                    add(ReadKind::Pattern, self.names.text(*name));
+                }
             }
-        }
-        for module in &uses.escaped {
-            let names = self.module_names.get(module).into_iter().flatten();
-            if names
-                .filter(|(name, _)| self.seen.attributes.contains(name))
-                .any(|(_, found)| *found == id)
-            {
-                add(ReadKind::Module, &self.project.names[*module].name);
+            for module in &extra.escaped {
+                let names = self.module_names.get(module).into_iter().flatten();
+                if names
+                    .filter(|(name, _)| self.seen.attributes.contains(name))
+                    .any(|(_, found)| *found == id)
+                {
+                    add(ReadKind::Module, &self.project.names[*module].name);
+                }
             }
-        }
-        for key in &uses.keys {
-            if holds(self.by_key.get(key)) {
-                add(ReadKind::Key, self.names.text(*key));
+            for key in &extra.keys {
+                if holds(self.by_key.get(key)) {
+                    add(ReadKind::Key, self.names.text(*key));
+                }
             }
-        }
-        for (file, parts) in &uses.objects {
-            if self.enums_read(*file, parts).contains(&id) {
-                let texts: Vec<&str> = parts.iter().map(|&part| self.names.text(part)).collect();
-                add(ReadKind::Object, &texts.join("."));
+            for (file, parts) in &extra.objects {
+                if self.enums_read(*file, parts).contains(&id) {
+                    let texts: Vec<&str> =
+                        parts.iter().map(|&part| self.names.text(part)).collect();
+                    add(ReadKind::Object, &texts.join("."));
+                }
             }
-        }
-        for module in &uses.stars {
-            if holds(self.public.get(module)) {
-                add(ReadKind::Star, &self.project.names[*module].name);
+            for module in &extra.stars {
+                if holds(self.public.get(module)) {
+                    add(ReadKind::Star, &self.project.names[*module].name);
+                }
             }
         }
         if uses.definitions.contains(&id) {

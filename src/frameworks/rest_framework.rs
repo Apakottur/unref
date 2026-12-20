@@ -146,8 +146,7 @@ fn calls_method(context: &Context, method: &Definition, module: usize, name: &st
     context.class_attributes(method, module).any(|attribute| {
         attribute.name == field
             && attribute
-                .call
-                .as_ref()
+                .call()
                 .is_some_and(|call| context.resolves_to(module, call, &SERIALIZER_METHOD_FIELDS))
     })
 }

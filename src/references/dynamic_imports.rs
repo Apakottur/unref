@@ -54,7 +54,7 @@ impl Walker<'_, '_> {
         match self.string_import_call(call) {
             Some(StringImport::Exact(module, level)) => {
                 let binding = Binding {
-                    module: Some(module),
+                    module: Some(module.into()),
                     level,
                     name: None,
                 };

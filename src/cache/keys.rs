@@ -386,8 +386,7 @@ impl<K: std::hash::Hash + Eq, V: Clone> KeyedMemo<K, V> {
     /// Get the answer of a key, and record the keys that it was computed from.
     pub(crate) fn get<Q>(&self, key: &Q) -> Option<V>
     where
-        K: std::borrow::Borrow<Q>,
-        Q: std::hash::Hash + Eq + ?Sized,
+        Q: std::hash::Hash + hashbrown::Equivalent<K> + ?Sized,
     {
         let (value, stored) = self.memo.get(key)?;
         self.replay(stored);

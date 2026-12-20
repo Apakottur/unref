@@ -147,11 +147,10 @@ impl Rules for Sqlalchemy {
         }
         self.mapped_classes
             .contains(&context.dotted_name(module, class))
-            && (definition.annotation.as_ref().is_some_and(|annotation| {
+            && (definition.annotation().is_some_and(|annotation| {
                 SQLALCHEMY_ANNOTATIONS.resolves(context, module, annotation)
             }) || definition
-                .call
-                .as_ref()
+                .call()
                 .is_some_and(|call| SQLALCHEMY_CONSTRUCTS.resolves(context, module, call)))
     }
 }
