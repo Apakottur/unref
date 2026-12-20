@@ -107,6 +107,8 @@ pub(crate) struct Context<'a> {
     /// The name that each file is also imported by from the project root, if it has one.
     root_names: &'a [Option<String>],
     hierarchy: &'a ClassHierarchy,
+    /// How pytest collects each file, shared with the search for fixtures.
+    pytest_files: OnceLock<Vec<pytest::Collection>>,
     /// The fixtures of pytest, which are found once, when a framework first asks for them.
     fixtures: OnceLock<pytest::Fixtures>,
     /// The functions at the top level that return or yield the result of a call, which are found
@@ -247,6 +249,7 @@ impl<'a> FrameworkRules<'a> {
             module_names,
             root_names,
             hierarchy,
+            pytest_files: OnceLock::new(),
             fixtures: OnceLock::new(),
             returning_functions: OnceLock::new(),
         };

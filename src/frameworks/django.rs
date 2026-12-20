@@ -687,15 +687,14 @@ impl Django {
         let name = definition.name.as_str();
         // The class that a string is in, or a subclass of it, has the member.
         let named_in = |classes: &FxHashMap<String, Vec<(usize, String)>>| {
+            let Some(named_classes) = classes.get(name) else {
+                return false;
+            };
             let dotted = context.dotted_name(module, class);
-            classes
-                .get(name)
-                .into_iter()
-                .flatten()
-                .any(|(other, named)| {
-                    (*other == module && named == class)
-                        || context.inherits(*other, named, &[dotted.as_str()])
-                })
+            named_classes.iter().any(|(other, named)| {
+                (*other == module && named == class)
+                    || context.inherits(*other, named, &[dotted.as_str()])
+            })
         };
         match definition.kind {
             Kind::Method => {
@@ -728,7 +727,8 @@ fn uses_member(context: &Context, definition: &Definition, module: usize, class:
                         || context.inherits(module, class, &DJANGO_FORMS)))
                 || (context.calls_end(definition, module, DJANGO_FILTER, &DJANGO_FILTERS)
                     && is_filter_set(context, module, class))
-                || (context.inherits(module, class, &DJANGO_MODELS)
+                || (definition.call().is_some()
+                    && context.inherits(module, class, &DJANGO_MODELS)
                     && is_default_manager(context, definition, module))
         }
         Kind::Method => {
