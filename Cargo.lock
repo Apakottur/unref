@@ -1019,6 +1019,7 @@ dependencies = [
  "clap",
  "encoding_rs",
  "fancy-regex",
+ "hashbrown",
  "ignore",
  "mimalloc",
  "rayon",

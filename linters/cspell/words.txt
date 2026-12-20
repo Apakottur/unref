@@ -61,6 +61,7 @@ getattr
 getattribute
 gitdir
 hasattr
+hashbrown
 httpx
 ignorelist
 inlines
