@@ -5,8 +5,7 @@ use ruff_python_ast::{self as ast, Expr, Parameters, Stmt};
 use ruff_text_size::Ranged;
 
 use crate::definitions::{
-    Definition, Kind, Unwrap, annotation_element_names, annotation_name, annotation_names,
-    decorator_names, dotted_name,
+    Definition, Kind, Unwrap, annotation_name, annotation_names, decorator_names, dotted_name,
 };
 
 use super::scopes::{Scope, ScopeKind, Target};
@@ -33,7 +32,7 @@ impl<'a> Walker<'_, '_> {
             return;
         };
         // The first iterable is read outside the comprehension.
-        self.add_whole_read(&first.iter, None);
+        self.add_whole_read(&first.iter);
         self.visit_expr(&first.iter);
         let (scope, binder) = (self.scope, self.binder);
         let target = self.reads_target(scope);
@@ -49,7 +48,7 @@ impl<'a> Walker<'_, '_> {
             if index > 0 {
                 // A comprehension over a mapping reads its keys in the current scope,
                 // after the earlier iteration targets have been bound.
-                self.add_whole_read(&generator.iter, None);
+                self.add_whole_read(&generator.iter);
                 self.visit_expr(&generator.iter);
             }
             self.visit_expr(&generator.target);
@@ -118,13 +117,7 @@ impl<'a> Walker<'_, '_> {
                 }
                 if let Some(annotation) = parameter.annotation() {
                     annotations.push(annotation);
-                    body_scope
-                        .annotations
-                        .insert(parameter.name().to_string(), annotation_names(annotation));
-                    body_scope.element_annotations.insert(
-                        parameter.name().to_string(),
-                        annotation_element_names(annotation),
-                    );
+                    body_scope.annotate(&parameter.name().id, annotation);
                     if let Some(function) = function {
                         let name = annotation_name(annotation);
                         if !name.is_empty() {

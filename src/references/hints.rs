@@ -335,11 +335,11 @@ impl Walker<'_, '_> {
             && WHOLE_METHODS.contains(&func.attr.as_str())
             && call.arguments.is_empty()
         {
-            self.add_whole_read(&func.value, None);
+            self.add_whole_read(&func.value);
         }
         for keyword in &call.arguments.keywords {
             if keyword.arg.is_none() {
-                self.add_whole_read(&keyword.value, None);
+                self.add_whole_read(&keyword.value);
             }
         }
         // The name of the function is found only for a call that passes such a value, as few do.
@@ -352,66 +352,69 @@ impl Walker<'_, '_> {
                 .map(|keyword| &keyword.value),
         );
         for argument in passed {
-            if self.whole_read_types(argument, true).is_empty()
-                && self.instance_attribute(argument).is_none()
-            {
+            let types = self.value_types(argument, true);
+            let attribute = self.instance_attribute(argument);
+            if types.is_empty() && attribute.is_none() {
                 continue;
             }
             if let Some(reader) = reader.get_or_insert_with(|| reader_name(&call.func)) {
-                self.add_whole_read(argument, Some(reader));
+                self.record_whole_read(types, attribute, Some(reader));
             }
         }
     }
 
-    /// Add a read of a value as a whole, by the types that `whole_read_types` gets for it, or for an
-    /// attribute of the instance, by those of the attribute once its class is walked.
-    pub(super) fn add_whole_read(&mut self, value: &Expr, reader: Option<&str>) {
+    /// Add a read of a value as a whole by a loop, a mapping method or `**`.
+    pub(super) fn add_whole_read(&mut self, value: &Expr) {
         if self.symbols_only {
             return;
         }
-        let local_import = reader
-            .and_then(|reader| self.local_import(reader.split('.').next().unwrap_or(reader)))
-            .cloned();
-        let read = WholeRead {
-            owner: self.owner,
-            value: String::new(),
-            reader: reader.map(str::to_string),
-            key: None,
-            local_import,
-        };
         if let Expr::Subscript(subscript) = value
             && let Expr::StringLiteral(key) = &*subscript.slice
         {
-            for value in self.value_types(&subscript.value) {
+            for value in self.value_types(&subscript.value, false) {
                 self.references.whole_reads.insert(WholeRead {
+                    owner: self.owner,
                     value,
                     key: Some(key.value.to_str().to_string()),
-                    ..read.clone()
+                    reader: None,
+                    local_import: None,
                 });
             }
             return;
         }
-        if let Some((class, attribute)) = self.instance_attribute(value) {
-            self.scopes[class]
-                .attribute_reads
-                .push((attribute, read.clone()));
-        }
-        for value in self.whole_read_types(value, reader.is_some()) {
-            self.references.whole_reads.insert(WholeRead {
-                value,
-                ..read.clone()
-            });
-        }
+        self.record_whole_read(
+            self.value_types(value, false),
+            self.instance_attribute(value),
+            None,
+        );
     }
 
-    /// Get the types of a value that is read whole, as `value_types` gets them, and for a container
-    /// passed to a function, such as one that serializes it, the types of its elements.
-    fn whole_read_types(&self, value: &Expr, passed: bool) -> Vec<String> {
-        let mut types = self.value_types(value);
-        if passed && let Expr::Name(name) = value {
-            types.extend(self.variable_element_annotations(name.id.as_str()));
+    /// Record the types already found for a whole read. An instance attribute gets its types
+    /// once the class has been walked.
+    fn record_whole_read(
+        &mut self,
+        types: Vec<String>,
+        attribute: Option<(usize, String)>,
+        reader: Option<&str>,
+    ) {
+        let local_import = reader
+            .and_then(|reader| self.local_import(reader.split('.').next().unwrap_or(reader)))
+            .cloned();
+        let read = |value| WholeRead {
+            owner: self.owner,
+            value,
+            reader: reader.map(str::to_string),
+            key: None,
+            local_import: local_import.clone(),
+        };
+        if let Some((class, attribute)) = attribute {
+            self.scopes[class]
+                .attribute_reads
+                .push((attribute, read(String::new())));
         }
-        types
+        for value in types {
+            self.references.whole_reads.insert(read(value));
+        }
     }
 
     /// Add a value that the function the walker is in returns or yields, if it is the result of a call.
@@ -448,10 +451,16 @@ impl Walker<'_, '_> {
 
     /// Get the dotted names of what a value is the result of calling, as `value_calls` gets them, or of
     /// the classes that a variable or parameter that it is is annotated with, as they are written.
-    pub(super) fn value_types(&self, value: &Expr) -> Vec<String> {
+    /// Passing a container to a function can also read its elements.
+    pub(super) fn value_types(&self, value: &Expr, passed: bool) -> Vec<String> {
         let mut types = self.value_calls(value);
-        if let Expr::Name(name) = value {
-            types.extend(self.variable_annotations(name.id.as_str()));
+        if let Expr::Name(name) = value
+            && let Some(annotation) = self.variable_annotation(name.id.as_str())
+        {
+            types.extend_from_slice(&annotation.types);
+            if passed {
+                types.extend_from_slice(&annotation.elements);
+            }
         }
         types
     }

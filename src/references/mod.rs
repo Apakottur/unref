@@ -173,7 +173,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
             }
             Stmt::For(loop_) => {
                 // A loop over a mapping reads its keys.
-                self.add_whole_read(&loop_.iter, None);
+                self.add_whole_read(&loop_.iter);
                 walk_stmt(self, stmt);
             }
             Stmt::Return(ast::StmtReturn {
@@ -269,7 +269,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
             Expr::Dict(dict) => {
                 // `{**value}` reads every key of the value.
                 for item in dict.iter().filter(|item| item.key.is_none()) {
-                    self.add_whole_read(&item.value, None);
+                    self.add_whole_read(&item.value);
                 }
                 for item in dict {
                     if let Some(key) = &item.key {
