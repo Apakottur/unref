@@ -128,14 +128,14 @@ struct Same {
 /// Compare a file that was parsed again with what the row of the cache kept of it.
 fn same_as_kept(store: &Store, row: &FileRow, facts: &FileFacts) -> Same {
     let record = |record: Record| match record {
-        Record::Stored { offset, length } => store.record_alone(offset, length),
+        Record::Stored { offset, length } => Some((offset, length)),
         Record::Pending(_) => None,
     };
     let interface = record(row.records[0])
-        .and_then(|bytes| decode_facts(&bytes))
+        .and_then(|(offset, length)| store.record(offset, length, decode_facts))
         .is_some_and(|kept| same_interface(&kept, facts));
     let reads = record(row.records[1])
-        .and_then(|bytes| decode_reads(&bytes))
+        .and_then(|(offset, length)| store.record(offset, length, decode_reads))
         .is_some_and(|kept| same_reads(&kept, &facts.reads));
     Same { reads, interface }
 }
@@ -419,7 +419,7 @@ pub(super) fn run(
                         else {
                             return None;
                         };
-                        decode_facts(store.record(offset, length)?)
+                        store.record(offset, length, decode_facts)
                     });
                     if let Some(facts) = loaded {
                         *parsed = Some((Ok(facts), Same::default()));
@@ -601,7 +601,7 @@ fn stored_external_records(store: Option<&Store>) -> FxHashMap<PathBuf, (FileSta
             let Record::Stored { offset, length } = row.record else {
                 return None;
             };
-            let bytes = store.record(offset, length)?.to_vec();
+            let bytes = store.record(offset, length, |bytes| Some(bytes.to_vec()))?;
             Some((
                 PathBuf::from(&row.path),
                 ((row.size, row.mtime_ns, row.identity), bytes),
@@ -808,7 +808,7 @@ fn positions_only(
         let Record::Stored { offset, length } = old_row.records[0] else {
             return None;
         };
-        let old = decode_facts(&store.record_alone(offset, length)?)?;
+        let old = store.record(offset, length, decode_facts)?;
         if has_comments(&old) || ranks(&old.positions) != ranks(&facts.positions) {
             return None;
         }
@@ -1135,7 +1135,7 @@ impl Session<'_> {
                 let Record::Stored { offset, length } = row.records[2] else {
                     return None;
                 };
-                let stored: StoredUses = decode_whole(store.record(offset, length)?)?;
+                let stored: StoredUses = store.record(offset, length, decode_whole)?;
                 // The imports that `import_siblings` makes relative depend on the project context.
                 if (stored.siblings || self.siblings.contains(&file)) && changes.context {
                     return None;
@@ -1154,9 +1154,7 @@ impl Session<'_> {
             .map(|file| {
                 let row = &index.files[row_of[file].expect("a loaded file has a row")];
                 let reads = match row.records[1] {
-                    Record::Stored { offset, length } => {
-                        store.record(offset, length).and_then(decode_reads)
-                    }
+                    Record::Stored { offset, length } => store.record(offset, length, decode_reads),
                     Record::Pending(_) => None,
                 };
                 // Reads that cannot be read from the cache are read from the file again.
@@ -2026,7 +2024,9 @@ mod tests {
                     let Record::Stored { offset, length } = *record else {
                         panic!("a record of a written cache is stored")
                     };
-                    store.record(offset, length).unwrap().to_vec()
+                    store
+                        .record(offset, length, |bytes| Some(bytes.to_vec()))
+                        .unwrap()
                 })
                 .collect();
             assert_eq!(kept[0], encode_facts(&facts), "{}", row.path);

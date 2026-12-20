@@ -27,7 +27,7 @@ use std::fs;
 use std::hash::Hasher as _;
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use rayon::prelude::*;
@@ -258,11 +258,12 @@ pub(crate) fn encode<T: Serialize + ?Sized>(value: &T) -> Vec<u8> {
 pub(crate) struct Store {
     index: Index,
     data_id: u64,
-    data_path: PathBuf,
+    /// Keep the file whose identifier we checked, even if another writer replaces it.
+    data: fs::File,
+    #[cfg(not(unix))]
+    cursor: std::sync::Mutex<()>,
     /// The length of `data` when it was opened. The records that `index` refers to are in it.
     data_length: u64,
-    /// `data`, once read, or None if it could not be read again as it was.
-    data: OnceLock<Option<Vec<u8>>>,
     index_stamp: Stamp,
 }
 
@@ -317,8 +318,7 @@ impl Store {
         if read != body.len() || index.header != *header {
             return None;
         }
-        let data_path = directory.join("data");
-        let mut file = fs::File::open(&data_path).ok()?;
+        let mut file = fs::File::open(directory.join("data")).ok()?;
         let mut first = [0; DATA_HEADER];
         file.read_exact(&mut first).ok()?;
         if data_identifier(&first)? != data_id {
@@ -328,9 +328,10 @@ impl Store {
         Some(Store {
             index,
             data_id,
-            data_path,
+            data: file,
+            #[cfg(not(unix))]
+            cursor: std::sync::Mutex::new(()),
             data_length,
-            data: OnceLock::new(),
             index_stamp,
         })
     }
@@ -339,49 +340,39 @@ impl Store {
         &self.index
     }
 
-    /// The whole of `data`, read when first asked for, if it is still the one that was opened.
-    fn data(&self) -> Option<&[u8]> {
-        self.data
-            .get_or_init(|| {
-                let data = fs::read(&self.data_path).ok()?;
-                (data_identifier(&data)? == self.data_id).then_some(data)
-            })
-            .as_deref()
-    }
-
-    /// The bytes of a record, or `None` if they run past the end of `data` or do not match their hash.
-    pub(crate) fn record(&self, offset: u64, length: u32) -> Option<&[u8]> {
-        let start = usize::try_from(offset).ok()?;
-        if start < DATA_HEADER {
-            return None;
-        }
-        checked(
-            self.data()?
-                .get(start..start.checked_add(length as usize)?)?,
-        )
-    }
-
-    /// The bytes of one record, read from disk on their own if `data` was not read whole yet.
-    pub(crate) fn record_alone(&self, offset: u64, length: u32) -> Option<Vec<u8>> {
-        if let Some(Some(_)) = self.data.get() {
-            return self.record(offset, length).map(<[u8]>::to_vec);
-        }
+    /// Read just this record, including its checksum. The data file also contains obsolete records
+    /// and can be larger than all the live records together.
+    fn read_record(&self, offset: u64, length: u32) -> Option<Vec<u8>> {
         let end = offset.checked_add(u64::from(length))?;
-        if offset < DATA_HEADER as u64 || end > self.data_length {
+        if offset < DATA_HEADER as u64 || end > self.data_length || (length as usize) < CHECK {
             return None;
         }
-        let mut file = fs::File::open(&self.data_path).ok()?;
-        let mut first = [0; DATA_HEADER];
-        file.read_exact(&mut first).ok()?;
-        if data_identifier(&first)? != self.data_id {
-            return None;
-        }
-        file.seek(SeekFrom::Start(offset)).ok()?;
         let mut bytes = vec![0; length as usize];
-        file.read_exact(&mut bytes).ok()?;
-        checked(&bytes)?;
-        bytes.drain(..CHECK);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileExt as _;
+            self.data.read_exact_at(&mut bytes, offset).ok()?;
+        }
+        #[cfg(not(unix))]
+        {
+            // Seek and read share a cursor, so keep them together across workers.
+            let _guard = crate::sync::lock(&self.cursor);
+            let mut file = &self.data;
+            file.seek(SeekFrom::Start(offset)).ok()?;
+            file.read_exact(&mut bytes).ok()?;
+        }
         Some(bytes)
+    }
+
+    /// Check the hash before decoding, then release the record's buffer.
+    pub(crate) fn record<T>(
+        &self,
+        offset: u64,
+        length: u32,
+        decode: impl FnOnce(&[u8]) -> Option<T>,
+    ) -> Option<T> {
+        let bytes = self.read_record(offset, length)?;
+        decode(checked(&bytes)?)
     }
 
     /// Write `index` under `root`, appending `new_records` to `data` for the records that are `Pending`.
@@ -564,8 +555,11 @@ impl<'a> Writing<'a> {
                     let offset = if let Some(&moved) = self.moved.get(&(offset, length)) {
                         moved
                     } else {
-                        let content = self.stored(offset, length)?;
-                        self.file.write_all(content)?;
+                        let content = self
+                            .began
+                            .and_then(|store| store.read_record(offset, length))
+                            .ok_or_else(|| io::Error::other("a record is not in data"))?;
+                        self.file.write_all(&content)?;
                         self.moved.insert((offset, length), self.end);
                         self.end += u64::from(length);
                         self.end - u64::from(length)
@@ -580,22 +574,6 @@ impl<'a> Writing<'a> {
             };
         }
         Ok(())
-    }
-
-    /// The bytes of a record of the old `data`, with its hash, to copy.
-    fn stored(&self, offset: u64, length: u32) -> io::Result<&'a [u8]> {
-        let old = self
-            .began
-            .map_or(Some(&[][..]), Store::data)
-            .ok_or_else(|| io::Error::other("data cannot be read again"))?;
-        let start = usize::try_from(offset).map_err(io::Error::other)?;
-        let end = start
-            .checked_add(length as usize)
-            .ok_or_else(|| io::Error::other("a record runs past the end of memory"))?;
-        (start >= DATA_HEADER)
-            .then(|| old.get(start..end))
-            .flatten()
-            .ok_or_else(|| io::Error::other("a record is not in data"))
     }
 
     /// Write the index, whose records must all be stored, and end the write.
@@ -833,9 +811,8 @@ mod tests {
                 Record::Stored { offset, length } => store
                     .store()
                     .unwrap()
-                    .record(offset, length)
-                    .unwrap()
-                    .to_vec(),
+                    .record(offset, length, |bytes| Some(bytes.to_vec()))
+                    .unwrap(),
                 Record::Pending(_) => panic!("pending record in a stored index"),
             })
             .collect()
@@ -1178,8 +1155,7 @@ mod tests {
                     let Record::Stored { offset, length } = **record else {
                         return false;
                     };
-                    store.record(offset, length).is_none()
-                        && store.record_alone(offset, length).is_none()
+                    store.record(offset, length, |_| Some(())).is_none()
                 })
                 .count();
             assert_eq!(changed, 1, "byte {at}");
