@@ -72,3 +72,29 @@ def test_unavailable_cache(tmp_path: Path) -> None:
     (tmp_path / "example.py").write_text("def unused(): pass\n")
     (tmp_path / ".cache").touch()
     assert run(cwd=tmp_path, args=_CACHE) == run(cwd=tmp_path)
+
+
+def test_cache_dir_in_pyproject(tmp_path: Path) -> None:
+    """Resolve the configured path from the project root and a CLI override from the working directory."""
+    write_config(tmp_path, '[tool.unref]\ncache-dir = "configured"\n', "pyproject.toml")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "example.py").write_text("def unused(): pass\n")
+
+    result = run(cwd=src, args=_CACHE)
+    assert "unused-function 'unused'" in result.stdout
+    assert (src / ".cache").is_dir()
+    assert not (tmp_path / "configured").exists()
+
+    assert run(cwd=src) == result
+    assert (tmp_path / "configured").is_dir()
+
+
+def test_cache_dir_with_explicit_config(tmp_path: Path) -> None:
+    """Paths in a file given with --config are relative to the working directory."""
+    config = write_config(tmp_path, 'cache-dir = "configured"\n')
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "example.py").write_text("def unused(): pass\n")
+    assert "unused-function 'unused'" in run(cwd=src, config=config).stdout
+    assert (src / "configured").is_dir()

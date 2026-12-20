@@ -119,6 +119,7 @@ _OVERRIDE_WRONG_TYPE = "Option '{option}' in an override in the configuration fi
             "strict-entry-points = false\nextra-entry-points = []",
             "Option 'extra-entry-points' in the configuration file {config} needs 'strict-entry-points = true'",
         ),
+        _invalid("cache-dir-bool", "cache-dir = true", _WRONG_TYPE.format(option="cache-dir", expected="a string")),
         _invalid("python-list", 'python = [".venv"]', _WRONG_TYPE.format(option="python", expected="a string")),
         _invalid(
             "dummy-variable-rgx-list",

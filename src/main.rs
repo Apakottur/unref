@@ -60,7 +60,7 @@ struct Cli {
     #[arg(long)]
     config: Option<PathBuf>,
 
-    /// Cache the definitions and references of each Python file in this directory.
+    /// Directory where unref stores its cache.
     #[arg(long)]
     cache_dir: Option<PathBuf>,
 
@@ -228,9 +228,9 @@ fn main() -> ExitCode {
     };
 
     options.python = environment;
+    options.cache_dir = cli.cache_dir.or(options.cache_dir);
     let mut timings = Timings::new(cli.timings);
-    let findings =
-        pool.install(|| find_unused(&options, &paths, cli.cache_dir.as_deref(), &mut timings));
+    let findings = pool.install(|| find_unused(&options, &paths, &mut timings));
 
     let output_format = cli.output_format.unwrap_or(options.output_format);
     let show_transitive = flag(
