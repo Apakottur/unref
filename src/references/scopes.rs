@@ -6,7 +6,8 @@ use ruff_python_ast::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
-    Binding, Bindings, ImportedRead, Index, ModulePattern, Owner, Read, Receiver, Walker, WholeRead,
+    Binding, Bindings, ImportedRead, Index, ModulePattern, NAME_GAP, Owner, Read, Receiver, Walker,
+    WholeRead,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -416,8 +417,23 @@ impl Walker<'_, '_> {
             Target::Scope(scope) => self.scopes[scope].reads.extend(passed),
             // One at a time, as `extend` would make room for the repeated reads too.
             Target::Module => {
+                // A plain name can only reach a definition of this module. Drop builtins and
+                // the extra reads of imports with no fallback definition before storing them.
+                // Attributes and patterns still need the other modules of the project.
+                let names: FxHashSet<&str> = self
+                    .definitions
+                    .iter()
+                    .filter(|definition| definition.class.is_none())
+                    .map(|definition| definition.name.as_str())
+                    .collect();
                 for read in passed {
-                    self.references.reads.insert(read);
+                    if !read.attributes.is_empty()
+                        || read.called.is_some()
+                        || names.contains(read.root.as_str())
+                        || read.root.contains(NAME_GAP)
+                    {
+                        self.references.reads.insert(read);
+                    }
                 }
             }
         }

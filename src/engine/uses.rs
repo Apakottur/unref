@@ -73,12 +73,9 @@ impl AllUses {
         self.uses.push(uses);
     }
 
-    /// Get the modules that any code passes on as objects.
-    pub(super) fn escaped_modules(&self) -> FxHashSet<usize> {
-        self.uses
-            .iter()
-            .flat_map(|uses| uses.escaped.iter().copied())
-            .collect()
+    /// The uses of every code that uses something.
+    pub(super) fn iter(&self) -> impl Iterator<Item = &Uses> {
+        self.uses.iter()
     }
 
     /// Get the uses of a code, or None if it uses nothing.
@@ -168,38 +165,60 @@ pub(super) fn find_uses(
         for read in &reads.reads {
             let owner_uses = uses.entry(project.code(file, read.owner));
             owner_uses.names.insert((file, read.root.clone()));
-            let mut parts = vec![read.root.clone()];
-            parts.extend(read.attributes.iter().cloned());
-            // Each attribute, and the one read from the result of the call, is read from the chain
-            // before it.
-            for (index, attribute) in read.attributes.iter().chain(&read.called).enumerate() {
-                owner_uses.add_member_of(classes, module, &parts[..=index], attribute);
+            // A plain name needs no chain unless it can read an enum.
+            if read.reads_object && enum_names.contains_key(&file) {
+                let parts: Vec<_> = std::iter::once(&read.root)
+                    .chain(&read.attributes)
+                    .cloned()
+                    .collect();
+                if reads_enum(file, &parts) {
+                    owner_uses.objects.insert((file, parts));
+                }
             }
-            if read.reads_object && reads_enum(file, &parts) {
-                owner_uses.objects.insert((file, parts));
+            // Each attribute, and the one read from the result of the call, is read from the
+            // chain before it.
+            if !read.attributes.is_empty() || read.called.is_some() {
+                let mut written = join(module, &read.root);
+                for attribute in &read.attributes {
+                    owner_uses.add_member(classes.read_from(&written, attribute), attribute);
+                    written.push('.');
+                    written.push_str(attribute);
+                }
+                if let Some(called) = &read.called {
+                    owner_uses.add_member(classes.read_from(&written, called), called);
+                }
             }
         }
 
         for read in &reads.imported_reads {
             let owner_uses = uses.entry(project.code(file, read.owner));
-            let Some(imported) = imported_name(&project.names[file], &read.binding) else {
+            let Some(mut dotted) = imported_name(&project.names[file], &read.binding) else {
                 owner_uses
                     .attributes
                     .extend(read.attributes.iter().chain(&read.called).cloned());
                 continue;
             };
-            let mut parts: Vec<Name> = imported.split('.').map(Name::new).collect();
-            parts.extend(read.attributes.iter().cloned());
+            // What follows the last name that a module of the project holds is read from an object.
+            let mut first = 0;
+            let mut end = dotted.len();
+            for (index, attribute) in read.attributes.iter().enumerate() {
+                let module = project.files_by_name.contains_key(&dotted);
+                dotted.push('.');
+                dotted.push_str(attribute);
+                if module {
+                    first = index + 1;
+                    end = dotted.len();
+                }
+            }
             // A module of the project read as an object, other than to read a name from it.
             if read.passed {
                 owner_uses
                     .escaped
-                    .extend(passed_modules(project, &parts).iter().copied());
+                    .extend(passed_modules(project, &dotted).iter().copied());
             }
             // The import alone does not use the name: a read of it does, in each module that it is
             // imported through.
             // Many files read the same imported names, so what each stands for is found once.
-            let dotted = parts.join(".");
             let objects = imported_cache.get(dotted.as_str()).unwrap_or_else(|| {
                 let objects: Objects = imported_objects(project, resolver, &dotted)
                     .into_iter()
@@ -219,40 +238,30 @@ pub(super) fn find_uses(
                 owner_uses.objects.extend(enums.cloned());
             }
             if let Some(called) = &read.called {
-                owner_uses.add_member_of(classes, "", &parts, called);
+                owner_uses.add_member(classes.read_from(&dotted, called), called);
             }
-            if read.attributes.is_empty() {
-                continue;
-            }
-            // What follows the last name that a module of the project holds is read from an object.
-            let first_of_object = dotted
-                .match_indices('.')
-                .enumerate()
-                .filter(|(_, (end, _))| project.files_by_name.contains_key(&dotted[..*end]))
-                .map(|(index, _)| index + 2)
-                .chain([parts.len() - read.attributes.len()])
-                .max()
-                .unwrap_or(0);
-            for index in first_of_object..parts.len() {
-                owner_uses.add_member_of(classes, "", &parts[..index], &parts[index]);
+            for attribute in &read.attributes[first..] {
+                owner_uses.add_member(classes.read_from(&dotted[..end], attribute), attribute);
+                end += 1 + attribute.len();
             }
         }
 
         for import in &references.imports {
+            if import.name != "*" {
+                continue;
+            }
             let module = project.names[file]
                 .resolve(import.module.as_deref(), import.level)
                 .unwrap_or_default();
             for &imported in project.files_by_name.get(&module).into_iter().flatten() {
                 let owner_uses = uses.entry(project.code(file, import.owner));
-                if import.name == "*" {
-                    owner_uses.stars.insert(imported);
-                    let names = star_imported_names.get(&imported).unwrap_or_else(|| {
-                        let names = Arc::new(imported_public_names(project, resolver, imported));
-                        star_imported_names.insert(imported, names.clone());
-                        names
-                    });
-                    owner_uses.names.extend(names.iter().cloned());
-                }
+                owner_uses.stars.insert(imported);
+                let names = star_imported_names.get(&imported).unwrap_or_else(|| {
+                    let names = Arc::new(imported_public_names(project, resolver, imported));
+                    star_imported_names.insert(imported, names.clone());
+                    names
+                });
+                owner_uses.names.extend(names.iter().cloned());
             }
         }
 
@@ -578,20 +587,16 @@ fn is_inherited_external(
 /// Find the modules of the project that a dotted name, as imported, stands for. A name of a package
 /// stands for its module unless the package binds the name to something else, as
 /// `from .directive import directive` does.
-fn passed_modules<'a>(project: &'a Project, parts: &[Name]) -> &'a [usize] {
-    let full = parts.join(".");
-    let Some(files) = project.files_by_name.get(&full) else {
+fn passed_modules<'a>(project: &'a Project, full: &str) -> &'a [usize] {
+    let Some(files) = project.files_by_name.get(full) else {
         return &[];
     };
-    let Some((last, package)) = parts.split_last() else {
-        return &[];
-    };
-    let package = package.join(".");
-    for &file in project.files_by_name.get(&package).into_iter().flatten() {
+    let (package, last) = full.rsplit_once('.').unwrap_or(("", full));
+    for &file in project.files_by_name.get(package).into_iter().flatten() {
         let references = &project.facts[file].references;
         let rebound = references
             .bindings
-            .get(last.as_str())
+            .get(last)
             .into_iter()
             .flatten()
             .any(|binding| {
@@ -600,7 +605,7 @@ fn passed_modules<'a>(project: &'a Project, parts: &[Name]) -> &'a [usize] {
         let defined = project
             .file_definitions(file)
             .iter()
-            .any(|definition| definition.class.is_none() && definition.name == last.as_str());
+            .any(|definition| definition.class.is_none() && definition.name == last);
         if rebound || defined {
             return &[];
         }
@@ -677,15 +682,6 @@ fn imported_objects(
 }
 
 impl Uses {
-    /// Add a read of a member from a chain of names, such as `name` from `package.module.Class`.
-    ///
-    /// `module` is the module that the chain is written in, or empty for a chain that starts with
-    /// the name of a module.
-    fn add_member_of(&mut self, classes: &Classes, module: &str, chain: &[Name], name: &Name) {
-        let written = join(module, &chain.join("."));
-        self.add_member(classes.read_from(&written, name), name);
-    }
-
     /// Add a read of a member: the definitions that it can stand for, or its name if it is not known
     /// what it is read from.
     fn add_member(&mut self, found: Option<Vec<DefinitionId>>, name: &Name) {
