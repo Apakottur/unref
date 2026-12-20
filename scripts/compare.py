@@ -5,7 +5,9 @@ instructions, memory and time that they take, as Ruff does for ty.
 
 Run with `uv run scripts/compare.py compare BASE HEAD`. It clones the latest commit of each project, runs both
 binaries on it with its own configuration, if any, and prints a Markdown report of what HEAD changes. The CI writes
-this report in the description of each PR. The script fails when HEAD goes over a limit.
+this report in the description of each PR. The script fails when HEAD goes over a limit. The limits apply to
+checks with caching disabled. For Sentry and Odoo, also measure cache runs and check them against HEAD without
+caching, including after a function is renamed.
 
 - `--report FILE` also writes the report to a file.
 - `--project NAME` compares on that project only, and can be given more than once.
@@ -92,16 +94,17 @@ _PASSED, _FAILED, _WARNED, _IMPROVED, _SKIPPED = "✅", "❌", "⚠️", "🚀",
 # The exit code of unref when it fails, rather than finding unused code or not.
 _ERROR = 2
 
-# Runs a command and writes its peak memory, in KiB, to a file descriptor. The memory that the system reports for a
+# Runs a command and writes its peak memory in KiB and elapsed seconds to a file descriptor. The memory that the system reports for a
 # process is never less than the peak memory of the process that started it, so this script, which holds the output
 # of many runs, cannot measure a run itself. Python without its site packages holds about 5 MiB.
 _MEMORY_HELPER = """
-import os, sys
+import os, sys, time
+start = time.perf_counter()
 pid = os.fork()
 if pid == 0:
     os.execv(sys.argv[2], sys.argv[2:])
 _, status, usage = os.wait4(pid, 0)
-os.write(int(sys.argv[1]), str(usage.ru_maxrss).encode())
+os.write(int(sys.argv[1]), f"{usage.ru_maxrss} {time.perf_counter() - start}".encode())
 sys.exit(os.waitstatus_to_exitcode(status))
 """
 
@@ -189,16 +192,13 @@ def _clone(name: str, directory: Path, commit: str | None = None) -> str | None:
 
 @functools.cache
 def _no_cache(binary: Path) -> tuple[str, ...]:
-    """
-    The option that turns off the cache of a binary, so that every run is cold, or none for a binary from before
-    the cache, such as one of main.
-    """
+    """Disable caching for the comparison of the analysis itself, if the binary supports caching."""
     result = shpyx.run([str(binary), "--help"], verify_return_code=False)
     return ("--no-cache",) if "--no-cache" in result.stdout else ()
 
 
-def _check(binary: Path, project: Path) -> tuple[shpyx.ShellCmdResult, float]:
-    """Run a binary on a project with a single thread, and return the result and its peak memory in MiB."""
+def _check(binary: Path, project: Path, *options: str) -> tuple[shpyx.ShellCmdResult, float, float]:
+    """Run a binary on a project with a single thread, and return its output, peak memory in MiB and elapsed seconds."""
     read, write = os.pipe()
     try:
         command = [
@@ -209,13 +209,14 @@ def _check(binary: Path, project: Path) -> tuple[shpyx.ShellCmdResult, float]:
             _MEMORY_HELPER,
             str(write),
             str(binary),
-            *_no_cache(binary),
+            *options,
             "--jobs",
             "1",
         ]
         result = shpyx.run(command, exec_dir=project, pass_fds=[write], verify_return_code=False)
         os.close(write)
-        return result, int(os.read(read, 32)) / 1024
+        peak, elapsed = os.read(read, 64).split()
+        return result, int(peak) / 1024, float(elapsed)
     finally:
         os.close(read)
 
@@ -239,9 +240,9 @@ def _instructions(binary: Path, project: Path) -> int | None:
 
 def _measure(binary: Path, project: Path, *, count_instructions: bool, counted: int | None = None) -> _Run:
     """Run a binary on a project, and count its instructions unless they are already counted."""
-    checks = [_check(binary, project) for _ in range(_MEMORY_RUNS)]
+    checks = [_check(binary, project, *_no_cache(binary)) for _ in range(_MEMORY_RUNS)]
     # Each run is printed, and not only their median, to tell a run that is off from a change of the memory.
-    runs = ", ".join(f"{memory:.1f}" for _, memory in checks)
+    runs = ", ".join(f"{memory:.1f}" for _, memory, _ in checks)
     print(f"Peak memory of {binary} on {project.name}: {runs} MiB")
     result = checks[0][0]
     if result.return_code == _ERROR:
@@ -250,9 +251,52 @@ def _measure(binary: Path, project: Path, *, count_instructions: bool, counted: 
         counted = _instructions(binary, project)
     return _Run(
         set(result.stdout.splitlines()),
-        memory=statistics.median(memory for _, memory in checks),
+        memory=statistics.median(memory for _, memory, _ in checks),
         instructions=counted,
     )
+
+
+def _cache_rows(binary: Path, project: Path) -> list[str]:
+    """Measure HEAD on the same project with and without a cache, outside the parallel comparisons."""
+    samples: dict[str, list[tuple[float, float]]] = {mode: [] for mode in ("disabled", "cold", "unchanged", "partial")}
+    with tempfile.TemporaryDirectory() as directory:
+        # Pass one extra file explicitly so the edit never changes a clone kept by --cache.
+        probe = Path(directory) / "cache_probe.py"
+        paths = ("--show-transitive", str(project), str(probe))
+
+        def write_probe(name: str) -> None:
+            probe.write_text(f"def {name}(): pass\n")
+            # Use distinct stamps from before the two-second window the cache distrusts.
+            stamp = 1_000_000_000 + len(name)
+            os.utime(probe, (stamp, stamp))
+
+        def measure(mode: str, *options: str) -> tuple[int, str, str]:
+            result, memory, elapsed = _check(binary, project, *options, *paths)
+            samples[mode].append((elapsed, memory))
+            if result.return_code not in (0, 1):
+                raise RuntimeError(f"{project.name} {mode} failed: {result.stderr}")
+            warnings, _, timings = result.stderr.partition("cache: ")
+            if mode != "disabled" and not timings.startswith(f"{mode}\n"):
+                raise RuntimeError(f"Expected {mode} on {project.name}, got {result.stderr}")
+            return result.return_code, result.stdout, warnings
+
+        for index in range(_MEMORY_RUNS):
+            write_probe("before")
+            expected = measure("disabled", "--no-cache")
+            options = ("--cache-dir", str(Path(directory) / str(index)), "--timings")
+            for mode in ("cold", "unchanged", "partial"):
+                if mode == "partial":
+                    write_probe("after_rename")
+                    expected = measure("disabled", "--no-cache")
+                if measure(mode, *options) != expected:
+                    raise RuntimeError(f"Cached output differs from --no-cache on {project.name} ({mode})")
+
+    rows = []
+    for mode, runs in samples.items():
+        elapsed = statistics.median(seconds for seconds, _ in runs)
+        peak = statistics.median(memory for _, memory in runs)
+        rows.append(f"| {project.name} | {mode} | {elapsed * 1000:,.0f} ms | {peak:,.1f} MiB |")
+    return rows
 
 
 def _timed(command: list[str], cwd: Path) -> float:
@@ -479,6 +523,7 @@ def _report(
     projects: list[_Project],
     times: list[_Time],
     failed_clones: list[str],
+    cache_rows: list[str],
     *,
     count_instructions: bool,
 ) -> tuple[str, bool]:
@@ -496,11 +541,24 @@ def _report(
             ]
         ),
     ]
+    summary.append("Performance limits apply to runs with the cache disabled.")
     if failed_clones:
         summary.append(f"Not cloned: {', '.join(failed_clones)}.")
     parts = ["## Comparison with main", _section("Summary", summary, opened=True)]
     if projects:
         parts.append(_section(f"Projects ({len(projects)})", [_table(projects)], opened=False))
+    if cache_rows:
+        table = "\n".join(["| Project | Cache | Time | Peak memory |", "| --- | --- | ---: | ---: |", *cache_rows])
+        parts.append(
+            _section(
+                "Cache performance on HEAD",
+                [
+                    "Single-thread medians, including a function rename for partial runs. All results matched `--no-cache`.",
+                    table,
+                ],
+                opened=True,
+            )
+        )
     if changed := [project for project in projects if project.findings_changed]:
         parts.append(
             _section(
@@ -639,7 +697,13 @@ def compare(
                 times.append(_time(name, commands, directory / _TIMED_PROJECT))
                 print(f"Timed {name} in {time.perf_counter() - start:.0f}s")
 
-    text, failed = _report(projects, times, failed_clones, count_instructions=count_instructions)
+        cache_rows = []
+        if _no_cache(head):
+            for name in ("sentry", "odoo"):
+                if compared.get(name) is not None:
+                    cache_rows.extend(_cache_rows(head, directory / name))
+
+    text, failed = _report(projects, times, failed_clones, cache_rows, count_instructions=count_instructions)
     if report is not None:
         report.write_text(text)
     print(text)
