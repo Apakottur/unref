@@ -4,10 +4,8 @@
 use ruff_python_ast::visitor::Visitor;
 use ruff_python_ast::{self as ast, Expr, Operator};
 
-use crate::definitions::{Unwrap, dotted_name};
-
-use super::Walker;
 use super::scopes::{Scope, ScopeKind};
+use super::{Walker, simple_name};
 
 impl Walker<'_, '_> {
     /// Add the reads of the names in the strings of a type expression that are types themselves, as
@@ -32,6 +30,7 @@ impl Walker<'_, '_> {
             let binder = self.binder;
             self.binder = self.push_scope(Scope::new(ScopeKind::Function));
             self.visit_expr(parsed.expr());
+            self.scopes.pop();
             self.binder = binder;
             self.visit_type_strings(parsed.expr());
         }
@@ -45,21 +44,18 @@ impl Walker<'_, '_> {
 fn type_strings<'e>(expr: &'e Expr, strings: &mut Vec<&'e ast::ExprStringLiteral>) {
     match expr {
         Expr::StringLiteral(string) => strings.push(string),
-        Expr::Subscript(subscript) => {
-            let name = dotted_name(&subscript.value, Unwrap::Subscript);
-            match name.as_deref().and_then(typing_name) {
-                Some("Literal") => {}
-                Some("Annotated") => match &*subscript.slice {
-                    Expr::Tuple(tuple) => {
-                        if let Some(first) = tuple.elts.first() {
-                            type_strings(first, strings);
-                        }
+        Expr::Subscript(subscript) => match typing_name(&subscript.value) {
+            Some("Literal") => {}
+            Some("Annotated") => match &*subscript.slice {
+                Expr::Tuple(tuple) => {
+                    if let Some(first) = tuple.elts.first() {
+                        type_strings(first, strings);
                     }
-                    slice => type_strings(slice, strings),
-                },
-                _ => type_strings(&subscript.slice, strings),
-            }
-        }
+                }
+                slice => type_strings(slice, strings),
+            },
+            _ => type_strings(&subscript.slice, strings),
+        },
         Expr::BinOp(binary) if binary.op == Operator::BitOr => {
             type_strings(&binary.left, strings);
             type_strings(&binary.right, strings);
@@ -77,11 +73,8 @@ fn type_strings<'e>(expr: &'e Expr, strings: &mut Vec<&'e ast::ExprStringLiteral
 /// Get the arguments of a call that are types: the first argument of `typing.cast`, the constraints,
 /// the bound and the default of `typing.TypeVar`, and the second argument of `typing.NewType`.
 pub(super) fn type_arguments(call: &ast::ExprCall) -> Vec<&Expr> {
-    let Some(name) = dotted_name(&call.func, Unwrap::Subscript) else {
-        return Vec::new();
-    };
     let arguments = &call.arguments;
-    let (positional, keywords): (_, &[&str]) = match typing_name(&name) {
+    let (positional, keywords): (_, &[&str]) = match typing_name(&call.func) {
         Some("cast") => (arguments.args.get(..1), &["typ"]),
         Some("TypeVar") => (arguments.args.get(1..), &["bound", "default"]),
         Some("NewType") => (arguments.args.get(1..2), &["tp"]),
@@ -100,12 +93,14 @@ pub(super) fn type_arguments(call: &ast::ExprCall) -> Vec<&Expr> {
         .collect()
 }
 
-/// Get the name of a member of `typing` or `typing_extensions` from the dotted name that it is read
-/// by, such as `cast` for `typing.cast` or `cast`. Returns None for a member of another module.
-pub(super) fn typing_name(name: &str) -> Option<&str> {
-    match name.rsplit_once('.') {
-        None => Some(name),
-        Some(("typing" | "typing_extensions", member)) => Some(member),
-        Some(_) => None,
+/// Get a bare name or a member of `typing` or `typing_extensions`, ignoring type arguments.
+pub(super) fn typing_name(expr: &Expr) -> Option<&str> {
+    let expr = match expr {
+        Expr::Subscript(subscript) => &subscript.value,
+        _ => expr,
+    };
+    match simple_name(expr)? {
+        ("" | "typing" | "typing_extensions", member) => Some(member),
+        _ => None,
     }
 }

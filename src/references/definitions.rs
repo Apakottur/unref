@@ -154,9 +154,8 @@ impl<'a> Walker<'_, '_> {
             self.visit_expr(annotation);
             self.visit_type_strings(annotation);
             // The value of `Alias: TypeAlias = ...` is a type.
-            let name = dotted_name(annotation, Unwrap::Subscript);
             if let Some(value) = value
-                && name.is_some_and(|name| typing_name(&name) == Some("TypeAlias"))
+                && typing_name(annotation) == Some("TypeAlias")
             {
                 self.visit_type_strings(value);
             }

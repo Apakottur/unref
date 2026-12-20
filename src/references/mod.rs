@@ -10,8 +10,6 @@ mod scopes;
 mod type_strings;
 mod types;
 
-use std::sync::Arc;
-
 use ruff_python_ast::visitor::{
     Visitor, walk_except_handler, walk_expr, walk_pattern, walk_stmt, walk_type_param,
     walk_with_item,
@@ -19,7 +17,7 @@ use ruff_python_ast::visitor::{
 use ruff_python_ast::{
     self as ast, CmpOp, ExceptHandler, Expr, ExprContext, Pattern, Stmt, TypeParam,
 };
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::definitions::Definition;
 use crate::positions::SourcePositions;
@@ -34,6 +32,19 @@ pub(crate) use types::{
     Binding, Bindings, ClassString, ConfigObject, FileReads, Hints, Implementer, Import,
     ImportedRead, Index, ModulePattern, NAME_GAP, Owner, Read, Receiver, References, WholeRead,
 };
+
+/// A bare name or a name qualified by a single identifier, as in `typing.cast`.
+/// Check these directly on the syntax tree to avoid building a string for every call.
+fn simple_name(expr: &Expr) -> Option<(&str, &str)> {
+    match expr {
+        Expr::Name(name) => Some(("", name.id.as_str())),
+        Expr::Attribute(attribute) => match &*attribute.value {
+            Expr::Name(base) => Some((base.id.as_str(), attribute.attr.as_str())),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 /// Find what a Python module defines and refers to.
 ///
@@ -72,21 +83,7 @@ pub(crate) fn walk_module(
     };
     walker.visit_body(&module.body);
     // What reaches the module is read from the module itself, or from what it imports.
-    walker.close(0, &FxHashSet::default(), Target::Module);
-    walker.references.bindings = Arc::new(std::mem::take(&mut walker.scopes[0].imports));
-    for scope in &mut walker.scopes {
-        if let Some(function) = scope.function
-            && scope.kind == ScopeKind::Function
-            && !scope.imports.is_empty()
-        {
-            walker
-                .references
-                .local_bindings
-                .entry(function)
-                .or_default()
-                .extend(std::mem::take(&mut scope.imports));
-        }
-    }
+    walker.close(0, Target::Module);
     walker.definitions.shrink_to_fit();
     (walker.definitions, walker.references, walker.hints)
 }
@@ -105,7 +102,7 @@ struct Walker<'p, 'a> {
     references: References,
     /// The hints for frameworks to add to.
     hints: Hints,
-    /// Every scope that was entered, by its index.
+    /// The active scopes, from the module to the innermost scope.
     scopes: Vec<Scope>,
     /// The scope that the node being walked is in.
     scope: usize,
