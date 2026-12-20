@@ -5,8 +5,7 @@ use ruff_python_ast::{self as ast, Expr, Parameters, Stmt};
 use ruff_text_size::Ranged;
 
 use crate::definitions::{
-    Definition, Kind, Unwrap, annotation_element_names, annotation_name, annotation_names,
-    decorator_names, dotted_name,
+    Definition, Kind, Unwrap, annotation_name, annotation_names, decorator_names, dotted_name,
 };
 
 use super::scopes::{Scope, ScopeKind, Target};
@@ -33,7 +32,7 @@ impl<'a> Walker<'_, '_> {
             return;
         };
         // The first iterable is read outside the comprehension.
-        self.add_whole_read(&first.iter, None);
+        self.add_whole_read(&first.iter);
         self.visit_expr(&first.iter);
         let (scope, binder) = (self.scope, self.binder);
         let target = self.reads_target(scope);
@@ -49,7 +48,7 @@ impl<'a> Walker<'_, '_> {
             if index > 0 {
                 // A comprehension over a mapping reads its keys in the current scope,
                 // after the earlier iteration targets have been bound.
-                self.add_whole_read(&generator.iter, None);
+                self.add_whole_read(&generator.iter);
                 self.visit_expr(&generator.iter);
             }
             self.visit_expr(&generator.target);
@@ -86,7 +85,7 @@ impl<'a> Walker<'_, '_> {
             FunctionBody::Statements(&function.body),
         );
         // The name is bound once the function is defined, after its decorators are evaluated.
-        self.bind_definition(function.name.as_str(), index.get());
+        self.bind_definition(&function.name.id, index.get());
     }
 
     /// Add what a function or lambda refers to, with the scope of its body and the function, or None
@@ -111,20 +110,14 @@ impl<'a> Walker<'_, '_> {
                 if let Some(function) = function {
                     self.hints
                         .parameters
-                        .insert((function, parameter.name().to_string()));
+                        .push((function, parameter.name().id.clone()));
                 }
                 if let Some(default) = parameter.default() {
                     defaults.push(default);
                 }
                 if let Some(annotation) = parameter.annotation() {
                     annotations.push(annotation);
-                    body_scope
-                        .annotations
-                        .insert(parameter.name().to_string(), annotation_names(annotation));
-                    body_scope.element_annotations.insert(
-                        parameter.name().to_string(),
-                        annotation_element_names(annotation),
-                    );
+                    body_scope.annotate(&parameter.name().id, annotation);
                     if let Some(function) = function {
                         let name = annotation_name(annotation);
                         if !name.is_empty() {
@@ -307,6 +300,6 @@ impl<'a> Walker<'_, '_> {
         let target = self.reads_target(inner);
         self.close(inner, Target::Scope(target));
         // The name is bound once the class is defined.
-        self.bind_definition(class.name.as_str(), index);
+        self.bind_definition(&class.name.id, index);
     }
 }

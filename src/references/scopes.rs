@@ -7,6 +7,8 @@ use ruff_python_ast::Expr;
 use ruff_python_ast::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::definitions::{annotation_element_names, annotation_names};
+
 use super::{
     Binding, Bindings, ImportedRead, Index, ModulePattern, NAME_GAP, Owner, Read, Receiver, Walker,
     WholeRead,
@@ -19,6 +21,13 @@ pub(super) enum ScopeKind {
     Function,
 }
 
+/// The types named by an annotation and those of the elements of a container.
+#[derive(Debug)]
+pub(super) struct Annotation {
+    pub(super) types: Vec<String>,
+    pub(super) elements: Vec<String>,
+}
+
 /// The module, a class body, a function, a lambda or a comprehension, while it is walked.
 #[derive(Debug)]
 pub(super) struct Scope {
@@ -26,7 +35,7 @@ pub(super) struct Scope {
     /// that are left out. A lambda and a comprehension hold no definitions.
     pub(super) kind: ScopeKind,
     /// The names that the scope binds, which are its local variables.
-    pub(super) bound: FxHashSet<String>,
+    pub(super) bound: FxHashSet<Name>,
     /// The names that the scope declares `global`.
     pub(super) global_names: FxHashSet<String>,
     /// The names that the scope declares `nonlocal`.
@@ -50,7 +59,7 @@ pub(super) struct Scope {
     /// index in the definitions of the module.
     pub(super) defined: FxHashMap<String, usize>,
     /// In a method, the name of its first parameter, usually `self` or `cls`.
-    pub(super) instance: Option<String>,
+    pub(super) instance: Option<Name>,
     /// In a class or a method, the class.
     pub(super) class: Option<Index>,
     /// In a function or a method, the function.
@@ -63,7 +72,7 @@ pub(super) struct Scope {
     pub(super) calls: FxHashMap<String, Vec<String>>,
     /// In a function, the parameters and local variables that are annotated, with the dotted names of
     /// the annotation as written, one for each side of a union.
-    pub(super) annotations: FxHashMap<String, Vec<String>>,
+    pub(super) annotations: FxHashMap<Name, Annotation>,
     /// In a class body, its attributes and those of its instance that are annotated or assigned a
     /// value of a known type, with the dotted names of the types as written.
     pub(super) attribute_types: FxHashMap<String, Vec<String>>,
@@ -73,9 +82,6 @@ pub(super) struct Scope {
     /// In a class body, the attributes of its instance that its methods read as a whole, with the
     /// read, whose value is each of the types of the attribute once the class is walked.
     pub(super) attribute_reads: Vec<(String, WholeRead)>,
-    /// In a function, the parameters and local variables that are annotated with a container, with the
-    /// dotted names of the types of its elements as written.
-    pub(super) element_annotations: FxHashMap<String, Vec<String>>,
     /// The names that are assigned a module imported by a string, which are read as imported names.
     pub(super) string_imports: FxHashSet<String>,
     /// The names that are assigned some module whose name matches a pattern, with the pattern.
@@ -100,6 +106,17 @@ pub(super) struct Scope {
 }
 
 impl Scope {
+    /// Keep both parts together so a read of a container looks up its annotation once.
+    pub(super) fn annotate(&mut self, name: &Name, annotation: &Expr) {
+        self.annotations.insert(
+            name.clone(),
+            Annotation {
+                types: annotation_names(annotation),
+                elements: annotation_element_names(annotation),
+            },
+        );
+    }
+
     /// Whether a name assigned here is local to the function.
     pub(super) fn binds_locally(&self, name: &str) -> bool {
         self.bound.contains(name)
@@ -138,7 +155,6 @@ impl Scope {
             attribute_types: FxHashMap::default(),
             attribute_element_types: FxHashMap::default(),
             attribute_reads: Vec::new(),
-            element_annotations: FxHashMap::default(),
             string_imports: FxHashSet::default(),
             module_patterns: FxHashMap::default(),
             string_names: FxHashMap::default(),
@@ -207,38 +223,20 @@ impl Walker<'_, '_> {
         Vec::new()
     }
 
-    /// Get the dotted names of the annotation of a parameter or local variable, as they are written,
-    /// looking through enclosing scopes for a comprehension.
-    pub(super) fn variable_annotations(&self, name: &str) -> Vec<String> {
-        self.find_annotation(name, |scope| &scope.annotations)
-    }
-
-    /// Get the dotted names of the element types of the container annotation of a parameter or local
-    /// variable, as they are written, looking through enclosing scopes for a comprehension.
-    pub(super) fn variable_element_annotations(&self, name: &str) -> Vec<String> {
-        self.find_annotation(name, |scope| &scope.element_annotations)
-    }
-
-    /// Get what is kept of the annotation of a parameter or local variable in one of the maps of a
-    /// scope, looking through enclosing scopes for a comprehension.
-    fn find_annotation(
-        &self,
-        name: &str,
-        annotations: impl Fn(&Scope) -> &FxHashMap<String, Vec<String>>,
-    ) -> Vec<String> {
-        let mut scope = Some(self.scope);
-        while let Some(index) = scope {
-            let found = &self.scopes[index];
-            // A parameter is not bound in the scope of the body, but its annotation is kept there.
-            if found.annotations.contains_key(name) {
-                return annotations(found).get(name).cloned().unwrap_or_default();
+    /// Find the annotation of a parameter or local variable, looking through enclosing scopes
+    /// for a comprehension. A parameter can have an annotation without being bound in the body.
+    pub(super) fn variable_annotation(&self, name: &str) -> Option<&Annotation> {
+        let mut scope = self.scope;
+        loop {
+            let found = &self.scopes[scope];
+            if let Some(annotation) = found.annotations.get(name) {
+                return Some(annotation);
             }
+            scope = found.comprehension_parent?;
             if found.bound.contains(name) {
-                return Vec::new();
+                return None;
             }
-            scope = found.comprehension_parent;
         }
-        Vec::new()
     }
 
     /// Get the class scope and the name of an attribute of the instance, if a value is one, as
@@ -266,23 +264,23 @@ impl Walker<'_, '_> {
     }
 
     /// Bind a name in the current scope.
-    pub(super) fn bind(&mut self, name: &str) {
+    pub(super) fn bind(&mut self, name: &Name) {
         let scope = &mut self.scopes[self.binder];
         if scope.kind == ScopeKind::Module {
-            scope.calls.remove(name);
+            scope.calls.remove(name.as_str());
         }
-        scope.bound.insert(name.to_string());
+        scope.bound.insert(name.clone());
     }
 
     /// Bind the name of a function or class, given with its index in the definitions of the module, if
     /// it is a local variable of a function or a member of a class. The name of a function or class of
     /// a module is not bound, since it is a definition that is matched by its name.
-    pub(super) fn bind_definition(&mut self, name: &str, index: usize) {
+    pub(super) fn bind_definition(&mut self, name: &Name, index: usize) {
         let binder = self.binder;
         let scope = &mut self.scopes[binder];
         let definitions = match scope.kind {
             ScopeKind::Module => {
-                scope.calls.remove(name);
+                scope.calls.remove(name.as_str());
                 return;
             }
             ScopeKind::Class => &mut scope.members,
@@ -298,7 +296,7 @@ impl Walker<'_, '_> {
     /// `except`, the first import is the one that counts. Within one statement, the last one does.
     pub(super) fn bind_imports(&mut self, statement: FxHashMap<String, Binding>) {
         for (name, binding) in statement {
-            self.bind(&name);
+            self.bind(&Name::new(&name));
             let binder = self.binder;
             // Almost every imported name has just one binding. A Vec growing from
             // empty would reserve four, each holding a module and a name.

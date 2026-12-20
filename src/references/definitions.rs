@@ -78,13 +78,7 @@ impl<'a> Walker<'_, '_> {
             if let ([Expr::Name(target)], Some(annotation)) = (targets, annotation)
                 && self.scopes[self.binder].kind != ScopeKind::Class
             {
-                let scope = &mut self.scopes[self.binder];
-                scope
-                    .annotations
-                    .insert(target.id.to_string(), annotation_names(annotation));
-                scope
-                    .element_annotations
-                    .insert(target.id.to_string(), annotation_element_names(annotation));
+                self.scopes[self.binder].annotate(&target.id, annotation);
             }
             if let [target] = targets {
                 self.add_attribute_types(target, value, annotation);
@@ -228,7 +222,7 @@ impl<'a> Walker<'_, '_> {
             _ => return,
         };
         let mut types = annotation.map_or_default(annotation_names);
-        types.extend(value.map_or_default(|value| self.value_types(value)));
+        types.extend(value.map_or_default(|value| self.value_types(value, false)));
         let element_types = annotation.map_or_default(annotation_element_names);
         let class_scope = &mut self.scopes[class];
         if !types.is_empty() {
@@ -283,7 +277,7 @@ impl<'a> Walker<'_, '_> {
                 .chain(parameters.args.iter())
                 .next()
                 .filter(|_| !is_static)
-                .map(|parameter| parameter.parameter.name.to_string());
+                .map(|parameter| parameter.parameter.name.id.clone());
             scope.defined_in = enclosing.defined_in;
             scope.class = enclosing.class;
             class = enclosing.class;
