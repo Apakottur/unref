@@ -669,8 +669,7 @@ impl Rules for Django {
                     .variables
                     .contains(&context.dotted_name(module, name)))
             || definition
-                .call
-                .as_ref()
+                .call()
                 .is_some_and(|call| context.resolves_to(module, call, &DJANGO_APPLICATIONS))
     }
 }
@@ -776,7 +775,7 @@ fn is_default_manager(context: &Context, attribute: &Definition, module: usize) 
 /// Check whether an attribute of a module is set to a manager: an instance of `Manager` or of a
 /// subclass of it, or what `as_manager` of a `QuerySet` makes.
 fn is_manager(context: &Context, attribute: &Definition, module: usize) -> bool {
-    attribute.call.as_ref().is_some_and(|call| {
+    attribute.call().is_some_and(|call| {
         context.resolves_to(module, call, &DJANGO_MANAGERS)
             || call
                 .strip_suffix(DJANGO_AS_MANAGER)
@@ -871,7 +870,7 @@ fn django_modules(
             if definition.kind == Kind::Variable
                 && is_top_level(definition)
                 && definition.name == DJANGO_ROOT_URLCONF
-                && let Some(urls) = &definition.string
+                && let Some(urls) = definition.string()
             {
                 root_urls.extend(modules(urls));
             }

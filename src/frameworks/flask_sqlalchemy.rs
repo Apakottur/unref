@@ -101,8 +101,8 @@ impl Rules for FlaskSqlalchemy {
         let Some(class) = context.class_name(definition, module) else {
             return false;
         };
-        let is = |written: &Option<String>, names: &Dotted| {
-            written.as_ref().is_some_and(|written| {
+        let is = |written: Option<&str>, names: &Dotted| {
+            written.is_some_and(|written| {
                 names.resolves(context, module, written)
                     || self.gives_out(context, module, written, names)
             })
@@ -110,8 +110,8 @@ impl Rules for FlaskSqlalchemy {
         self.mapped_classes
             .contains(&context.dotted_name(module, class))
             && (definition.name == FLASK_SQLALCHEMY_QUERY_CLASS
-                || is(&definition.annotation, &SQLALCHEMY_ANNOTATIONS)
-                || is(&definition.call, &SQLALCHEMY_CONSTRUCTS))
+                || is(definition.annotation(), &SQLALCHEMY_ANNOTATIONS)
+                || is(definition.call(), &SQLALCHEMY_CONSTRUCTS))
     }
 }
 

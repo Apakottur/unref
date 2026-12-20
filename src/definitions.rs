@@ -50,7 +50,7 @@ pub(crate) struct Definition {
     pub qualified_name: String,
     /// The dotted names of the decorators of the definition, such as `app.command`, without their
     /// arguments. A decorator that is not a dotted name is left out.
-    pub decorators: Vec<String>,
+    pub decorators: Box<[String]>,
     /// The class that the definition is in, or None if it is not in a class. Classes of one name in
     /// the module, such as the two of an `if` and its `else`, are one class, the first of them, with
     /// the base classes, decorators and members of each.
@@ -66,7 +66,7 @@ pub(crate) struct Definition {
     pub merged_into: Option<Index>,
     /// For a class, the dotted names of its base classes as they are written, without their type
     /// arguments. A base class that is not a dotted name is left out.
-    pub bases: Vec<String>,
+    pub bases: Box<[String]>,
     /// For a class, whether one of its base classes is not a dotted name, such as a call that makes
     /// one, so that what it inherits from is not known.
     pub other_bases: bool,
@@ -76,6 +76,13 @@ pub(crate) struct Definition {
     /// For a variable or a class attribute, whether it is first assigned by its name in an unpacking,
     /// such as `second` in `first, second = pair()`, where Python needs a name to bind.
     pub unpacked: bool,
+    /// Only assignments with information for the frameworks need this space.
+    pub assignment: Option<Box<Assignment>>,
+}
+
+/// What a framework can learn from the first assignment to a variable or attribute.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Assignment {
     /// For a variable or an attribute that is first assigned with an annotation, the dotted name of
     /// the annotation as it is written, without its type arguments, such as `ClassVar` for
     /// `ClassVar[int]`. An empty string if the annotation is not a dotted name, such as `int | None`,
@@ -95,9 +102,31 @@ pub(crate) struct Definition {
 }
 
 impl Definition {
+    pub(crate) fn annotation(&self) -> Option<&str> {
+        self.assignment.as_ref()?.annotation.as_deref()
+    }
+
+    pub(crate) fn call(&self) -> Option<&str> {
+        self.assignment.as_ref()?.call.as_deref()
+    }
+
+    pub(crate) fn string(&self) -> Option<&str> {
+        self.assignment.as_ref()?.string.as_deref()
+    }
+
+    pub(crate) fn wrapped_by(&self) -> Option<&str> {
+        self.assignment.as_ref()?.wrapped_by.as_deref()
+    }
+
+    /// The names that read this class member, including the key for a write to a property.
+    pub(crate) fn member_names(&self) -> impl Iterator<Item = Name> {
+        std::iter::once(Name::new(&self.name))
+            .chain(self.is_setter().then(|| setter_key(&self.name)))
+    }
+
     /// Whether the definition is the setter or the deleter of a property, as `@name.setter` makes
     /// one, which an assignment to the attribute or a `del` of it calls.
-    pub(crate) fn is_setter(&self) -> bool {
+    fn is_setter(&self) -> bool {
         self.kind == Kind::Method
             && self.decorators.iter().any(|decorator| {
                 decorator
@@ -111,7 +140,7 @@ impl Definition {
 /// deleters of properties of that name are matched by. It is not a name of Python, so that it reads
 /// nothing else.
 pub(crate) fn setter_key(name: &str) -> Name {
-    Name::new(format!("{name}="))
+    Name::concat(&[name, "="])
 }
 
 /// The name of the attribute that a setter key is for, or None for another name.
@@ -133,7 +162,7 @@ pub(crate) enum Unwrap {
 }
 
 /// Get the dotted names of the decorators of a class or function.
-pub(crate) fn decorator_names(decorators: &[Decorator]) -> Vec<String> {
+pub(crate) fn decorator_names(decorators: &[Decorator]) -> Box<[String]> {
     decorators
         .iter()
         .filter_map(|decorator| dotted_name(&decorator.expression, Unwrap::Call))

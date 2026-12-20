@@ -74,7 +74,7 @@ impl Rules for Strawberry {
         has_any(&decorators, &STRAWBERRY_ENUMS)
             || (has_any(&decorators, &STRAWBERRY_TYPES)
                 && (context.is_field(definition, module)
-                    || definition.call.as_ref().is_some_and(|call| {
+                    || definition.call().is_some_and(|call| {
                         context.resolves_to(module, call, &STRAWBERRY_RESOLVERS)
                     })))
     }

@@ -296,7 +296,7 @@ fn registers(context: &Context, definition: &Definition, module: usize, decorato
                         && variable.owner.is_none()
                         && variable.name == object
                 })
-                .filter_map(|variable| variable.call.as_deref()),
+                .filter_map(Definition::call),
         ),
     }
     calls

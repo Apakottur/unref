@@ -184,7 +184,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
             }
             Stmt::TypeAlias(alias) => {
                 // Its value is evaluated when it is used, but what it reads is still read.
-                self.define_target(&alias.name, false, None, None, None, None);
+                self.define_target(&alias.name, false, None);
                 if let Expr::Name(name) = &*alias.name {
                     self.add_alias(name.id.as_str(), &alias.value);
                 }
@@ -203,7 +203,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
         // loop is not collected: like Ruff, which leaves it to a rule of its own, unref does not count
         // an unused loop variable as an unused variable.
         if let Some(target) = &item.optional_vars {
-            self.define_target(target, false, None, None, None, None);
+            self.define_target(target, false, None);
         }
         self.add_with_call(item);
         walk_with_item(self, item);
@@ -329,7 +329,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
             }
             Expr::Named(named) => {
                 // The target of a walrus is assigned, as by an assignment.
-                self.define_target(&named.target, false, None, None, None, None);
+                self.define_target(&named.target, false, None);
                 self.visit_passed(&named.value);
                 if let Expr::Name(name) = &*named.target {
                     let mut binder = self.binder;

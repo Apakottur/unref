@@ -235,7 +235,7 @@ impl Rules for Flask {
                 return self.factories.contains(&context.dotted_name(module, name));
             }
             if definition.kind == Kind::Variable && FLASK_APP_VARIABLES.contains(&name) {
-                return definition.call.as_ref().is_some_and(|call| {
+                return definition.call().is_some_and(|call| {
                     context.resolves_to(module, call, &FLASK_APPLICATIONS)
                         || self.is_factory(context, module, call)
                 });

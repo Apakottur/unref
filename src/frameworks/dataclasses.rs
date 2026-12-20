@@ -73,7 +73,7 @@ impl Rules for Dataclasses {
             return false;
         }
         // Neither kind of field below, which is cheaper to tell than the kind of the class.
-        if definition.annotation.is_none() && definition.call.is_none() {
+        if definition.annotation().is_none() && definition.call().is_none() {
             return false;
         }
         let decorators = context.hierarchy.decorators(module, class);
@@ -85,10 +85,9 @@ impl Rules for Dataclasses {
         }
         context.is_field(definition, module)
             // A field of attrs without an annotation.
-            || (definition.annotation.is_none()
+            || (definition.annotation().is_none()
                 && definition
-                    .call
-                    .as_ref()
+                    .call()
                     .is_some_and(|call| context.resolves_to(module, call, &ATTRS_FIELDS)))
     }
 }

@@ -231,7 +231,7 @@ impl<'a> Walker<'_, '_> {
                     let binding = self.import_of(module)?;
                     let source = match &binding.name {
                         Some(name) => join(binding.module.as_deref()?, name),
-                        None => binding.module.clone()?,
+                        None => binding.module.as_ref()?.to_string(),
                     };
                     Some(join(&source, rest) == "sys.modules")
                 })

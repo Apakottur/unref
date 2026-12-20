@@ -6,8 +6,8 @@ use ruff_python_ast::{self as ast, Expr};
 use ruff_text_size::{Ranged, TextSize};
 
 use crate::definitions::{
-    Definition, Kind, LOCALS, Unwrap, annotation_element_names, annotation_name, annotation_names,
-    decorator_names, dotted_name,
+    Assignment, Definition, Kind, LOCALS, Unwrap, annotation_element_names, annotation_name,
+    annotation_names, decorator_names, dotted_name,
 };
 
 use super::dynamic_imports::{StringImport, is_built_string, string_name};
@@ -70,11 +70,11 @@ impl<'a> Walker<'_, '_> {
         annotation: Option<&'a Expr>,
         defines: bool,
     ) {
-        let call = match (defines, value) {
-            (true, Some(Expr::Call(call))) => dotted_name(&call.func, Unwrap::Call),
-            _ => None,
-        };
+        let mut assignment = Assignment::default();
         if defines {
+            if let Some(Expr::Call(call)) = value {
+                assignment.call = dotted_name(&call.func, Unwrap::Call);
+            }
             if let ([Expr::Name(target)], Some(annotation)) = (targets, annotation)
                 && self.scopes[self.binder].kind != ScopeKind::Class
             {
@@ -89,14 +89,13 @@ impl<'a> Walker<'_, '_> {
             if let [target] = targets {
                 self.add_attribute_types(target, value, annotation);
             }
-            let annotated = annotation;
-            let annotation = annotation.map(annotation_name);
-            let string = match value {
+            assignment.annotation = annotation.map(annotation_name);
+            assignment.string = match value {
                 Some(Expr::StringLiteral(literal)) => Some(literal.value.to_str().to_string()),
                 _ => None,
             };
             // A call of the result of a call, as a decorator with arguments is applied by hand.
-            let wrapped_by = match value {
+            assignment.wrapped_by = match value {
                 Some(Expr::Call(call)) => match &*call.func {
                     Expr::Call(decorator) => dotted_name(&decorator.func, Unwrap::Subscript),
                     _ => None,
@@ -104,16 +103,9 @@ impl<'a> Walker<'_, '_> {
                 _ => None,
             };
             for target in targets {
-                self.define_target(
-                    target,
-                    false,
-                    annotation.as_ref(),
-                    call.as_ref(),
-                    string.as_ref(),
-                    wrapped_by.as_ref(),
-                );
+                self.define_target(target, false, Some(&assignment));
             }
-            if let ([Expr::Name(target)], Some(annotation)) = (targets, annotated) {
+            if let ([Expr::Name(target)], Some(annotation)) = (targets, annotation) {
                 self.add_field_types(target.id.as_str(), annotation);
             }
             if let ([Expr::Name(target)], Some(value)) = (targets, value) {
@@ -123,7 +115,7 @@ impl<'a> Walker<'_, '_> {
             self.add_class_strings(targets, value);
             // A variable of a function that is assigned one of several values, as `a if test else b`,
             // or another variable, is assigned what each of them is assigned the result of calling.
-            if call.is_none()
+            if assignment.call.is_none()
                 && let ([Expr::Name(target)], Some(value)) = (targets, value)
                 && self.scopes[self.binder].kind == ScopeKind::Function
             {
@@ -168,7 +160,7 @@ impl<'a> Walker<'_, '_> {
             match self.string_import(value) {
                 Some(StringImport::Exact(module, level)) => {
                     let binding = Binding {
-                        module: Some(module),
+                        module: Some(module.into()),
                         level,
                         name: None,
                     };
@@ -200,7 +192,7 @@ impl<'a> Walker<'_, '_> {
         for target in targets {
             self.visit_expr(target);
             if self.binder == 0
-                && let (Expr::Name(name), Some(call)) = (target, &call)
+                && let (Expr::Name(name), Some(call)) = (target, &assignment.call)
             {
                 self.scopes[0]
                     .calls
@@ -319,12 +311,11 @@ impl<'a> Walker<'_, '_> {
         &mut self,
         target: &Expr,
         in_unpacking: bool,
-        annotation: Option<&String>,
-        call: Option<&String>,
-        string: Option<&String>,
-        wrapped_by: Option<&String>,
+        assignment: Option<&Assignment>,
     ) {
-        if let (Expr::Name(name), Some(call)) = (target, call) {
+        if let Expr::Name(name) = target
+            && let Some(call) = assignment.and_then(|value| value.call.as_ref())
+        {
             let binder = self.binder;
             if self.scopes[binder].kind == ScopeKind::Function {
                 self.scopes[binder]
@@ -358,12 +349,12 @@ impl<'a> Walker<'_, '_> {
             }
             Expr::Tuple(ast::ExprTuple { elts, .. }) | Expr::List(ast::ExprList { elts, .. }) => {
                 for element in elts {
-                    self.define_target(element, true, None, None, None, None);
+                    self.define_target(element, true, None);
                 }
                 return;
             }
             Expr::Starred(starred) => {
-                self.define_target(&starred.value, true, None, None, None, None);
+                self.define_target(&starred.value, true, None);
                 return;
             }
             // A local variable, or an assignment into an object that is defined elsewhere.
@@ -397,10 +388,14 @@ impl<'a> Walker<'_, '_> {
         }
         self.definitions.push(Definition {
             unpacked,
-            annotation: annotation.cloned(),
-            call: call.cloned(),
-            string: string.cloned(),
-            wrapped_by: wrapped_by.cloned(),
+            assignment: assignment
+                .filter(|value| {
+                    value.annotation.is_some()
+                        || value.call.is_some()
+                        || value.string.is_some()
+                        || value.wrapped_by.is_some()
+                })
+                .map(|value| Box::new(value.clone())),
             ..self.definition(kind, name, position, class, None)
         });
     }
@@ -436,19 +431,16 @@ impl<'a> Walker<'_, '_> {
             kind,
             name: name.to_string(),
             qualified_name,
-            decorators: Vec::new(),
+            decorators: Box::default(),
             class,
             function,
             owner: self.owner,
             merged_into: None,
-            bases: Vec::new(),
+            bases: Box::default(),
             other_bases: false,
             metaclass: None,
             unpacked: false,
-            annotation: None,
-            call: None,
-            string: None,
-            wrapped_by: None,
+            assignment: None,
         }
     }
 }
