@@ -145,7 +145,7 @@ impl<'a> Graph<'a> {
         let mut escaped = FxHashSet::default();
         let mut star_imports = FxHashSet::default();
         let mut patterns = FxHashSet::default();
-        for code in uses.iter() {
+        for code in uses.extra() {
             escaped.extend(code.escaped.iter().copied());
             star_imports.extend(code.stars.iter().copied());
             patterns.extend(code.patterns.iter().map(|(_, name)| name));
@@ -397,51 +397,53 @@ impl<'a> Graph<'a> {
                 found.extend(loose.get(attribute).into_iter().flatten().copied());
             }
         }
-        for read in &uses.patterns {
-            if seen.as_mut().is_none_or(|seen| {
-                !seen.patterns.contains(read) && seen.patterns.insert(read.clone())
-            }) {
-                found.extend(self.pattern_read(&read.0, &read.1));
+        if let Some(extra) = &uses.extra {
+            for read in &extra.patterns {
+                if seen.as_mut().is_none_or(|seen| {
+                    !seen.patterns.contains(read) && seen.patterns.insert(read.clone())
+                }) {
+                    found.extend(self.pattern_read(&read.0, &read.1));
+                }
             }
-        }
-        for &module in &uses.escaped {
-            let names = self.module_names.get(&module).into_iter().flatten();
-            match seen.as_mut() {
-                Some(seen) => {
-                    if seen.escaped.insert(module) {
-                        for (name, id) in names {
-                            if seen.attributes.contains(name) {
-                                found.extend([*id]);
+            for &module in &extra.escaped {
+                let names = self.module_names.get(&module).into_iter().flatten();
+                match seen.as_mut() {
+                    Some(seen) => {
+                        if seen.escaped.insert(module) {
+                            for (name, id) in names {
+                                if seen.attributes.contains(name) {
+                                    found.extend([*id]);
+                                }
+                                seen.loose.entry(name.clone()).or_default().push(*id);
                             }
-                            seen.loose.entry(name.clone()).or_default().push(*id);
                         }
                     }
+                    None => found.extend(
+                        names
+                            .filter(|(name, _)| self.seen.attributes.contains(name))
+                            .map(|(_, id)| *id),
+                    ),
                 }
-                None => found.extend(
-                    names
-                        .filter(|(name, _)| self.seen.attributes.contains(name))
-                        .map(|(_, id)| *id),
-                ),
             }
-        }
-        for key in &uses.keys {
-            if seen
-                .as_mut()
-                .is_none_or(|seen| !seen.keys.contains(key) && seen.keys.insert(key.clone()))
-            {
-                found.extend(self.by_key.get(key).into_iter().flatten().copied());
+            for key in &extra.keys {
+                if seen
+                    .as_mut()
+                    .is_none_or(|seen| !seen.keys.contains(key) && seen.keys.insert(key.clone()))
+                {
+                    found.extend(self.by_key.get(key).into_iter().flatten().copied());
+                }
             }
-        }
-        for read in &uses.objects {
-            if seen.as_mut().is_none_or(|seen| {
-                !seen.objects.contains(read) && seen.objects.insert(read.clone())
-            }) {
-                found.extend(self.enums_read(read.0, &read.1));
+            for read in &extra.objects {
+                if seen.as_mut().is_none_or(|seen| {
+                    !seen.objects.contains(read) && seen.objects.insert(read.clone())
+                }) {
+                    found.extend(self.enums_read(read.0, &read.1));
+                }
             }
-        }
-        for star in &uses.stars {
-            if seen.as_mut().is_none_or(|seen| seen.stars.insert(*star)) {
-                found.extend(self.public.get(star).into_iter().flatten().copied());
+            for star in &extra.stars {
+                if seen.as_mut().is_none_or(|seen| seen.stars.insert(*star)) {
+                    found.extend(self.public.get(star).into_iter().flatten().copied());
+                }
             }
         }
         found.extend(uses.definitions.iter().copied());
@@ -554,33 +556,35 @@ impl<'a> Graph<'a> {
                 add(ReadKind::Attribute, attribute);
             }
         }
-        for (parts, name) in &uses.patterns {
-            if self.pattern_read(parts, name).any(|found| found == id) {
-                add(ReadKind::Pattern, name);
+        if let Some(extra) = &uses.extra {
+            for (parts, name) in &extra.patterns {
+                if self.pattern_read(parts, name).any(|found| found == id) {
+                    add(ReadKind::Pattern, name);
+                }
             }
-        }
-        for module in &uses.escaped {
-            let names = self.module_names.get(module).into_iter().flatten();
-            if names
-                .filter(|(name, _)| self.seen.attributes.contains(name))
-                .any(|(_, found)| *found == id)
-            {
-                add(ReadKind::Module, &self.project.names[*module].name);
+            for module in &extra.escaped {
+                let names = self.module_names.get(module).into_iter().flatten();
+                if names
+                    .filter(|(name, _)| self.seen.attributes.contains(name))
+                    .any(|(_, found)| *found == id)
+                {
+                    add(ReadKind::Module, &self.project.names[*module].name);
+                }
             }
-        }
-        for key in &uses.keys {
-            if holds(self.by_key.get(key)) {
-                add(ReadKind::Key, key);
+            for key in &extra.keys {
+                if holds(self.by_key.get(key)) {
+                    add(ReadKind::Key, key);
+                }
             }
-        }
-        for (file, parts) in &uses.objects {
-            if self.enums_read(*file, parts).contains(&id) {
-                add(ReadKind::Object, &parts.join("."));
+            for (file, parts) in &extra.objects {
+                if self.enums_read(*file, parts).contains(&id) {
+                    add(ReadKind::Object, &parts.join("."));
+                }
             }
-        }
-        for module in &uses.stars {
-            if holds(self.public.get(module)) {
-                add(ReadKind::Star, &self.project.names[*module].name);
+            for module in &extra.stars {
+                if holds(self.public.get(module)) {
+                    add(ReadKind::Star, &self.project.names[*module].name);
+                }
             }
         }
         if uses.definitions.contains(&id) {

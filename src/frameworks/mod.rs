@@ -116,6 +116,10 @@ pub(crate) struct Context<'a> {
     returning_functions: OnceLock<FxHashMap<String, (usize, Index)>>,
 }
 
+/// The TypedDicts that frameworks read whole, grouped by module. Each read gives its owner
+/// and the dotted name as written in the module.
+pub(crate) type TypedDictReads<'a> = FxHashMap<usize, Vec<(Owner, &'a str)>>;
+
 /// The rules of one framework.
 ///
 /// The framework is made with `new`, which can look at the whole project. Then each file of the project
@@ -168,11 +172,8 @@ trait Rules: Send + Sync {
         false
     }
 
-    /// Get the TypedDicts that the framework reads whole, as validating or serializing them does, each
-    /// by the module and the function that the read is in, and its dotted name as it is written there.
-    fn typed_dict_reads(&self, _context: &Context) -> Vec<(usize, Owner, String)> {
-        Vec::new()
-    }
+    /// Record the TypedDicts that the framework reads whole by validating or serializing them.
+    fn typed_dict_reads<'a>(&self, _context: &'a Context, _reads: &mut TypedDictReads<'a>) {}
 }
 
 /// Make the rules of a framework.
@@ -331,12 +332,13 @@ impl<'a> FrameworkRules<'a> {
         Some(self.frameworks[position])
     }
 
-    /// Get the TypedDicts that the frameworks read whole, as `Rules::typed_dict_reads` gets them.
-    pub(crate) fn typed_dict_reads(&self) -> Vec<(usize, Owner, String)> {
-        self.rules
-            .iter()
-            .flat_map(|framework| framework.typed_dict_reads(&self.context))
-            .collect()
+    /// Get the TypedDicts that the frameworks read whole, by module.
+    pub(crate) fn typed_dict_reads(&self) -> TypedDictReads<'_> {
+        let mut reads = TypedDictReads::default();
+        for framework in &self.rules {
+            framework.typed_dict_reads(&self.context, &mut reads);
+        }
+        reads
     }
 }
 

@@ -7,11 +7,9 @@
 
 use crate::definitions::{Definition, Kind};
 
-use crate::references::Owner;
-
 use super::decorators::Decorators;
 use super::members::{Dotted, Members, Names};
-use super::{Context, Rules, Settings};
+use super::{Context, Rules, Settings, TypedDictReads};
 
 /// `pydantic.BaseModel` as `pydantic` gives it out, and where it is defined, also in the Pydantic 1 API
 /// of `pydantic.v1`. Packages such as `pydantic_settings` import it from where it is defined.
@@ -91,12 +89,14 @@ impl Rules for Pydantic {
 
     /// Get the TypedDicts that the fields of the models and Pydantic dataclasses are annotated with,
     /// and those given to `TypeAdapter`.
-    fn typed_dict_reads(&self, context: &Context) -> Vec<(usize, Owner, String)> {
-        let mut reads = Vec::new();
+    fn typed_dict_reads<'a>(&self, context: &'a Context, reads: &mut TypedDictReads<'a>) {
         for (module, file) in context.files.iter().enumerate() {
             for (owner, called, types) in &file.hints.type_adapters {
                 if context.resolves_to(module, called, &TYPE_ADAPTERS) {
-                    reads.extend(types.iter().map(|name| (module, *owner, name.clone())));
+                    reads
+                        .entry(module)
+                        .or_default()
+                        .extend(types.iter().map(|name| (*owner, name.as_str())));
                 }
             }
             for (index, types) in &file.references.field_types {
@@ -110,15 +110,13 @@ impl Rules for Pydantic {
                     && is_model(context, module, &class.qualified_name))
                     || context.is_decorated(class, module, &PYDANTIC_DATACLASS);
                 if validated {
-                    reads.extend(
-                        types
-                            .iter()
-                            .map(|name| (module, definition.owner, name.clone())),
-                    );
+                    reads
+                        .entry(module)
+                        .or_default()
+                        .extend(types.iter().map(|name| (definition.owner, name.as_str())));
                 }
             }
         }
-        reads
     }
 }
 
