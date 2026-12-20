@@ -20,6 +20,23 @@ pub(super) struct Uses {
     pub(super) names: FxHashSet<(usize, Name)>,
     /// The names that the code reads as attributes of an object.
     pub(super) attributes: FxHashSet<Name>,
+    /// The functions and classes that are local variables of a function, the members of a class read
+    /// in its class body, and the members that a read through a class or its first parameter can
+    /// stand for, that the code reads.
+    pub(super) definitions: FxHashSet<DefinitionId>,
+    /// Only allocate the less common kinds of reads when one occurs.
+    pub(super) extra: Option<Box<ExtraUses>>,
+}
+
+impl Uses {
+    fn extra_mut(&mut self) -> &mut ExtraUses {
+        self.extra.get_or_insert_default()
+    }
+}
+
+/// Reads of mapping keys, enums, module patterns, escaped modules and star imports.
+#[derive(Default)]
+pub(super) struct ExtraUses {
     /// The string keys that the code reads from a mapping.
     pub(super) keys: FxHashSet<String>,
     /// The objects of the modules of the project that the code reads, each with its module and its
@@ -33,10 +50,6 @@ pub(super) struct Uses {
     pub(super) escaped: FxHashSet<usize>,
     /// The modules that the code star imports.
     pub(super) stars: FxHashSet<usize>,
-    /// The functions and classes that are local variables of a function, the members of a class read
-    /// in its class body, and the members that a read through a class or its first parameter can
-    /// stand for, that the code reads.
-    pub(super) definitions: FxHashSet<DefinitionId>,
 }
 
 /// What the code of each module and function of a project uses, by its code. Most functions use
@@ -172,7 +185,7 @@ pub(super) fn find_uses(
                     .cloned()
                     .collect();
                 if reads_enum(file, &parts) {
-                    owner_uses.objects.insert((file, parts));
+                    owner_uses.extra_mut().objects.insert((file, parts));
                 }
             }
             // Each attribute, and the one read from the result of the call, is read from the
@@ -212,9 +225,10 @@ pub(super) fn find_uses(
             }
             // A module of the project read as an object, other than to read a name from it.
             if read.passed {
-                owner_uses
-                    .escaped
-                    .extend(passed_modules(project, &dotted).iter().copied());
+                let modules = passed_modules(project, &dotted);
+                if !modules.is_empty() {
+                    owner_uses.extra_mut().escaped.extend(modules);
+                }
             }
             // The import alone does not use the name: a read of it does, in each module that it is
             // imported through.
@@ -235,7 +249,9 @@ pub(super) fn find_uses(
                 let enums = objects
                     .iter()
                     .filter(|(file, parts)| reads_enum(*file, parts));
-                owner_uses.objects.extend(enums.cloned());
+                for object in enums {
+                    owner_uses.extra_mut().objects.insert(object.clone());
+                }
             }
             if let Some(called) = &read.called {
                 owner_uses.add_member(classes.read_from(&dotted, called), called);
@@ -255,7 +271,7 @@ pub(super) fn find_uses(
                 .unwrap_or_default();
             for &imported in project.files_by_name.get(&module).into_iter().flatten() {
                 let owner_uses = uses.entry(project.code(file, import.owner));
-                owner_uses.stars.insert(imported);
+                owner_uses.extra_mut().stars.insert(imported);
                 let names = star_imported_names.get(&imported).unwrap_or_else(|| {
                     let names = Arc::new(imported_public_names(project, resolver, imported));
                     star_imported_names.insert(imported, names.clone());
@@ -266,7 +282,10 @@ pub(super) fn find_uses(
         }
 
         for owner in &reads.passed_self {
-            uses.entry(project.code(file, *owner)).escaped.insert(file);
+            uses.entry(project.code(file, *owner))
+                .extra_mut()
+                .escaped
+                .insert(file);
         }
         for (owner, pattern) in &reads.passed_patterns {
             let mut parts = pattern.parts.clone();
@@ -275,6 +294,7 @@ pub(super) fn find_uses(
                 let matching = (0..project.files.len())
                     .filter(|&module| project.matches_pattern(module, &parts));
                 uses.entry(project.code(file, *owner))
+                    .extra_mut()
                     .escaped
                     .extend(matching);
             }
@@ -284,6 +304,7 @@ pub(super) fn find_uses(
             if let Some(first) = project.names[file].resolve(Some(&parts[0]), pattern.level) {
                 parts[0] = first;
                 uses.entry(project.code(file, *owner))
+                    .extra_mut()
                     .patterns
                     .insert((parts, name.clone()));
             }
@@ -310,6 +331,7 @@ pub(super) fn find_uses(
         }
         for (owner, name) in &reads.keys {
             uses.entry(project.code(file, *owner))
+                .extra_mut()
                 .keys
                 .insert(name.clone());
         }
@@ -376,6 +398,7 @@ pub(super) fn find_uses(
             parts.extend(attributes.iter().cloned());
             if reads_enum(file, &parts) {
                 uses.entry(project.code(file, *owner))
+                    .extra_mut()
                     .objects
                     .insert((file, parts));
             }
