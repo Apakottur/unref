@@ -2,12 +2,13 @@
 
 use ruff_python_ast::name::Name;
 use ruff_python_ast::{self as ast, Decorator, Expr};
+use serde::{Deserialize, Serialize};
 
 use crate::models::Rule;
 use crate::references::{Index, Owner};
 
 /// What is defined.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum Kind {
     Function,
     Class,
@@ -35,7 +36,7 @@ impl Kind {
 }
 
 /// Something that a Python module defines.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Definition {
     /// The line of the name of the definition in the file, starting at 1.
     pub line: u32,
@@ -81,7 +82,7 @@ pub(crate) struct Definition {
 }
 
 /// What a framework can learn from the first assignment to a variable or attribute.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Assignment {
     /// For a variable or an attribute that is first assigned with an annotation, the dotted name of
     /// the annotation as it is written, without its type arguments, such as `ClassVar` for

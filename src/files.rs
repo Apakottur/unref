@@ -9,7 +9,9 @@ use ruff_python_ast::{CmpOp, Expr, ModModule, Stmt};
 use ruff_python_parser::Parsed;
 use ruff_text_size::Ranged;
 use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
 
+use crate::cache::{Cache, Entry};
 use crate::definitions::{Definition, Kind};
 use crate::ignores::{IgnoreComment, find_ignore_comments};
 use crate::models::{Finding, Rule};
@@ -23,7 +25,7 @@ static CODING: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// What a Python file defines and refers to.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct FileFacts {
     /// The definitions of the file.
     pub definitions: Vec<Definition>,
@@ -51,12 +53,19 @@ pub(crate) struct FileFacts {
 /// Find what each Python file defines and refers to, or a finding for a file that does not parse.
 ///
 /// Each file is analyzed on its own, in the thread pool that the call runs in.
-pub(crate) fn analyze_files(paths: &[Arc<Path>]) -> Vec<Result<FileFacts, Finding>> {
-    paths.par_iter().map(analyze_file).collect()
+pub(crate) fn analyze_files(
+    paths: &[Arc<Path>],
+    cache_dir: Option<&Path>,
+) -> Vec<Result<FileFacts, Finding>> {
+    let cache = cache_dir.and_then(Cache::open);
+    paths
+        .par_iter()
+        .map(|path| analyze_file(path, cache.as_ref()))
+        .collect()
 }
 
 /// Find what a Python file defines and refers to, or a finding if it cannot be read or does not parse.
-pub(crate) fn analyze_file(path: &Arc<Path>) -> Result<FileFacts, Finding> {
+fn analyze_file(path: &Arc<Path>, cache: Option<&Cache>) -> Result<FileFacts, Finding> {
     let syntax_error = |line: u32, column: u32, name: String| {
         Finding::new(path.to_path_buf(), line, column, Rule::InvalidSyntax, name)
     };
@@ -66,6 +75,11 @@ pub(crate) fn analyze_file(path: &Arc<Path>) -> Result<FileFacts, Finding> {
         code: Rule::IoError,
         ..syntax_error(1, 1, error.to_string())
     })?;
+    let entry = cache.map(|cache| cache.entry(path, &bytes));
+    if let Some(facts) = entry.as_ref().and_then(Entry::read) {
+        return Ok(facts);
+    }
+
     let text = decode_source(&bytes)
         .map_err(|error| syntax_error(error.line, error.column, error.message))?;
     let positions = SourcePositions::new(&text);
@@ -81,7 +95,7 @@ pub(crate) fn analyze_file(path: &Arc<Path>) -> Result<FileFacts, Finding> {
     let (reveal_comments, reveal_findings) =
         find_reveal_comments(&text, parsed.tokens(), &positions, path);
     let lazy = Arc::new(lazy_imports(&parsed, &positions, &definitions, &references));
-    Ok(FileFacts {
+    let facts = FileFacts {
         definitions,
         references,
         reads,
@@ -92,7 +106,11 @@ pub(crate) fn analyze_file(path: &Arc<Path>) -> Result<FileFacts, Finding> {
         reveal_findings,
         lazy,
         is_script: is_script(parsed.syntax()),
-    })
+    };
+    if let Some(entry) = entry {
+        entry.write(&facts);
+    }
+    Ok(facts)
 }
 
 /// What a module outside the project defines and imports, which its symbols are made of.

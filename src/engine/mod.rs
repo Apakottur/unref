@@ -82,6 +82,7 @@ struct Project {
 pub(crate) fn find_unused(
     options: &Config,
     paths: &[PathBuf],
+    cache_dir: Option<&Path>,
     timings: &mut Timings,
 ) -> Vec<Finding> {
     let enabled: FxHashSet<Framework> = Framework::ALL
@@ -96,7 +97,7 @@ pub(crate) fn find_unused(
     let mut syntax_errors: FxHashMap<Arc<Path>, Finding> = FxHashMap::default();
     let mut files = Vec::new();
     let mut facts = Vec::new();
-    for (path, result) in discovered.iter().zip(analyze_files(&discovered)) {
+    for (path, result) in discovered.iter().zip(analyze_files(&discovered, cache_dir)) {
         match result {
             Ok(file_facts) => {
                 files.push(path.clone());

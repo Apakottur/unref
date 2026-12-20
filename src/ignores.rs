@@ -7,6 +7,7 @@ use regex::Regex;
 use ruff_python_ast::token::{TokenKind, Tokens};
 use ruff_text_size::Ranged;
 use rustc_hash::FxHashSet;
+use serde::{Deserialize, Serialize};
 
 use crate::models::{Finding, Rule};
 use crate::positions::{SourcePositions, to_u32};
@@ -20,7 +21,7 @@ static START: LazyLock<Regex> =
 const NO_CODES: &str = "expected the codes to ignore, in brackets";
 
 /// A code that an ignore comment names.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct IgnoredCode {
     /// The code, which may not be known.
     pub code: String,
@@ -30,7 +31,7 @@ pub(crate) struct IgnoredCode {
 
 /// An `# unref: ignore[...]` comment, which ignores the findings of its line that have one of its
 /// codes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct IgnoreComment {
     /// The line of the comment, starting at 1.
     pub line: u32,

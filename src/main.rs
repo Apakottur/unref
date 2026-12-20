@@ -1,5 +1,6 @@
 //! An extremely fast Python dead code finder, written in Rust.
 
+mod cache;
 mod classes;
 mod config;
 mod definitions;
@@ -58,6 +59,10 @@ struct Cli {
     /// with a [tool.unref] table, falling back to the closest pyproject.toml.
     #[arg(long)]
     config: Option<PathBuf>,
+
+    /// Cache the definitions and references of each Python file in this directory.
+    #[arg(long)]
+    cache_dir: Option<PathBuf>,
 
     /// Number of threads. Defaults to one for each CPU.
     #[arg(long, short, value_parser = parse_jobs)]
@@ -224,7 +229,8 @@ fn main() -> ExitCode {
 
     options.python = environment;
     let mut timings = Timings::new(cli.timings);
-    let findings = pool.install(|| find_unused(&options, &paths, &mut timings));
+    let findings =
+        pool.install(|| find_unused(&options, &paths, cli.cache_dir.as_deref(), &mut timings));
 
     let output_format = cli.output_format.unwrap_or(options.output_format);
     let show_transitive = flag(
