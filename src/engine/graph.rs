@@ -104,7 +104,6 @@ pub(super) enum ReadKind {
 /// What the uses of the code followed so far read, so that each is looked up once.
 #[derive(Default)]
 struct Seen {
-    names: FxHashSet<(usize, Name)>,
     attributes: FxHashSet<Name>,
     keys: FxHashSet<String>,
     objects: FxHashSet<(usize, Vec<Name>)>,
@@ -142,6 +141,16 @@ impl<'a> Graph<'a> {
         let mut by_attribute: FxHashMap<String, Vec<DefinitionId>> = FxHashMap::default();
         let mut by_key: FxHashMap<String, Vec<DefinitionId>> = FxHashMap::default();
         let mut public: FxHashMap<usize, Vec<DefinitionId>> = FxHashMap::default();
+        // Only a few modules are passed on as objects or star imported, and few names are
+        // read through a module pattern. Index just those, even for code not yet reached.
+        let mut escaped = FxHashSet::default();
+        let mut star_imports = FxHashSet::default();
+        let mut patterns = FxHashSet::default();
+        for code in uses.iter() {
+            escaped.extend(code.escaped.iter().copied());
+            star_imports.extend(code.stars.iter().copied());
+            patterns.extend(code.patterns.iter().map(|(_, name)| name));
+        }
         for (id, file, definition) in project.definitions_by_file() {
             // Only a definition of the module itself is read by its name. A function or class that is a
             // local variable of a function, and a member of a class read in its class body, are read
@@ -176,7 +185,8 @@ impl<'a> Graph<'a> {
             // already, or every public name of the module if there is no `__all__`. A method, an
             // attribute, or a function or class that is a local variable of a function is not a name
             // of the module.
-            if !project.facts[file].references.has_all
+            if star_imports.contains(&file)
+                && !project.facts[file].references.has_all
                 && !definition.name.starts_with('_')
                 && definition.class.is_none()
                 && !is_local
@@ -202,13 +212,17 @@ impl<'a> Graph<'a> {
         let mut module_names: FxHashMap<usize, Vec<(Name, DefinitionId)>> = FxHashMap::default();
         let mut module_level: FxHashMap<Name, Vec<DefinitionId>> = FxHashMap::default();
         for ((file, name), ids) in &by_name {
-            let names = module_names.entry(*file).or_default();
-            names.extend(ids.iter().map(|&id| (name.clone(), id)));
-            module_level.entry(name.clone()).or_default().extend(ids);
+            if escaped.contains(file) {
+                let names = module_names.entry(*file).or_default();
+                names.extend(ids.iter().map(|&id| (name.clone(), id)));
+            }
+            if patterns.contains(name) {
+                module_level.entry(name.clone()).or_default().extend(ids);
+            }
         }
         // A module passed on as an object also gives out the names that it imports.
         let resolver = classes.hierarchy.resolver();
-        for file in uses.escaped_modules() {
+        for file in escaped {
             let names = imported_names(project, resolver, file);
             let found = names.into_iter().flat_map(|(name, origin)| {
                 let ids = by_name.get(&origin).into_iter().flatten();
@@ -286,6 +300,7 @@ impl<'a> Graph<'a> {
         roots: impl IntoIterator<Item = DefinitionId>,
     ) -> Vec<bool> {
         self.add(roots, Reason::Root);
+        let mut found = Vec::new();
         while let Some(code) = self.pending.pop_front() {
             let Some(uses) = self.uses.get(code) else {
                 for file in self.imports.get(&code).cloned().unwrap_or_default() {
@@ -294,10 +309,9 @@ impl<'a> Graph<'a> {
                 continue;
             };
             let mut seen = std::mem::take(&mut self.seen);
-            let mut found: Vec<DefinitionId> = Vec::new();
             self.look_up(uses, Some(&mut seen), &mut found);
             self.seen = seen;
-            self.add(found, Reason::Code(code));
+            self.add(found.drain(..), Reason::Code(code));
             for file in self.imports.get(&code).cloned().unwrap_or_default() {
                 self.run_module(file);
             }
@@ -373,12 +387,7 @@ impl<'a> Graph<'a> {
         found: &mut impl Extend<DefinitionId>,
     ) {
         for name in &uses.names {
-            if seen
-                .as_mut()
-                .is_none_or(|seen| seen.names.insert(name.clone()))
-            {
-                found.extend(self.by_name.get(name).into_iter().flatten().copied());
-            }
+            found.extend(self.by_name.get(name).into_iter().flatten().copied());
         }
         for attribute in &uses.attributes {
             if seen
