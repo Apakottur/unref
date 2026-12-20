@@ -83,8 +83,7 @@ impl DecoratorIndex {
                 .any(|decorator| self.registers(context, module, decorator, kind))
         } else if matches!(kind, Kind::Variable | Kind::Attribute) {
             definition
-                .wrapped_by
-                .as_ref()
+                .wrapped_by()
                 .is_some_and(|decorator| self.registers(context, module, decorator, kind))
         } else {
             false

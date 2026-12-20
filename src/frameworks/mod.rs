@@ -266,7 +266,7 @@ impl<'a> FrameworkRules<'a> {
                         if definition.kind == Kind::Class {
                             rules.class(&context, module, definition);
                         } else if definition.kind == Kind::Variable
-                            && let Some(written) = &definition.call
+                            && let Some(written) = definition.call()
                         {
                             let call = Call {
                                 written,
@@ -391,8 +391,7 @@ impl<'a> Context<'a> {
         ends: &[&str],
     ) -> bool {
         definition
-            .call
-            .as_ref()
+            .call()
             .is_some_and(|call| has_end(&self.hierarchy.resolve(module, call), package, ends))
     }
 
@@ -459,8 +458,7 @@ impl<'a> Context<'a> {
     #[inline]
     fn is_field(&self, definition: &Definition, module: usize) -> bool {
         definition
-            .annotation
-            .as_ref()
+            .annotation()
             .is_some_and(|annotation| !self.resolves_to(module, annotation, &CLASS_VARIABLES))
     }
 }

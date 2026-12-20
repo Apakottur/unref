@@ -1,5 +1,6 @@
 //! What a Python module refers to, as the walk of its syntax tree finds it.
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use ruff_python_ast::name::Name;
@@ -10,9 +11,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 /// itself.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Binding {
-    pub module: Option<String>,
+    pub module: Option<Name>,
     pub level: u32,
-    pub name: Option<String>,
+    pub name: Option<Name>,
 }
 
 /// The names that a scope imports, each with what it stands for. A name is bound to each module or
@@ -21,18 +22,23 @@ pub(crate) type Bindings = FxHashMap<String, Vec<Binding>>;
 
 /// A definition of a module, by its index in the definitions of the module, in the order of the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct Index(pub u32);
+pub(crate) struct Index(NonZeroU32);
 
 impl Index {
     /// Make the index of a definition from its position in the definitions of its module, which has
     /// fewer than `u32::MAX` of them.
     pub(crate) fn new(index: usize) -> Self {
-        Self(u32::try_from(index).expect("fewer definitions in a module than u32::MAX"))
+        // Store one more than the index so that an optional index also fits in four bytes.
+        let value = u32::try_from(index)
+            .ok()
+            .and_then(|i| i.checked_add(1))
+            .and_then(NonZeroU32::new);
+        Self(value.expect("fewer definitions in a module than u32::MAX"))
     }
 
     /// The index, to look the definition up in the definitions of its module.
     pub(crate) fn get(self) -> usize {
-        self.0 as usize
+        (self.0.get() - 1) as usize
     }
 }
 
@@ -86,11 +92,11 @@ pub(crate) enum Receiver {
 pub(crate) struct Import {
     pub owner: Owner,
     /// The module, as it is written.
-    pub module: Option<String>,
+    pub module: Option<Name>,
     /// The number of leading dots.
     pub level: u32,
     /// The name, `*` for a star import.
-    pub name: String,
+    pub name: Name,
 }
 
 /// The modules that a string with values in it can name, as `import_module(f"plugins.{name}")` does:
@@ -383,3 +389,17 @@ pub(crate) enum ConfigObject {
 /// function and the name of the variable, each with the dotted names of what they call as they are
 /// written, such as `FastAPI` for `app = FastAPI()`.
 pub(crate) type LocalCalls = FxHashMap<(Index, String), Vec<String>>;
+
+#[cfg(test)]
+mod tests {
+    use super::{Index, Owner};
+
+    #[test]
+    fn optional_definition_index() {
+        assert_eq!(size_of::<Owner>(), size_of::<u32>());
+        for position in [0, 1, u32::MAX as usize - 1] {
+            let owner = Some(Index::new(position));
+            assert_eq!(owner.map(Index::get), Some(position));
+        }
+    }
+}

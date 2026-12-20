@@ -1,6 +1,7 @@
 //! The names that the imports of a module bind.
 
 use ruff_python_ast as ast;
+use ruff_python_ast::name::Name;
 use rustc_hash::FxHashMap;
 
 use super::scopes::ScopeKind;
@@ -12,11 +13,11 @@ impl Walker<'_, '_> {
         let bindings = import.names.iter().map(|alias| match &alias.asname {
             // `import package.module` binds `package`.
             None => {
-                let package = alias.name.split('.').next().unwrap_or_default().to_string();
+                let package = alias.name.split('.').next().unwrap_or_default();
                 (
-                    package.clone(),
+                    package.to_string(),
                     Binding {
-                        module: Some(package),
+                        module: Some(Name::new(package)),
                         level: 0,
                         name: None,
                     },
@@ -25,7 +26,7 @@ impl Walker<'_, '_> {
             Some(asname) => (
                 asname.to_string(),
                 Binding {
-                    module: Some(alias.name.to_string()),
+                    module: Some(alias.name.id.clone()),
                     level: 0,
                     name: None,
                 },
@@ -37,14 +38,14 @@ impl Walker<'_, '_> {
 
     /// Add the names that a `from` import imports, and bind them.
     pub(super) fn visit_import_from(&mut self, import: &ast::StmtImportFrom) {
-        let module = import.module.as_ref().map(ToString::to_string);
+        let module = import.module.as_ref().map(|module| module.id.clone());
         let mut bindings = FxHashMap::default();
         for alias in &import.names {
             self.references.imports.insert(Import {
                 owner: self.owner,
                 module: module.clone(),
                 level: import.level,
-                name: alias.name.to_string(),
+                name: alias.name.id.clone(),
             });
             let bound = alias.asname.as_ref().unwrap_or(&alias.name).to_string();
             // `from module import name as name` at the top level re-exports the name, as `__all__`
@@ -71,7 +72,7 @@ impl Walker<'_, '_> {
                 Binding {
                     module: module.clone(),
                     level: import.level,
-                    name: Some(alias.name.to_string()),
+                    name: Some(alias.name.id.clone()),
                 },
             );
         }

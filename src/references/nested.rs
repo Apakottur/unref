@@ -228,7 +228,7 @@ impl<'a> Walker<'_, '_> {
             .arguments
             .as_deref()
             .map_or_default(|arguments| &*arguments.args);
-        let bases: Vec<String> = written_bases
+        let bases: Box<[String]> = written_bases
             .iter()
             .filter_map(|base| dotted_name(base, Unwrap::Subscript))
             .collect();

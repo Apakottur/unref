@@ -168,7 +168,7 @@ impl Marshmallow {
     /// Check whether an attribute of a module is set to a field: an instance of a field class, or what
     /// a function that returns one makes.
     fn is_field(&self, context: &Context, module: usize, attribute: &Definition) -> bool {
-        attribute.call.as_ref().is_some_and(|call| {
+        attribute.call().is_some_and(|call| {
             MARSHMALLOW_FIELDS.resolves(context, module, call)
                 || context.calls_any(module, call, &self.field_factories)
         })

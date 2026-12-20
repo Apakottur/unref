@@ -300,7 +300,12 @@ impl Walker<'_, '_> {
         for (name, binding) in statement {
             self.bind(&name);
             let binder = self.binder;
-            let bindings = self.scopes[binder].imports.entry(name).or_default();
+            // Almost every imported name has just one binding. A Vec growing from
+            // empty would reserve four, each holding a module and a name.
+            let bindings = self.scopes[binder]
+                .imports
+                .entry(name)
+                .or_insert_with(|| Vec::with_capacity(1));
             if !bindings.contains(&binding) {
                 bindings.push(binding);
             }

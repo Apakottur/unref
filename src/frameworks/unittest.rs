@@ -58,7 +58,7 @@ impl Rules for Unittest {
                     && let Some(source) =
                         module_name.resolve(binding.module.as_deref(), binding.level)
                 {
-                    self.imported.insert((source, name.clone()));
+                    self.imported.insert((source, name.to_string()));
                 }
             }
         }
