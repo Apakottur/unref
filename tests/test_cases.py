@@ -41,9 +41,9 @@ from pathlib import Path
 
 import pytest
 
+from tests._cli._files import case_projects
 from tests._unref import run
 
-_CASES_DIR = Path(__file__).parent / "cases"
 _EXPECT_PREFIX = "# expect:"
 _EXPECTED = re.compile(r"\s*(?P<column>\d+) \[(?P<code>[a-z-]+)\](?P<transitive> transitive)?\s*")
 # A finding as the command prints it: `path:line:column: code 'name'`, maybe followed by a detail.
@@ -113,7 +113,7 @@ def _actual_findings(
 
 @pytest.mark.parametrize(
     "case",
-    sorted(path for path in _CASES_DIR.iterdir() if path.is_dir()),
+    case_projects(),
     ids=lambda case: case.name,
 )
 @pytest.mark.parametrize("show_transitive", [False, True], ids=["default", "show-transitive"])

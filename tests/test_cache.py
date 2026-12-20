@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._cli._files import CASES_DIR, write_config
+from tests._cli._files import case_projects, write_config
 from tests._unref import Result, run
 
 # The time that the files of a copy are dated, in seconds since the epoch, long before any cache is written.
@@ -37,7 +37,7 @@ class _Project:
 
     def __init__(self, case: Path, directory: Path) -> None:
         self.root = directory / "project"
-        shutil.copytree(case, self.root)
+        shutil.copytree(case, self.root, ignore=shutil.ignore_patterns(_CACHE_DIR))
         self.given_config: Path | None = None
         if (case / "pyproject.toml").is_file():
             self.config: Path = self.root / "pyproject.toml"
@@ -131,7 +131,8 @@ def _change_call(project: _Project) -> bool:
             indent = body[: len(body) - len(body.lstrip())]
             if len(indent) <= len(match["indent"]) or body.lstrip().startswith(('"', "'")):
                 continue
-            return [*lines[: number + 1], f"{indent}print()\n", *lines[number + 1 :]]
+            # A call to an unmatched plain name is discarded. A method read changes the saved reads.
+            return [*lines[: number + 1], f"{indent}value.cache_probe_method()\n", *lines[number + 1 :]]
         return None
 
     return _edit_file(project, edit)
@@ -252,7 +253,7 @@ _EDITS: list[tuple[Callable[[_Project], bool], str | None]] = [
 
 @pytest.mark.parametrize(
     "case",
-    sorted(path for path in CASES_DIR.iterdir() if path.is_dir()),
+    case_projects(),
     ids=lambda case: case.name,
 )
 def test_warm_run(case: Path, tmp_path: Path) -> None:

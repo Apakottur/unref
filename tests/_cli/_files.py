@@ -9,6 +9,11 @@ from pathlib import Path
 CASES_DIR = Path(__file__).parent.parent / "cases"
 
 
+def case_projects() -> list[Path]:
+    """Exclude the cache left in the parent directory by earlier CLI tests."""
+    return sorted(path for path in CASES_DIR.iterdir() if path.is_dir() and path.name != ".unref_cache")
+
+
 def write_config(directory: Path, content: str = "", name: str = "unref.toml") -> Path:
     """
     Write a configuration file.

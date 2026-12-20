@@ -1793,6 +1793,21 @@ mod tests {
     }
 
     #[test]
+    fn a_new_typed_dict_field_makes_a_previously_unmatched_key_matter() {
+        let mut project =
+            Project::new(&[("reader.py", "print(data['title'])\n"), ("model.py", "")]);
+        assert_eq!(project.check().0, Path::Cold);
+        project.write(
+            "model.py",
+            "from typing import TypedDict\nclass Movie(TypedDict):\n    title: str\n    year: int\nprint(Movie)\n",
+        );
+        let (path, findings) = project.check();
+        assert_eq!(path, Path::Partial);
+        assert_eq!(findings, ["model.py:4:5 year"]);
+        assert_eq!(project.check().0, Path::Unchanged);
+    }
+
+    #[test]
     fn comment_moves_findings() {
         let mut project = Project::new(&[("a.py", A), ("b.py", B)]);
         project.check();

@@ -225,11 +225,13 @@ def test_invalid_jobs() -> None:
 
 def test_several_threads(tmp_path: Path) -> None:
     # The files are analyzed by several threads at once, which finds the same as one thread.
+    project = tmp_path / "project"
     for index in range(4):
-        shutil.copytree(CASES_DIR, tmp_path / f"copy_{index}")
+        shutil.copytree(CASES_DIR, project / f"copy_{index}", ignore=shutil.ignore_patterns(".unref_cache"))
 
-    one = run(tmp_path, jobs=1, show_transitive=True)
-    several = run(tmp_path, jobs=4, show_transitive=True)
+    # Both runs must do the analysis, even when the files are old enough to reuse.
+    one = run(project, jobs=1, show_transitive=True, cache_dir=tmp_path / "one")
+    several = run(project, jobs=4, show_transitive=True, cache_dir=tmp_path / "several")
 
     assert one.exit_code == 1
     assert one.stdout
