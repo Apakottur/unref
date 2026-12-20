@@ -1,10 +1,10 @@
 //! State that the threads of the check share: caches that fill as they are asked, and locks.
 
-use std::borrow::Borrow;
 use std::hash::{BuildHasher, Hash};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use rustc_hash::{FxBuildHasher, FxHashMap};
+use hashbrown::{Equivalent, HashTable};
+use rustc_hash::FxBuildHasher;
 
 /// The number of parts of a cache, each with its own lock, so that threads seldom wait for each other.
 const SHARDS: usize = 64;
@@ -15,7 +15,7 @@ const SHARDS: usize = 64;
 /// the value of a key must depend on the key alone. No lock is held while a value is computed, as
 /// computing it can read the cache.
 pub(crate) struct Memo<K, V> {
-    shards: [RwLock<FxHashMap<K, V>>; SHARDS],
+    shards: [RwLock<HashTable<(K, V)>>; SHARDS],
 }
 
 impl<K, V> Default for Memo<K, V> {
@@ -27,9 +27,8 @@ impl<K, V> Default for Memo<K, V> {
 }
 
 impl<K: Hash + Eq, V: Clone> Memo<K, V> {
-    fn shard<Q: Hash + ?Sized>(&self, key: &Q) -> &RwLock<FxHashMap<K, V>> {
+    fn shard(&self, hash: u64) -> &RwLock<HashTable<(K, V)>> {
         // The map of the shard uses the low and the high bits of the hash, so the middle ones pick it.
-        let hash = FxBuildHasher.hash_one(key);
         let shard = (hash >> 32) % SHARDS as u64;
         &self.shards[usize::try_from(shard).unwrap_or(0)]
     }
@@ -37,15 +36,24 @@ impl<K: Hash + Eq, V: Clone> Memo<K, V> {
     /// Get the value cached for a key.
     pub(crate) fn get<Q>(&self, key: &Q) -> Option<V>
     where
-        K: Borrow<Q>,
-        Q: Hash + Eq + ?Sized,
+        Q: Hash + Equivalent<K> + ?Sized,
     {
-        read(self.shard(key)).get(key).cloned()
+        let hash = FxBuildHasher.hash_one(key);
+        read(self.shard(hash))
+            .find(hash, |(stored, _)| key.equivalent(stored))
+            .map(|(_, value)| value.clone())
     }
 
     /// Cache the value of a key.
     pub(crate) fn insert(&self, key: K, value: V) {
-        write(self.shard(&key)).insert(key, value);
+        let hash = FxBuildHasher.hash_one(&key);
+        write(self.shard(hash))
+            .entry(
+                hash,
+                |(stored, _)| *stored == key,
+                |(stored, _)| FxBuildHasher.hash_one(stored),
+            )
+            .or_insert((key, value));
     }
 }
 
