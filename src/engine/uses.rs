@@ -138,8 +138,8 @@ impl FileUses {
 ///
 /// Returns the uses with the keys that the uses of each file read, by its index: the interfaces of the
 /// files that it looked into, the module names that it looked up, the modules outside the project that
-/// it asked for, and the project context if it read it. With `record`, it also returns the reads, which
-/// the cache keeps, and none otherwise.
+/// it asked for, and the project context if it read it. When a cache slot is pending, save the reads
+/// before dropping them.
 pub(super) fn find_uses(
     project: &Project,
     names: &NameTable,
@@ -148,7 +148,8 @@ pub(super) fn find_uses(
     framework_reads: &TypedDictReads,
     reused: Vec<Option<FileFound>>,
     record: bool,
-) -> (AllUses, FileKeys, Vec<FileReads>) {
+    mut pending: Vec<Option<&mut Vec<u8>>>,
+) -> (AllUses, FileKeys) {
     let resolver = classes.hierarchy.resolver();
     // The graph matches string keys only to TypedDict fields. Keep their names so that
     // unrelated mapping reads need no space in the graph.
@@ -474,7 +475,6 @@ pub(super) fn find_uses(
             }
         }
         // The fields that a framework reads whole, found apart from the reads of the file itself.
-        let mut whole_reads = WholeReads::default();
         for &(owner, value) in framework_reads.get(&file).into_iter().flatten() {
             let fields = whole_read_fields(
                 project,
@@ -496,17 +496,19 @@ pub(super) fn find_uses(
     // The uses of a file that the cache kept, and whose keys did not change, are not found again.
     let mut reused = reused;
     reused.resize_with(reads.len(), || None);
-    // The reads of each file are freed once its uses are found, unless they are recorded.
-    let (found, kept): (Vec<FileFound>, Vec<Option<FileReads>>) = reads
+    pending.resize_with(reads.len(), || None);
+    let found: Vec<FileFound> = reads
         .into_par_iter()
         .zip(reused)
+        .zip(pending)
         .enumerate()
-        .map(|(file, (reads, reused))| {
-            let found = reused.unwrap_or_else(|| file_uses(file, &reads));
-            (found, record.then_some(reads))
+        .map(|(file, ((reads, reused), slot))| {
+            if let Some(slot) = slot {
+                *slot = crate::cache::encode_reads(&reads);
+            }
+            reused.unwrap_or_else(|| file_uses(file, &reads))
         })
-        .unzip();
-    let kept: Vec<FileReads> = kept.into_iter().flatten().collect();
+        .collect();
     let mut keys = FileKeys::with_capacity(
         found.len(),
         found.iter().map(|(_, file_keys)| file_keys.len()).sum(),
@@ -519,7 +521,7 @@ pub(super) fn find_uses(
         })
         .collect();
     let uses = AllUses::from_files(project, files);
-    (uses, keys, kept)
+    (uses, keys)
 }
 
 /// The functions and methods of the project whose return is annotated with a TypedDict, so that a call

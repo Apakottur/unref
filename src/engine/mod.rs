@@ -341,7 +341,7 @@ fn check_files(
     );
     timings.end("framework rules");
     let names = &*project.table;
-    let (uses, keys, reads) = find_uses(
+    let (uses, keys) = find_uses(
         &project,
         names,
         &classes,
@@ -349,23 +349,17 @@ fn check_files(
         &rules.typed_dict_reads(),
         reused,
         record,
+        session
+            .as_deref_mut()
+            .map_or_default(cached::Session::pending_reads),
     );
     // No unit records keys after the uses, so the caches forget the keys of their answers.
     hierarchy.close_keys();
     timings.end("uses");
-    // The cache encodes and writes what it keeps of the files while the check goes on.
-    let findings = std::thread::scope(|scope| {
-        let (kept, ignored) = find_roots(&project, &hierarchy, options, &rules);
-        timings.end("roots");
-        // The roots keep the cores busy, and the reachability of the graph leaves most of them idle.
-        let preparing = session.map(|session| {
-            let (project, uses, keys) = (&project, &uses, &keys);
-            scope.spawn(move || {
-                session.prepare(project, uses, keys, reads);
-                session
-            })
-        });
-
+    let (kept, ignored) = find_roots(&project, &hierarchy, options, &rules);
+    timings.end("roots");
+    // Both the graph and the parallel cache encoder use the pool selected by --jobs.
+    let walk = || {
         let reveals = project
             .facts
             .iter()
@@ -429,17 +423,19 @@ fn check_files(
         )
         .into_iter()
         .unzip();
-        if let Some(preparing) = preparing {
-            let session = preparing
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            session.finish(&project, &keys, &hierarchy, &findings, &anchors);
-        }
-        let findings = with_discovery_errors(findings, discovery_errors);
-        timings.end("findings");
         std::mem::forget(graph);
+        (findings, anchors)
+    };
+    let findings = if let Some(session) = session {
+        let ((findings, anchors), ()) =
+            rayon::join(walk, || session.prepare(&project, &uses, &keys));
+        session.finish(&project, &keys, &hierarchy, &findings, &anchors);
         findings
-    });
+    } else {
+        walk().0
+    };
+    let findings = with_discovery_errors(findings, discovery_errors);
+    timings.end("findings");
     let files = project.files.clone();
 
     // The command exits after the check, and the system frees its memory at once, which is faster than

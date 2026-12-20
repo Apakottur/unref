@@ -380,8 +380,11 @@ mod change_tests {
 
     #[test]
     fn a_body_changes_the_reads_only() {
-        // A plain call, as the calls that a function returns are hints that frameworks read.
-        let changed = same("def f():\n    g()\n", "def f():\n    h()\n");
+        // Unmatched plain names are discarded, so both calls need a definition in the module.
+        let changed = same(
+            "def g(): pass\ndef h(): pass\ndef f():\n    g()\n",
+            "def g(): pass\ndef h(): pass\ndef f():\n    h()\n",
+        );
         assert_eq!(changed, (false, true));
     }
 

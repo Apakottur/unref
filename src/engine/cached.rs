@@ -102,9 +102,8 @@ enum Origin {
     /// The file, parsed in this run, with its row in the cache if it had one, its stamp, the records
     /// of its facts and of its reads once they are encoded, and what of it is as the cache kept it.
     ///
-    /// The parse keeps every core busy, so the records are encoded later, while the check leaves most
-    /// of them idle, by `Session::encode_parsed`: before the check changes the facts of the file, by
-    /// `Session::keep_original`, or else once the check no longer does.
+    /// Save the original records before the check rewrites them. Otherwise the reads are encoded
+    /// as each file finishes, and the facts when the cache is written.
     Parsed {
         row: Option<usize>,
         stamp: FileStamp,
@@ -1202,24 +1201,24 @@ impl Session<'_> {
         }
     }
 
-    /// Encode the facts, the reads and the uses of the files, make their rows, and write their records
-    /// to the cache. It runs while the check goes on, after the uses, which is all that it needs, while
-    /// the reachability of the graph leaves most cores idle.
-    ///
-    /// `reads` are those of the files, which the uses were found from. The facts and the reads of the
-    /// files that were parsed are encoded as they were parsed: but for those that the check changed,
-    /// which were encoded before it did, they are as the check no longer changes them.
-    ///
-    /// The files are encoded a few at a time, and their records written, so that the records of only a
-    /// few are held at once.
-    pub(super) fn prepare(
-        &mut self,
-        project: &Project,
-        uses: &AllUses,
-        keys: &FileKeys,
-        reads: Vec<FileReads>,
-    ) {
-        const FILES_AT_ONCE: usize = 2048;
+    /// Give each file that needs its reads saved a slot for the encoded bytes. Files read from
+    /// the cache keep their record, as do files saved before their reads were rewritten.
+    pub(super) fn pending_reads(&mut self) -> Vec<Option<&mut Vec<u8>>> {
+        self.origins
+            .iter_mut()
+            .map(|origin| match origin {
+                Some(Origin::Parsed { reads, .. }) if reads.is_none() => {
+                    Some(reads.insert(Vec::new()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Encode facts and uses in bounded batches while the graph is traversed. The original reads
+    /// have already been encoded, so the larger parsed reads can be dropped as each file finishes.
+    pub(super) fn prepare(&mut self, project: &Project, uses: &AllUses, keys: &FileKeys) {
+        const FILES_AT_ONCE: usize = 256;
         let index = self.store.map(Store::index);
         let old_row = |origin: &Origin| {
             match *origin {
@@ -1255,7 +1254,7 @@ impl Session<'_> {
         )
         .ok()
         .flatten() else {
-            // The cache is not written, so nothing is encoded.
+            // Another writer or an I/O error prevented the write.
             self.prepared = Some(Prepared {
                 files: Vec::new(),
                 writing: None,
@@ -1265,39 +1264,29 @@ impl Session<'_> {
 
         let count = project.files.len();
         let mut files = Vec::with_capacity(count);
-        let mut reads = reads.into_iter();
         let mut failed = false;
         for start in (0..count).step_by(FILES_AT_ONCE) {
             let end = (start + FILES_AT_ONCE).min(count);
-            let some_reads: Vec<FileReads> = reads.by_ref().take(end - start).collect();
-            let encoded: Vec<[Option<Vec<u8>>; 3]> = (start..end)
+            let encoded: Vec<_> = (start..end)
                 .into_par_iter()
                 .map(|file| {
-                    let (facts, reads) = match &self.origins[file] {
-                        Some(Origin::Parsed { facts, reads, .. }) => (
-                            facts.is_none().then(|| {
-                                encode_facts_with(
-                                    project.file_definitions(file),
-                                    &project.facts[file],
-                                )
-                            }),
-                            reads
-                                .is_none()
-                                .then(|| encode_reads(&some_reads[file - start])),
-                        ),
-                        _ => (None, None),
-                    };
+                    let facts = matches!(
+                        &self.origins[file],
+                        Some(Origin::Parsed { facts: None, .. })
+                    )
+                    .then(|| {
+                        encode_facts_with(project.file_definitions(file), &project.facts[file])
+                    });
                     let uses = (!self.reused[file]).then(|| {
                         self.encode_uses(project, uses, keys, file)
                             .map_or_default(|stored| encode(&stored))
                     });
-                    [facts, reads, uses]
+                    (facts, uses)
                 })
                 .collect();
-            drop(some_reads);
             let mut records: Vec<Vec<u8>> = vec![Vec::new()];
             let first = files.len();
-            for (file, [facts_bytes, reads_bytes, uses_bytes]) in (start..end).zip(encoded) {
+            for (file, (facts_bytes, uses_bytes)) in (start..end).zip(encoded) {
                 let origin = self.origins[file]
                     .take()
                     .expect("a file that parses has an origin");
@@ -1323,7 +1312,7 @@ impl Session<'_> {
                     } => (
                         stamp,
                         pending(facts.or(facts_bytes).expect("facts are encoded")),
-                        pending(reads.or(reads_bytes).expect("reads are encoded")),
+                        pending(reads.expect("reads are encoded")),
                     ),
                 };
                 let uses_record = match uses_bytes {
