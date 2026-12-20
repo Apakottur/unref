@@ -17,3 +17,15 @@ class OnlyAsValue:  # expect: 7 [unused-class]
 
 
 cast("OnlyInCast", 1), typing.cast("list[InTypingCast]", "OnlyAsValue")
+
+
+class OtherCast:  # expect: 7 [unused-class]
+    pass
+
+
+# A longer chain ending in `typing.cast` does not name the function from `typing`.
+def convert(api):
+    return api.typing.cast("OtherCast", 1)
+
+
+convert

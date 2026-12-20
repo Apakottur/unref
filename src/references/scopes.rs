@@ -1,6 +1,8 @@
 //! The scopes of a module while it is walked: the names that each binds, and where its reads go when
 //! it ends.
 
+use std::sync::Arc;
+
 use ruff_python_ast::Expr;
 use ruff_python_ast::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -91,13 +93,30 @@ pub(super) struct Scope {
     /// are not of its own names.
     pub(super) outer: Option<usize>,
     /// In a function or lambda, the names of its parameters.
-    pub(super) parameters: FxHashSet<String>,
+    pub(super) parameters: FxHashSet<Name>,
     /// In a function, the owner of a call of the builtin `locals()` in its body, which reads every
     /// function and class that the function defines.
     pub(super) locals_reader: Option<Owner>,
 }
 
 impl Scope {
+    /// Whether a name assigned here is local to the function.
+    pub(super) fn binds_locally(&self, name: &str) -> bool {
+        self.bound.contains(name)
+            && !self.global_names.contains(name)
+            && !self.nonlocal_names.contains(name)
+    }
+
+    /// A class resolves its own imports. Other reads in its body have already been
+    /// matched to any members bound at the point of the read.
+    fn is_local(&self, name: &str) -> bool {
+        match self.kind {
+            ScopeKind::Module => false,
+            ScopeKind::Class => self.imports.contains_key(name),
+            ScopeKind::Function => self.parameters.contains(name) || self.binds_locally(name),
+        }
+    }
+
     pub(super) fn new(kind: ScopeKind) -> Self {
         Self {
             kind,
@@ -292,19 +311,22 @@ impl Walker<'_, '_> {
     /// imports, which are matched once every module is known, and pass the rest on. A read of a
     /// function or class that is a local variable is a reference to the definitions of that name in
     /// the scope.
-    pub(super) fn close(&mut self, inner: usize, local_names: &FxHashSet<String>, target: Target) {
-        let reads = std::mem::take(&mut self.scopes[inner].reads);
+    pub(super) fn close(&mut self, inner: usize, target: Target) {
+        debug_assert_eq!(inner + 1, self.scopes.len());
+        let (outer, current) = self.scopes.split_at_mut(inner);
+        let scope = &mut current[0];
+        let reads = std::mem::take(&mut scope.reads);
         let (defined, other): (FxHashMap<String, Vec<usize>>, FxHashMap<_, _>) =
-            std::mem::take(&mut self.scopes[inner].functions_and_classes)
+            std::mem::take(&mut scope.functions_and_classes)
                 .into_iter()
-                .partition(|(name, _)| local_names.contains(name));
+                .partition(|(name, _)| scope.is_local(name));
         // A function or class whose name is declared `global` is a definition of the module. One whose
         // name is declared `nonlocal`, or is not local in a scope that it was passed on to, is a
         // variable of an enclosing function.
-        if let Target::Scope(scope) = target {
+        if let Target::Scope(parent) = target {
             for (name, indexes) in other {
-                if !self.scopes[inner].global_names.contains(&name) {
-                    self.scopes[scope]
+                if !scope.global_names.contains(&name) {
+                    outer[parent]
                         .functions_and_classes
                         .entry(name)
                         .or_default()
@@ -315,7 +337,7 @@ impl Walker<'_, '_> {
         self.references
             .local_definitions
             .extend(defined.values().flatten().copied());
-        if let Some(owner) = self.scopes[inner].locals_reader {
+        if let Some(owner) = scope.locals_reader {
             for &index in defined.values().flatten() {
                 self.references.local_reads.insert((owner, index));
                 self.references
@@ -323,16 +345,37 @@ impl Walker<'_, '_> {
                     .insert((owner, index, Vec::new()));
             }
         }
-        let scope = &self.scopes[inner];
         let own_class = scope
             .instance
-            .clone()
-            .filter(|instance| !scope.bound.contains(instance))
+            .as_deref()
+            .filter(|instance| !scope.bound.contains(*instance))
             .zip(scope.class);
-        let mut passed = Vec::new();
+        // Pass each read directly to its enclosing scope. At the module, a plain name can
+        // only reach a definition of this module. Attributes and patterns can reach other files.
+        let names: FxHashSet<&str> = match target {
+            Target::Scope(_) => FxHashSet::default(),
+            Target::Module => self
+                .definitions
+                .iter()
+                .filter(|definition| definition.class.is_none())
+                .map(|definition| definition.name.as_str())
+                .collect(),
+        };
+        let mut pass = |read: Read| match target {
+            Target::Scope(parent) => outer[parent].reads.push(read),
+            Target::Module => {
+                if !read.attributes.is_empty()
+                    || read.called.is_some()
+                    || names.contains(read.root.as_str())
+                    || read.root.contains(NAME_GAP)
+                {
+                    self.references.reads.insert(read);
+                }
+            }
+        };
         for read in reads {
             let root = read.root.as_str();
-            if let Some(pattern) = self.scopes[inner].module_patterns.get(root) {
+            if let Some(pattern) = scope.module_patterns.get(root) {
                 if let Some(first) = read.attributes.first() {
                     self.references.pattern_reads.insert((
                         read.owner,
@@ -347,13 +390,13 @@ impl Walker<'_, '_> {
                         .insert((read.owner, pattern.clone()));
                 }
             }
-            if let Some(bindings) = self.scopes[inner].imports.get(root) {
+            if let Some(bindings) = scope.imports.get(root) {
                 // A read of a name that is not local, at the module or declared `global`, is also a
                 // read of the name of the enclosing scope, without reading the object, as another
                 // binding of the name, such as a fallback in an `except ImportError`, can be the one
                 // that is read.
-                if !local_names.contains(root) {
-                    passed.push(Read {
+                if !scope.is_local(root) {
+                    pass(Read {
                         owner: read.owner,
                         root: read.root.clone(),
                         attributes: Vec::new(),
@@ -364,7 +407,7 @@ impl Walker<'_, '_> {
                 }
                 // The module that a string imports can be replaced in `sys.modules`, as tests do, so
                 // its names are also read from any object.
-                if self.scopes[inner].string_imports.contains(root) {
+                if scope.string_imports.contains(root) {
                     let names = read.attributes.iter().chain(&read.called).cloned();
                     self.references
                         .attributes
@@ -380,7 +423,7 @@ impl Walker<'_, '_> {
                         passed: read.passed,
                     });
                 }
-            } else if local_names.contains(read.root.as_str()) {
+            } else if scope.is_local(root) {
                 for &index in defined.get(read.root.as_str()).into_iter().flatten() {
                     self.references.local_reads.insert((read.owner, index));
                     if read.reads_object {
@@ -396,7 +439,7 @@ impl Walker<'_, '_> {
                 // class.
                 if let Some(class) = own_class
                     .as_ref()
-                    .filter(|(instance, _)| *instance == read.root)
+                    .filter(|(instance, _)| *instance == root)
                     .map(|(_, class)| *class)
                     && let Some(first) = attributes.next()
                 {
@@ -410,32 +453,19 @@ impl Walker<'_, '_> {
                     .attributes
                     .extend(names.map(|name| (read.owner, name)));
             } else {
-                passed.push(read);
+                pass(read);
             }
         }
-        match target {
-            Target::Scope(scope) => self.scopes[scope].reads.extend(passed),
-            // One at a time, as `extend` would make room for the repeated reads too.
-            Target::Module => {
-                // A plain name can only reach a definition of this module. Drop builtins and
-                // the extra reads of imports with no fallback definition before storing them.
-                // Attributes and patterns still need the other modules of the project.
-                let names: FxHashSet<&str> = self
-                    .definitions
-                    .iter()
-                    .filter(|definition| definition.class.is_none())
-                    .map(|definition| definition.name.as_str())
-                    .collect();
-                for read in passed {
-                    if !read.attributes.is_empty()
-                        || read.called.is_some()
-                        || names.contains(read.root.as_str())
-                        || read.root.contains(NAME_GAP)
-                    {
-                        self.references.reads.insert(read);
-                    }
-                }
-            }
+        // Keep the imports that later phases resolve, then release the rest of the scope.
+        if scope.kind == ScopeKind::Module {
+            self.references.bindings = Arc::new(std::mem::take(&mut scope.imports));
+        } else if let Some(function) = scope.function
+            && !scope.imports.is_empty()
+        {
+            self.references
+                .local_bindings
+                .insert(function, std::mem::take(&mut scope.imports));
         }
+        self.scopes.pop();
     }
 }

@@ -3,7 +3,6 @@
 use ruff_python_ast::visitor::Visitor;
 use ruff_python_ast::{self as ast, Expr, Parameters, Stmt};
 use ruff_text_size::Ranged;
-use rustc_hash::FxHashSet;
 
 use crate::definitions::{
     Definition, Kind, Unwrap, annotation_element_names, annotation_name, annotation_names,
@@ -64,8 +63,7 @@ impl<'a> Walker<'_, '_> {
         let inner = self.scope;
         self.scope = scope;
         self.binder = binder;
-        let local_names = self.scopes[inner].bound.clone();
-        self.close(inner, &local_names, Target::Scope(target));
+        self.close(inner, Target::Scope(target));
     }
 
     pub(super) fn visit_function_def(&mut self, function: &'a ast::StmtFunctionDef) {
@@ -101,35 +99,38 @@ impl<'a> Walker<'_, '_> {
         defined: Option<(Scope, Index)>,
         body: FunctionBody<'a>,
     ) {
-        let mut names: Vec<&str> = Vec::new();
+        let (mut body_scope, function) = match defined {
+            Some((body_scope, function)) => (body_scope, Some(function)),
+            None => (Scope::new(ScopeKind::Function), None),
+        };
         let mut defaults: Vec<&Expr> = Vec::new();
         let mut annotations: Vec<&Expr> = Vec::new();
-        let mut annotated: Vec<(String, Vec<String>)> = Vec::new();
-        let mut element_annotated: Vec<(String, Vec<String>)> = Vec::new();
         if let Some(parameters) = parameters {
             for parameter in parameters {
-                names.push(parameter.name().as_str());
-                if let Some((_, function)) = &defined {
+                body_scope.parameters.insert(parameter.name().id.clone());
+                if let Some(function) = function {
                     self.hints
                         .parameters
-                        .insert((*function, parameter.name().to_string()));
+                        .insert((function, parameter.name().to_string()));
                 }
                 if let Some(default) = parameter.default() {
                     defaults.push(default);
                 }
                 if let Some(annotation) = parameter.annotation() {
                     annotations.push(annotation);
-                    annotated.push((parameter.name().to_string(), annotation_names(annotation)));
-                    element_annotated.push((
+                    body_scope
+                        .annotations
+                        .insert(parameter.name().to_string(), annotation_names(annotation));
+                    body_scope.element_annotations.insert(
                         parameter.name().to_string(),
                         annotation_element_names(annotation),
-                    ));
-                    if let Some((_, function)) = &defined {
+                    );
+                    if let Some(function) = function {
                         let name = annotation_name(annotation);
                         if !name.is_empty() {
                             self.hints
                                 .annotated_parameters
-                                .insert((*function, parameter.name().to_string()), name);
+                                .insert((function, parameter.name().to_string()), name);
                         }
                     }
                 }
@@ -139,39 +140,37 @@ impl<'a> Walker<'_, '_> {
         // The decorators, the default values and the annotations are evaluated where the function is
         // defined, so they do not see its local variables, and what they bind is not tracked.
         let binder = self.binder;
-        self.binder = self.push_scope(Scope::new(ScopeKind::Function));
-        for default in defaults {
-            self.visit_expr(default);
-        }
-        for decorator in decorators {
-            self.visit_expr(&decorator.expression);
-        }
-        // A type hint of a parameter or the return reads no value of the object that it names, except
-        // that a decorator can read the signature of the function, as FastAPI and Typer read the
-        // members of an enum that annotates a parameter.
-        for annotation in annotations {
-            self.in_signature = decorators.is_empty();
-            self.visit_expr(annotation);
-            self.visit_type_strings(annotation);
-        }
-        self.in_signature = true;
-        if let Some(annotation) = returns {
-            self.visit_expr(annotation);
-            self.visit_type_strings(annotation);
+        if !defaults.is_empty()
+            || !decorators.is_empty()
+            || !annotations.is_empty()
+            || returns.is_some()
+        {
+            self.binder = self.push_scope(Scope::new(ScopeKind::Function));
+            for default in defaults {
+                self.visit_expr(default);
+            }
+            for decorator in decorators {
+                self.visit_expr(&decorator.expression);
+            }
+            // A type hint of a parameter or the return reads no value of the object that it names, except
+            // that a decorator can read the signature of the function, as FastAPI and Typer read the
+            // members of an enum that annotates a parameter.
+            for annotation in annotations {
+                self.in_signature = decorators.is_empty();
+                self.visit_expr(annotation);
+                self.visit_type_strings(annotation);
+            }
+            self.in_signature = true;
+            if let Some(annotation) = returns {
+                self.visit_expr(annotation);
+                self.visit_type_strings(annotation);
+            }
+            self.scopes.pop();
         }
         self.in_signature = false;
 
         // The body runs only when the function is called. A lambda has no name, and is part of the code
         // that it is in.
-        let (mut body_scope, function) = match defined {
-            Some((body_scope, function)) => (body_scope, Some(function)),
-            None => (Scope::new(ScopeKind::Function), None),
-        };
-        body_scope.annotations.extend(annotated);
-        body_scope.element_annotations.extend(element_annotated);
-        body_scope
-            .parameters
-            .extend(names.iter().map(|name| (*name).to_string()));
         let (scope, owner) = (self.scope, self.owner);
         body_scope.function_parent = Some(self.reads_target(scope));
         self.scope = self.push_scope(body_scope);
@@ -189,37 +188,26 @@ impl<'a> Walker<'_, '_> {
         self.owner = owner;
 
         let inner_scope = &mut self.scopes[inner];
-        // A variable declared `global` or `nonlocal` is not local to the function.
-        let mut local_names: FxHashSet<String> = inner_scope
-            .bound
-            .iter()
-            .filter(|name| {
-                !inner_scope.global_names.contains(*name)
-                    && !inner_scope.nonlocal_names.contains(*name)
-            })
-            .cloned()
-            .collect();
         // A variable that is assigned the result of a call is bound, so it is local unless declared
         // `global` or `nonlocal`.
         let calls = std::mem::take(&mut inner_scope.calls);
         if let Some(function) = function {
             let calls = calls
                 .into_iter()
-                .filter(|(name, _)| local_names.contains(name));
+                .filter(|(name, _)| inner_scope.binds_locally(name));
             self.hints
                 .local_calls
                 .extend(calls.map(|(name, called)| ((function, name), called)));
             let patterns = inner_scope
                 .module_patterns
                 .iter()
-                .filter(|(name, _)| local_names.contains(*name));
+                .filter(|(name, _)| inner_scope.binds_locally(name));
             self.hints.local_patterns.extend(
                 patterns.map(|(name, pattern)| ((function, name.clone()), pattern.clone())),
             );
         }
-        local_names.extend(names.iter().map(|name| (*name).to_string()));
         let target = self.reads_target(scope);
-        self.close(inner, &local_names, Target::Scope(target));
+        self.close(inner, Target::Scope(target));
     }
 
     /// Add a class, and what it defines and refers to.
@@ -316,9 +304,8 @@ impl<'a> Walker<'_, '_> {
 
         // The names that the class body imports are resolved in it, and its other reads are of names
         // that it had not bound yet, so they go on.
-        let imported = self.scopes[inner].imports.keys().cloned().collect();
         let target = self.reads_target(inner);
-        self.close(inner, &imported, Target::Scope(target));
+        self.close(inner, Target::Scope(target));
         // The name is bound once the class is defined.
         self.bind_definition(class.name.as_str(), index);
     }
