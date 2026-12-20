@@ -130,12 +130,19 @@ pub(super) fn find_uses(
     framework_reads: &TypedDictReads,
 ) -> AllUses {
     let resolver = classes.hierarchy.resolver();
-    // The names of the TypedDicts, so that a value that cannot be one is not resolved.
-    let mut typed_dict_names: FxHashSet<&str> = classes
-        .typed_dicts()
-        .map(|(class, _)| project.definitions[class].name.as_str())
-        .collect();
-    // And the variables of modules that are assigned one, such as `Message = Request | Response`.
+    // The graph matches string keys only to TypedDict fields. Keep their names so that
+    // unrelated mapping reads need no space in the graph.
+    let mut typed_dict_names = FxHashSet::default();
+    let mut field_names = FxHashSet::default();
+    for (class, fields) in classes.typed_dicts() {
+        typed_dict_names.insert(project.definitions[class].name.as_str());
+        field_names.extend(
+            fields
+                .iter()
+                .map(|&id| project.definitions[id].name.as_str()),
+        );
+    }
+    // Include module variables assigned a TypedDict, such as `Message = Request | Response`.
     let aliases: Vec<&str> = project
         .facts
         .iter()
@@ -300,8 +307,8 @@ pub(super) fn find_uses(
                     .insert((parts, name.clone()));
             }
         }
-        for (owner, name) in &reads.attributes {
-            uses.entry(*owner).attributes.insert(name.clone());
+        for (owner, name) in reads.attributes {
+            uses.entry(owner).attributes.insert(name);
         }
         for (owner, receiver, name) in &reads.members {
             let (Receiver::Own(class) | Receiver::Super(class)) = *receiver;
@@ -317,8 +324,10 @@ pub(super) fn find_uses(
             }
             uses.entry(*owner).add_member(found, name);
         }
-        for (owner, name) in &reads.keys {
-            uses.entry(*owner).extra_mut().keys.insert(name.clone());
+        for (owner, name) in reads.keys {
+            if field_names.contains(name.as_str()) {
+                uses.entry(owner).extra_mut().keys.insert(name);
+            }
         }
         for read in &reads.whole_reads {
             let mut fields = whole_read_fields(
@@ -492,6 +501,9 @@ fn whole_read_fields<'a>(
     key: Option<&'a str>,
     nested: bool,
 ) -> Vec<DefinitionId> {
+    if typed_dict_names.is_empty() {
+        return Vec::new();
+    }
     // A TypedDict is called by its name, or by a name that it is imported as.
     let (root, _) = value.split_once('.').unwrap_or((value, ""));
     let last = value.rsplit('.').next().unwrap_or(value);
@@ -688,5 +700,27 @@ impl Uses {
                 self.attributes.insert(name.clone());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FileUses;
+    use crate::references::Index;
+
+    #[test]
+    fn file_uses_keep_the_module_and_functions_separate() {
+        let mut file = FileUses::new(5);
+        let first = Some(Index::new(0));
+        let last = Some(Index::new(4));
+        file.entry(last).extra_mut().stars.insert(7);
+        file.entry(None).definitions.insert(1);
+        file.entry(first).definitions.insert(2);
+
+        assert!(file.entry(None).definitions.contains(&1));
+        assert!(!file.entry(first).definitions.contains(&1));
+        assert!(file.entry(first).extra.is_none());
+        assert!(file.entry(last).extra.as_ref().unwrap().stars.contains(&7));
+        assert_eq!(file.uses.len(), 3);
     }
 }
