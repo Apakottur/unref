@@ -145,7 +145,7 @@ impl<'a> Graph<'a> {
         let mut escaped = FxHashSet::default();
         let mut star_imports = FxHashSet::default();
         let mut patterns = FxHashSet::default();
-        for code in uses.iter().filter_map(|uses| uses.extra.as_deref()) {
+        for code in uses.extra() {
             escaped.extend(code.escaped.iter().copied());
             star_imports.extend(code.stars.iter().copied());
             patterns.extend(code.patterns.iter().map(|(_, name)| name));

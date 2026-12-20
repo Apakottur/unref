@@ -7,6 +7,7 @@ use ruff_python_ast::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::definitions::property_name;
+use crate::frameworks::TypedDictReads;
 use crate::references::{FileReads, Owner, Receiver, WholeRead};
 use crate::resolver::{Resolver, imported_name, join};
 use crate::sync::Memo;
@@ -26,12 +27,6 @@ pub(super) struct Uses {
     pub(super) definitions: FxHashSet<DefinitionId>,
     /// Only allocate the less common kinds of reads when one occurs.
     pub(super) extra: Option<Box<ExtraUses>>,
-}
-
-impl Uses {
-    fn extra_mut(&mut self) -> &mut ExtraUses {
-        self.extra.get_or_insert_default()
-    }
 }
 
 /// Reads of mapping keys, enums, module patterns, escaped modules and star imports.
@@ -63,32 +58,24 @@ pub(super) struct AllUses {
 impl AllUses {
     const NONE: u32 = u32::MAX;
 
-    fn new(codes: usize) -> Self {
-        Self {
-            slots: vec![Self::NONE; codes],
-            uses: Vec::new(),
+    /// Each file has already collected all the reads of its owners, including framework reads.
+    fn from_files(project: &Project, files: Vec<Vec<(Owner, Uses)>>) -> Self {
+        let mut slots = vec![Self::NONE; project.files.len() + project.definitions.len()];
+        let mut uses = Vec::with_capacity(files.iter().map(Vec::len).sum());
+        for (file, owners) in files.into_iter().enumerate() {
+            for (owner, reads) in owners {
+                slots[project.code(file, owner)] =
+                    u32::try_from(uses.len()).expect("fewer codes than u32::MAX");
+                uses.push(reads);
+            }
         }
+        Self { slots, uses }
     }
 
-    /// Get the uses of a code, to add to them.
-    fn entry(&mut self, code: CodeId) -> &mut Uses {
-        let slot = &mut self.slots[code];
-        if *slot == Self::NONE {
-            *slot = u32::try_from(self.uses.len()).expect("fewer codes than u32::MAX");
-            self.uses.push(Uses::default());
-        }
-        &mut self.uses[*slot as usize]
-    }
-
-    /// Set the uses of a code that has none yet.
-    fn insert(&mut self, code: CodeId, uses: Uses) {
-        self.slots[code] = u32::try_from(self.uses.len()).expect("fewer codes than u32::MAX");
-        self.uses.push(uses);
-    }
-
-    /// The uses of every code that uses something.
-    pub(super) fn iter(&self) -> impl Iterator<Item = &Uses> {
-        self.uses.iter()
+    /// Only the owners with extra reads can use a module pattern, pass on a module or
+    /// import it with a star.
+    pub(super) fn extra(&self) -> impl Iterator<Item = &ExtraUses> {
+        self.uses.iter().filter_map(|uses| uses.extra.as_deref())
     }
 
     /// Get the uses of a code, or None if it uses nothing.
@@ -101,21 +88,29 @@ impl AllUses {
 /// The objects that an imported name stands for, as `imported_objects` finds them, shared.
 type Objects = Arc<[(usize, Vec<Name>)]>;
 
-/// What the codes of one file use, in the order that each first uses something.
-#[derive(Default)]
+/// What the owners of one file use, in the order that each first uses something.
 struct FileUses {
-    positions: FxHashMap<CodeId, usize>,
-    uses: Vec<(CodeId, Uses)>,
+    /// Slot zero is the module. Each definition has the slot after its index in the file.
+    positions: Vec<usize>,
+    uses: Vec<(Owner, Uses)>,
 }
 
 impl FileUses {
-    /// Get the uses of a code, to add to them.
-    fn entry(&mut self, code: CodeId) -> &mut Uses {
-        let position = *self.positions.entry(code).or_insert_with(|| {
-            self.uses.push((code, Uses::default()));
-            self.uses.len() - 1
-        });
-        &mut self.uses[position].1
+    fn new(definitions: usize) -> Self {
+        Self {
+            positions: vec![usize::MAX; definitions + 1],
+            uses: Vec::new(),
+        }
+    }
+
+    /// Get the uses of an owner, to add to them.
+    fn entry(&mut self, owner: Owner) -> &mut Uses {
+        let position = &mut self.positions[owner.map_or(0, |index| index.get() + 1)];
+        if *position == usize::MAX {
+            *position = self.uses.len();
+            self.uses.push((owner, Uses::default()));
+        }
+        &mut self.uses[*position].1
     }
 }
 
@@ -132,7 +127,7 @@ pub(super) fn find_uses(
     project: &Project,
     classes: &Classes,
     reads: Vec<FileReads>,
-    framework_reads: &[(usize, Owner, String)],
+    framework_reads: &TypedDictReads,
 ) -> AllUses {
     let resolver = classes.hierarchy.resolver();
     // The names of the TypedDicts, so that a value that cannot be one is not resolved.
@@ -170,13 +165,13 @@ pub(super) fn find_uses(
         })
     };
     // Each file is read on its own, and its uses are those of its own codes.
-    let file_uses = |(file, reads): (usize, FileReads)| -> Vec<(CodeId, Uses)> {
-        let mut uses = FileUses::default();
+    let file_uses = |(file, reads): (usize, FileReads)| -> Vec<(Owner, Uses)> {
+        let mut uses = FileUses::new(project.file_definitions(file).len());
         let mut whole_reads = WholeReads::default();
         let references = &project.facts[file].references;
         let module = &project.names[file].name;
         for read in &reads.reads {
-            let owner_uses = uses.entry(project.code(file, read.owner));
+            let owner_uses = uses.entry(read.owner);
             owner_uses.names.insert((file, read.root.clone()));
             // A plain name needs no chain unless it can read an enum.
             if read.reads_object && enum_names.contains_key(&file) {
@@ -204,7 +199,7 @@ pub(super) fn find_uses(
         }
 
         for read in &reads.imported_reads {
-            let owner_uses = uses.entry(project.code(file, read.owner));
+            let owner_uses = uses.entry(read.owner);
             let Some(mut dotted) = imported_name(&project.names[file], &read.binding) else {
                 owner_uses
                     .attributes
@@ -270,7 +265,7 @@ pub(super) fn find_uses(
                 .resolve(import.module.as_deref(), import.level)
                 .unwrap_or_default();
             for &imported in project.files_by_name.get(&module).into_iter().flatten() {
-                let owner_uses = uses.entry(project.code(file, import.owner));
+                let owner_uses = uses.entry(import.owner);
                 owner_uses.extra_mut().stars.insert(imported);
                 let names = star_imported_names.get(&imported).unwrap_or_else(|| {
                     let names = Arc::new(imported_public_names(project, resolver, imported));
@@ -282,10 +277,7 @@ pub(super) fn find_uses(
         }
 
         for owner in &reads.passed_self {
-            uses.entry(project.code(file, *owner))
-                .extra_mut()
-                .escaped
-                .insert(file);
+            uses.entry(*owner).extra_mut().escaped.insert(file);
         }
         for (owner, pattern) in &reads.passed_patterns {
             let mut parts = pattern.parts.clone();
@@ -293,26 +285,23 @@ pub(super) fn find_uses(
                 parts[0] = first;
                 let matching = (0..project.files.len())
                     .filter(|&module| project.matches_pattern(module, &parts));
-                uses.entry(project.code(file, *owner))
-                    .extra_mut()
-                    .escaped
-                    .extend(matching);
+                for module in matching {
+                    uses.entry(*owner).extra_mut().escaped.insert(module);
+                }
             }
         }
         for (owner, pattern, name) in &reads.pattern_reads {
             let mut parts = pattern.parts.clone();
             if let Some(first) = project.names[file].resolve(Some(&parts[0]), pattern.level) {
                 parts[0] = first;
-                uses.entry(project.code(file, *owner))
+                uses.entry(*owner)
                     .extra_mut()
                     .patterns
                     .insert((parts, name.clone()));
             }
         }
         for (owner, name) in &reads.attributes {
-            uses.entry(project.code(file, *owner))
-                .attributes
-                .insert(name.clone());
+            uses.entry(*owner).attributes.insert(name.clone());
         }
         for (owner, receiver, name) in &reads.members {
             let (Receiver::Own(class) | Receiver::Super(class)) = *receiver;
@@ -326,14 +315,10 @@ pub(super) fn find_uses(
             {
                 found.extend(classes.own_attributes(project, class, plain));
             }
-            uses.entry(project.code(file, *owner))
-                .add_member(found, name);
+            uses.entry(*owner).add_member(found, name);
         }
         for (owner, name) in &reads.keys {
-            uses.entry(project.code(file, *owner))
-                .extra_mut()
-                .keys
-                .insert(name.clone());
+            uses.entry(*owner).extra_mut().keys.insert(name.clone());
         }
         for read in &reads.whole_reads {
             let mut fields = whole_read_fields(
@@ -372,13 +357,11 @@ pub(super) fn find_uses(
                         },
                     })
             {
-                uses.entry(project.code(file, read.owner))
-                    .definitions
-                    .extend(fields);
+                uses.entry(read.owner).definitions.extend(fields);
             }
         }
         for (owner, index) in &reads.local_reads {
-            uses.entry(project.code(file, *owner))
+            uses.entry(*owner)
                 .definitions
                 .insert(project.first_definition[file] + index);
         }
@@ -389,7 +372,7 @@ pub(super) fn find_uses(
                 .iter()
                 .filter(|definition| definition.class.is_none())
                 .map(|definition| (file, Name::new(&definition.name)));
-            uses.entry(project.code(file, *owner)).names.extend(names);
+            uses.entry(*owner).names.extend(names);
         }
         // An object of a function is read by its name in the module, such as an enum in a function.
         for (owner, index, attributes) in &reads.local_objects {
@@ -397,42 +380,29 @@ pub(super) fn find_uses(
             let mut parts = vec![Name::new(&definition.qualified_name)];
             parts.extend(attributes.iter().cloned());
             if reads_enum(file, &parts) {
-                uses.entry(project.code(file, *owner))
-                    .extra_mut()
-                    .objects
-                    .insert((file, parts));
+                uses.entry(*owner).extra_mut().objects.insert((file, parts));
+            }
+        }
+        // A framework that validates or serializes a TypedDict reads the values of its fields whole too.
+        for &(owner, value) in framework_reads.get(&file).into_iter().flatten() {
+            let fields = whole_read_fields(
+                project,
+                classes,
+                &typed_dict_names,
+                &mut whole_reads,
+                file,
+                value,
+                None,
+                true,
+            );
+            if !fields.is_empty() {
+                uses.entry(owner).definitions.extend(fields);
             }
         }
         uses.uses
     };
-    let found: Vec<Vec<(CodeId, Uses)>> =
-        reads.into_par_iter().enumerate().map(file_uses).collect();
-    let mut uses = AllUses::new(project.files.len() + project.definitions.len());
-    uses.uses
-        .reserve_exact(found.iter().map(Vec::len).sum::<usize>() + framework_reads.len());
-    for (code, code_uses) in found.into_iter().flatten() {
-        uses.insert(code, code_uses);
-    }
-    let mut whole_reads = WholeReads::default();
-    // A framework that validates or serializes a TypedDict reads the values of its fields whole too.
-    for (file, owner, value) in framework_reads {
-        let fields = whole_read_fields(
-            project,
-            classes,
-            &typed_dict_names,
-            &mut whole_reads,
-            *file,
-            value,
-            None,
-            true,
-        );
-        if !fields.is_empty() {
-            uses.entry(project.code(*file, *owner))
-                .definitions
-                .extend(fields);
-        }
-    }
-    uses
+    let found = reads.into_par_iter().enumerate().map(file_uses).collect();
+    AllUses::from_files(project, found)
 }
 
 /// The functions and methods of the project whose return is annotated with a TypedDict, so that a call
@@ -705,6 +675,10 @@ fn imported_objects(
 }
 
 impl Uses {
+    fn extra_mut(&mut self) -> &mut ExtraUses {
+        self.extra.get_or_insert_default()
+    }
+
     /// Add a read of a member: the definitions that it can stand for, or its name if it is not known
     /// what it is read from.
     fn add_member(&mut self, found: Option<Vec<DefinitionId>>, name: &Name) {
