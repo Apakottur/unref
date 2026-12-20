@@ -50,7 +50,8 @@ const PART_BITS: u32 = PARTS.trailing_zeros();
 const PART_MASK: u32 = (1 << PART_BITS) - 1;
 
 /// The names of a part of a table and their numbers, which are kept together under one lock so that
-/// they never differ.
+/// they never differ. Grow each part on demand so small projects pay only for the names they use.
+#[derive(Default)]
 struct Part {
     /// The number of each name.
     ids: FxHashMap<&'static str, NameId>,
@@ -66,19 +67,6 @@ struct Part {
 /// one by one.
 pub(crate) struct Names {
     parts: [RwLock<Part>; PARTS],
-}
-
-/// The names that each part has room for at first. A large project has tens of thousands of names,
-/// and a part that grows does so under its lock, while the threads that want the part wait.
-const PART_ROOM: usize = 1024;
-
-impl Default for Part {
-    fn default() -> Self {
-        Self {
-            ids: FxHashMap::with_capacity_and_hasher(PART_ROOM, FxBuildHasher),
-            texts: Vec::with_capacity(PART_ROOM),
-        }
-    }
 }
 
 impl Default for Names {
