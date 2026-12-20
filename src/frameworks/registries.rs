@@ -131,7 +131,7 @@ impl Registry {
         {
             return true;
         }
-        if !file.hints.parameters.contains(&key) {
+        if !file.hints.has_parameter(function, name) {
             return false;
         }
         let definition = &file.definitions[function.get()];

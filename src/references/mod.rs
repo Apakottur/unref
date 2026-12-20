@@ -215,7 +215,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
                 if name.ctx == ExprContext::Load {
                     self.add_read(&name.id, Vec::new(), None, false);
                 } else {
-                    self.bind(name.id.as_str());
+                    self.bind(&name.id);
                 }
             }
             Expr::Attribute(attribute) => {
@@ -336,7 +336,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
                     while let Some(enclosing) = self.scopes[binder].enclosing {
                         binder = enclosing;
                     }
-                    self.scopes[binder].bound.insert(name.id.to_string());
+                    self.scopes[binder].bound.insert(name.id.clone());
                 }
             }
             _ => walk_expr(self, expr),
@@ -361,7 +361,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
     fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
         let ExceptHandler::ExceptHandler(inner) = handler;
         if let Some(name) = &inner.name {
-            self.bind(name.as_str());
+            self.bind(&name.id);
         }
         walk_except_handler(self, handler);
     }
@@ -374,7 +374,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
             | Pattern::MatchStar(ast::PatternMatchStar {
                 name: Some(name), ..
             }) => {
-                self.bind(name.as_str());
+                self.bind(&name.id);
             }
             Pattern::MatchMapping(mapping) => {
                 // A mapping pattern reads its keys.
@@ -382,7 +382,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
                     self.add_key(key);
                 }
                 if let Some(rest) = &mapping.rest {
-                    self.bind(rest.as_str());
+                    self.bind(&rest.id);
                 }
             }
             Pattern::MatchClass(class) => {
@@ -393,5 +393,47 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
             _ => {}
         }
         walk_pattern(self, pattern);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Index, SourcePositions, walk_module};
+
+    #[test]
+    fn parameters_belong_to_their_function() {
+        let source = concat!(
+            "def outer(first, *, last):\n",
+            "    def inner(second): pass\n",
+            "def empty(): pass\n",
+            "def other(first): pass\n",
+        );
+        let parsed = ruff_python_parser::parse_module(source).expect("valid source");
+        let (_, _, hints) = walk_module(parsed.syntax(), &SourcePositions::new(source), false);
+        assert!(hints.has_parameter(Index::new(0), "last"));
+        assert!(!hints.has_parameter(Index::new(0), "second"));
+        assert!(hints.has_parameter(Index::new(1), "second"));
+        assert!(!hints.has_parameter(Index::new(1), "first"));
+        assert!(!hints.has_parameter(Index::new(2), "first"));
+        assert!(hints.has_parameter(Index::new(3), "first"));
+    }
+
+    #[test]
+    fn comprehension_target_shadows_the_container_annotation() {
+        let source = concat!(
+            "def dump(rows: list[Row]):\n",
+            "    [save(rows) for _ in rows]\n",
+            "    [skip(rows) for rows in rows]\n",
+        );
+        let parsed = ruff_python_parser::parse_module(source).expect("valid source");
+        let (_, references, _) = walk_module(parsed.syntax(), &SourcePositions::new(source), false);
+        let reads = |reader| {
+            references
+                .whole_reads
+                .iter()
+                .any(|read| read.value == "Row" && read.reader.as_deref() == Some(reader))
+        };
+        assert!(reads("save"));
+        assert!(!reads("skip"));
     }
 }

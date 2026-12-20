@@ -35,7 +35,7 @@ pub(super) struct Scope {
     /// that are left out. A lambda and a comprehension hold no definitions.
     pub(super) kind: ScopeKind,
     /// The names that the scope binds, which are its local variables.
-    pub(super) bound: FxHashSet<String>,
+    pub(super) bound: FxHashSet<Name>,
     /// The names that the scope declares `global`.
     pub(super) global_names: FxHashSet<String>,
     /// The names that the scope declares `nonlocal`.
@@ -59,7 +59,7 @@ pub(super) struct Scope {
     /// index in the definitions of the module.
     pub(super) defined: FxHashMap<String, usize>,
     /// In a method, the name of its first parameter, usually `self` or `cls`.
-    pub(super) instance: Option<String>,
+    pub(super) instance: Option<Name>,
     /// In a class or a method, the class.
     pub(super) class: Option<Index>,
     /// In a function or a method, the function.
@@ -264,23 +264,23 @@ impl Walker<'_, '_> {
     }
 
     /// Bind a name in the current scope.
-    pub(super) fn bind(&mut self, name: &str) {
+    pub(super) fn bind(&mut self, name: &Name) {
         let scope = &mut self.scopes[self.binder];
         if scope.kind == ScopeKind::Module {
-            scope.calls.remove(name);
+            scope.calls.remove(name.as_str());
         }
-        scope.bound.insert(name.to_string());
+        scope.bound.insert(name.clone());
     }
 
     /// Bind the name of a function or class, given with its index in the definitions of the module, if
     /// it is a local variable of a function or a member of a class. The name of a function or class of
     /// a module is not bound, since it is a definition that is matched by its name.
-    pub(super) fn bind_definition(&mut self, name: &str, index: usize) {
+    pub(super) fn bind_definition(&mut self, name: &Name, index: usize) {
         let binder = self.binder;
         let scope = &mut self.scopes[binder];
         let definitions = match scope.kind {
             ScopeKind::Module => {
-                scope.calls.remove(name);
+                scope.calls.remove(name.as_str());
                 return;
             }
             ScopeKind::Class => &mut scope.members,
@@ -296,7 +296,7 @@ impl Walker<'_, '_> {
     /// `except`, the first import is the one that counts. Within one statement, the last one does.
     pub(super) fn bind_imports(&mut self, statement: FxHashMap<String, Binding>) {
         for (name, binding) in statement {
-            self.bind(&name);
+            self.bind(&Name::new(&name));
             let binder = self.binder;
             // Almost every imported name has just one binding. A Vec growing from
             // empty would reserve four, each holding a module and a name.

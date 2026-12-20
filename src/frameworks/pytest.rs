@@ -217,7 +217,7 @@ impl Fixtures {
                 if names.contains(name.as_str())
                     && tests_and_fixtures.contains(&(module, *function))
                 {
-                    parameters.insert((module, *function, name.clone()));
+                    parameters.insert((module, *function, name.to_string()));
                 }
             }
         }

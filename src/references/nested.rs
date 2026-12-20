@@ -85,7 +85,7 @@ impl<'a> Walker<'_, '_> {
             FunctionBody::Statements(&function.body),
         );
         // The name is bound once the function is defined, after its decorators are evaluated.
-        self.bind_definition(function.name.as_str(), index.get());
+        self.bind_definition(&function.name.id, index.get());
     }
 
     /// Add what a function or lambda refers to, with the scope of its body and the function, or None
@@ -110,7 +110,7 @@ impl<'a> Walker<'_, '_> {
                 if let Some(function) = function {
                     self.hints
                         .parameters
-                        .insert((function, parameter.name().to_string()));
+                        .push((function, parameter.name().id.clone()));
                 }
                 if let Some(default) = parameter.default() {
                     defaults.push(default);
@@ -300,6 +300,6 @@ impl<'a> Walker<'_, '_> {
         let target = self.reads_target(inner);
         self.close(inner, Target::Scope(target));
         // The name is bound once the class is defined.
-        self.bind_definition(class.name.as_str(), index);
+        self.bind_definition(&class.name.id, index);
     }
 }

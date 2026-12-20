@@ -300,8 +300,9 @@ pub(crate) struct Hints {
     /// with the dotted name of its annotation as it is written, without its type arguments, such as
     /// `Flask` for `app: Flask`.
     pub annotated_parameters: FxHashMap<(Index, String), String>,
-    /// The parameters of the functions, by the function and the name of the parameter.
-    pub parameters: FxHashSet<(Index, String)>,
+    /// The parameters in definition order. The walk adds all the parameters of a function
+    /// before visiting any function nested in it.
+    pub parameters: Vec<(Index, Name)>,
     /// The functions that return or yield the result of a call, or a local variable that is assigned
     /// one, each with the dotted names of what they call as they are written, such as `Flask` for
     /// `return Flask(__name__)`.
@@ -352,6 +353,19 @@ pub(crate) struct Hints {
     /// provides, each with the class, the dotted name of what it calls as it is written, such as
     /// `implementer`, and the dotted names of the interfaces as they are written.
     pub interface_declarations: FxHashSet<(Implementer, String, Vec<String>)>,
+}
+
+impl Hints {
+    /// Look up a parameter by searching only the names of its function.
+    pub(crate) fn has_parameter(&self, function: Index, name: &str) -> bool {
+        let start = self
+            .parameters
+            .partition_point(|(index, _)| *index < function);
+        self.parameters[start..]
+            .iter()
+            .take_while(|(index, _)| *index == function)
+            .any(|(_, parameter)| parameter == name)
+    }
 }
 
 /// The class that a call can declare interfaces of zope.interface for.

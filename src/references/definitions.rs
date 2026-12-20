@@ -277,7 +277,7 @@ impl<'a> Walker<'_, '_> {
                 .chain(parameters.args.iter())
                 .next()
                 .filter(|_| !is_static)
-                .map(|parameter| parameter.parameter.name.to_string());
+                .map(|parameter| parameter.parameter.name.id.clone());
             scope.defined_in = enclosing.defined_in;
             scope.class = enclosing.class;
             class = enclosing.class;
