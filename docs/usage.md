@@ -35,7 +35,7 @@ repos:
       - id: ruff-check
       - id: ruff-format
   - repo: https://github.com/Apakottur/unref-pre-commit
-    rev: v0.7.4
+    rev: v0.7.5
     hooks:
       - id: unref
 ```
@@ -50,7 +50,7 @@ hooks = [{ id = "ruff-check" }, { id = "ruff-format" }]
 
 [[repos]]
 repo = "https://github.com/Apakottur/unref-pre-commit"
-rev = "v0.7.4"
+rev = "v0.7.5"
 hooks = [{ id = "unref" }]
 ```
 
