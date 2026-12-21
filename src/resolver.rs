@@ -9,7 +9,7 @@ use ruff_python_stdlib::builtins::is_python_builtin;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::definitions::LOCALS;
-use crate::external::ExternalModules;
+use crate::external::{ExternalInputs, ExternalModules};
 use crate::modules::ModuleName;
 use crate::references::Binding;
 use crate::symbols::ModuleSymbols;
@@ -74,6 +74,10 @@ struct StarImport {
 type Located = Arc<[(usize, String)]>;
 
 impl Resolver {
+    pub(crate) fn external_inputs(&self) -> ExternalInputs {
+        lock(&self.external).inputs()
+    }
+
     /// Make the resolver from the symbols of each module of the project, by the index of its file, the
     /// files of the project by their module name, and the modules outside the project.
     pub(crate) fn new(

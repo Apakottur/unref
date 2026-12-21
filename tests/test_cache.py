@@ -18,12 +18,15 @@ def test_reuse_and_repair(tmp_path: Path) -> None:
     assert "unused-function 'unused'" in expected.stdout
     assert not cache.exists()
     assert run(cwd=tmp_path, args=_CACHE) == expected
-    (entry,) = (path for path in cache.rglob("*") if path.is_file() and path.name != ".gitignore")
+    (findings,) = cache.rglob("findings")
+    (entry,) = (path for path in findings.parent.iterdir() if path.name not in {".gitignore", "findings"})
+    findings.unlink()
     os.utime(entry, (1, 1))
     stamp = entry.stat().st_mtime_ns
     assert run(cwd=tmp_path, args=_CACHE) == expected
     assert entry.stat().st_mtime_ns == stamp
 
+    findings.unlink()
     data = entry.read_bytes()
     entry.write_bytes(bytes([data[0] ^ 1]) + data[1:])
     assert run(cwd=tmp_path, args=_CACHE) == expected
@@ -98,3 +101,70 @@ def test_cache_dir_with_explicit_config(tmp_path: Path) -> None:
     (src / "example.py").write_text("def unused(): pass\n")
     assert "unused-function 'unused'" in run(cwd=src, config=config).stdout
     assert (src / "configured").is_dir()
+
+
+def test_reuse_findings(tmp_path: Path) -> None:
+    """Reuse the findings before parsing, but apply the current output options."""
+    (tmp_path / "example.py").write_text("def unused(): pass\n")
+    expected = run(cwd=tmp_path)
+    assert run(cwd=tmp_path, args=_CACHE) == expected
+    hit = run(cwd=tmp_path, args=_CACHE, timings=True, exit_zero=True)
+    assert "cached findings" in hit.stderr
+    assert "parse and walk" not in hit.stderr
+    assert hit.stdout == expected.stdout
+    assert hit.exit_code == 0
+    assert run(cwd=tmp_path, args=_CACHE, output_format="github") == run(cwd=tmp_path, output_format="github")
+
+    (entry,) = (tmp_path / ".cache").rglob("findings")
+    entry.write_bytes(b"broken")
+    assert run(cwd=tmp_path, args=_CACHE) == expected
+    assert "cached findings" in run(cwd=tmp_path, args=_CACHE, timings=True).stderr
+
+
+def test_changed_config_and_selection(tmp_path: Path) -> None:
+    (tmp_path / "example.py").write_text("def unused(): pass\n")
+    config = write_config(tmp_path)
+    assert "unused-function 'unused'" in run(cwd=tmp_path, config=config, args=_CACHE).stdout
+    config.write_text('used-names = ["unused"]\n')
+    assert run(cwd=tmp_path, config=config, args=_CACHE).stdout == ""
+
+    (tmp_path / "another.py").write_text("def another(): pass\n")
+    assert "unused-function 'another'" in run(cwd=tmp_path, config=config, args=_CACHE).stdout
+    assert run("example.py", cwd=tmp_path, config=config, args=_CACHE).stdout == ""
+
+
+def test_changed_external_module(tmp_path: Path) -> None:
+    """Notice a new import, an edit to an external base class and a different search path."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "main.py").write_text(
+        "from external_library import Base\nclass Child(Base):\n    def method(self): pass\nChild()\n"
+    )
+    packages = tmp_path / "packages"
+    packages.mkdir()
+    env = {"PYTHONPATH": str(packages)}
+    assert run(cwd=src, env=env, args=_CACHE) == run(cwd=src, env=env)
+    library = packages / "external_library.py"
+    library.write_text("class Base:\n    def method(self): pass\n")
+    assert run(cwd=src, env=env, args=_CACHE).stdout == ""
+    assert "cached findings" in run(cwd=src, env=env, args=_CACHE, timings=True).stderr
+
+    library.write_text("class Base:\n    def other_(self): pass\n")
+    expected = run(cwd=src, env=env)
+    assert "unused-method 'method'" in expected.stdout
+    assert run(cwd=src, env=env, args=_CACHE) == expected
+    assert run(cwd=src, args=_CACHE) == run(cwd=src)
+
+
+def test_unselected_package_marker(tmp_path: Path) -> None:
+    """An __init__.py outside the selected files changes how a module can be imported."""
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "helper.py").write_text("def public(): pass\n")
+    (tmp_path / "consumer.py").write_text("from helper import public\npublic()\n")
+    paths = ["pkg/helper.py", "consumer.py"]
+    assert run(*paths, cwd=tmp_path, args=_CACHE).stdout == ""
+    (package / "__init__.py").touch()
+    expected = run(*paths, cwd=tmp_path)
+    assert "unused-function 'public'" in expected.stdout
+    assert run(*paths, cwd=tmp_path, args=_CACHE) == expected

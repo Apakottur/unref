@@ -13,7 +13,7 @@ pub(crate) const DEFAULT_DUMMY_VARIABLE_RGX: &str = r"^(_+|(_+[a-zA-Z0-9_]*[a-zA
 macro_rules! frameworks {
     ($($framework:ident => $name:literal,)*) => {
         /// A framework whose built-in rules can apply, by its name in the `frameworks` option.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
         pub(crate) enum Framework {
             $($framework,)*
         }
@@ -149,7 +149,7 @@ impl Rule {
 }
 
 /// What the findings of a rule do, as the `rules` option sets it, with the levels of ty.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) enum Level {
     /// The findings are printed, and the command fails.
     Error,
@@ -243,7 +243,7 @@ impl fmt::Display for Finding {
 /// Options that apply only to some of the definitions of a project, on top of those of the project.
 ///
 /// An override needs at least one selector, and applies to what matches all of its selectors.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Override {
     /// Selects the definitions in these files and directories.
     pub paths: Vec<PathBuf>,
