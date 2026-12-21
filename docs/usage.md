@@ -30,7 +30,7 @@ leaves out:
 ```yaml
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
+    rev: v0.17.7
     hooks:
       - id: ruff-check
       - id: ruff-format
@@ -45,7 +45,7 @@ prek supports `.pre-commit-config.yaml`. You can also configure the same hooks i
 ```toml
 [[repos]]
 repo = "https://github.com/astral-sh/ruff-pre-commit"
-rev = "v0.17.6"
+rev = "v0.17.7"
 hooks = [{ id = "ruff-check" }, { id = "ruff-format" }]
 
 [[repos]]
