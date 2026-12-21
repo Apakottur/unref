@@ -120,6 +120,15 @@ and the global ignore file configured with `core.excludesFile`.
 respect-gitignore = false
 ```
 
+### `cache-dir`
+
+The directory where `unref` stores its cache. Caching is off by default.
+
+```toml
+[tool.unref]
+cache-dir = ".unref_cache"
+```
+
 ### `python`
 
 The project's Python environment: a path to a virtual environment, an interpreter, or a `sys.prefix`.

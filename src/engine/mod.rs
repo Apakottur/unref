@@ -96,7 +96,10 @@ pub(crate) fn find_unused(
     let mut syntax_errors: FxHashMap<Arc<Path>, Finding> = FxHashMap::default();
     let mut files = Vec::new();
     let mut facts = Vec::new();
-    for (path, result) in discovered.iter().zip(analyze_files(&discovered)) {
+    for (path, result) in discovered
+        .iter()
+        .zip(analyze_files(&discovered, options.cache_dir.as_deref()))
+    {
         match result {
             Ok(file_facts) => {
                 files.push(path.clone());
