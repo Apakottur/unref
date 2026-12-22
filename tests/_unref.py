@@ -52,6 +52,7 @@ def run(
     output_format: str | None = None,
     show_files: bool = False,
     exit_zero: bool = False,
+    cache: bool = False,
     timings: bool = False,
     version: bool = False,
     args: Sequence[str] = (),
@@ -60,7 +61,7 @@ def run(
     binary: Path = UNREF,
 ) -> Result:
     """
-    Run the command. An option that is None or False is not passed.
+    Run the command without caching unless the test opts in.
 
     Args:
         paths: The files and directories to check.
@@ -75,6 +76,7 @@ def run(
         output_format: The `--output-format` option.
         show_files: The `--show-files` option.
         exit_zero: The `--exit-zero` option.
+        cache: Omit `--no-cache` to exercise caching.
         timings: The `--timings` option.
         version: The `--version` option.
         args: Other arguments, as they are written on the command line, such as a short option.
@@ -86,6 +88,8 @@ def run(
         What the run gives.
     """
     command: list[str | Path] = [binary]
+    if not cache:
+        command.append("--no-cache")
     values: dict[str, str | Path | int | None] = {
         "--config": config,
         "--python": python,

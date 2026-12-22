@@ -12,8 +12,8 @@ use crate::config::Config;
 use crate::models::{Finding, Rule};
 use crate::modules::resolve;
 
-/// The patterns that are excluded by default, before the `exclude` ones. The same as ty's defaults.
-const DEFAULT_EXCLUDE: [&str; 20] = [
+/// The patterns that are excluded by default, before the `exclude` ones. As in ty, plus our cache.
+const DEFAULT_EXCLUDE: [&str; 21] = [
     "**/.bzr/",
     "**/.direnv/",
     "**/.eggs/",
@@ -27,6 +27,7 @@ const DEFAULT_EXCLUDE: [&str; 20] = [
     "**/.ruff_cache/",
     "**/.svn/",
     "**/.tox/",
+    "**/.unref_cache/",
     "**/.venv/",
     "**/__pypackages__/",
     "**/_build/",

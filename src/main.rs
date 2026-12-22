@@ -60,9 +60,13 @@ struct Cli {
     #[arg(long)]
     config: Option<PathBuf>,
 
-    /// Directory where unref stores its cache.
+    /// Directory where unref stores its cache. Defaults to .unref_cache in the project root.
     #[arg(long)]
     cache_dir: Option<PathBuf>,
+
+    /// Skip reading and writing the cache.
+    #[arg(long)]
+    no_cache: bool,
 
     /// Number of threads. Defaults to one for each CPU.
     #[arg(long, short, value_parser = parse_jobs)]
@@ -228,7 +232,11 @@ fn main() -> ExitCode {
     };
 
     options.python = environment;
-    options.cache_dir = cli.cache_dir.or(options.cache_dir);
+    options.cache_dir = (!cli.no_cache).then(|| {
+        cli.cache_dir
+            .or(options.cache_dir)
+            .unwrap_or_else(|| options.root.join(".unref_cache"))
+    });
     let mut timings = Timings::new(cli.timings);
     let findings = pool.install(|| find_unused(&options, &paths, &mut timings));
 

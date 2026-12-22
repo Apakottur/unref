@@ -122,11 +122,11 @@ respect-gitignore = false
 
 ### `cache-dir`
 
-The directory where `unref` stores its cache. Caching is off by default.
+The directory where `unref` stores its cache. Defaults to `.unref_cache` in the project root.
 
 ```toml
 [tool.unref]
-cache-dir = ".unref_cache"
+cache-dir = ".cache/unref"
 ```
 
 ### `python`
