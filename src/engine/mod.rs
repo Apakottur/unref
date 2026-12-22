@@ -107,13 +107,13 @@ pub(crate) fn find_unused(
         .as_ref()
         .filter(|_| discovery.errors.is_empty())
         .and_then(|cache| cached::entry(cache, options));
+    let mut keys = Vec::new();
     if let (Some(cache), Some(entry)) = (&cache, &entry)
-        && let Some(findings) = cached::read(entry, cache, &roots, &discovered)
+        && let Some(findings) = cached::read(entry, cache, &roots, &discovered, &mut keys)
     {
         timings.end("cached findings");
         return findings;
     }
-    let mut keys = Vec::new();
     let mut syntax_errors: FxHashMap<Arc<Path>, Finding> = FxHashMap::default();
     let mut files = Vec::new();
     let mut facts = Vec::new();

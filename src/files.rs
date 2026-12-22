@@ -65,16 +65,26 @@ pub(crate) fn analyze_files(
             .map(|path| analyze_file(path, None))
             .collect();
     };
+    // The check for cached findings may already have read and hashed all the sources.
+    let hashed = !keys.is_empty();
     keys.resize(paths.len(), 0);
     paths
         .par_iter()
         .zip(keys.par_iter_mut())
-        .map(|(path, key)| analyze_file(path, Some((cache, key))))
+        .map(|(path, key)| {
+            if hashed && let Some(facts) = cache.entry(path, *key).read() {
+                return Ok(facts);
+            }
+            analyze_file(path, Some((cache, key)))
+        })
         .collect()
 }
 
 /// Find what a Python file defines and refers to, or a finding if it cannot be read or does not parse.
-fn analyze_file(path: &Arc<Path>, cache: Option<(&Cache, &mut u64)>) -> Result<FileFacts, Finding> {
+pub(crate) fn analyze_file(
+    path: &Path,
+    cache: Option<(&Cache, &mut u64)>,
+) -> Result<FileFacts, Finding> {
     let syntax_error = |line: u32, column: u32, name: String| {
         Finding::new(path.to_path_buf(), line, column, Rule::InvalidSyntax, name)
     };
