@@ -49,7 +49,7 @@ repos:
       - id: ruff-check
       - id: ruff-format
   - repo: https://github.com/Apakottur/unref-pre-commit
-    rev: v0.7.5
+    rev: v0.8.0
     hooks:
       - id: unref
 ```
