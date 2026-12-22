@@ -7,6 +7,7 @@ Command-line options override the corresponding [configuration](configuration.md
 
 - `--config <CONFIG>`: Use an explicit [configuration file](configuration.md#configuration-files).
 - `--cache-dir <CACHE_DIR>` sets the [cache directory](configuration.md#cache-dir).
+- `--no-cache` skips reading and writing the cache.
 - `--python <PYTHON>`: The [`python`](configuration.md#python) option.
 - `--output-format <OUTPUT_FORMAT>`: The [`output-format`](configuration.md#output-format) option.
 - `--show-transitive`, `--no-show-transitive`: The [`show-transitive`](configuration.md#show-transitive) option.

@@ -1,4 +1,4 @@
-"""Check that reusing parsed files gives the same findings as parsing them again."""
+"""Check that cached and uncached checks give the same findings."""
 
 import os
 from pathlib import Path
@@ -6,30 +6,71 @@ from pathlib import Path
 from tests._cli._files import write_config
 from tests._unref import run
 
-_CACHE = ["--cache-dir", ".cache"]
+
+def test_default_cache(tmp_path: Path) -> None:
+    """Use the project root even when invoked from a subdirectory."""
+    write_config(tmp_path, "[tool.unref]\n", "pyproject.toml")
+    src = tmp_path / "src"
+    src.mkdir()
+    source = src / "example.py"
+    source.write_text("def unused(): pass\n")
+    cache = tmp_path / ".unref_cache"
+
+    assert run(cwd=src, cache=True, show_files=True).exit_code == 0
+    assert not cache.exists()
+    expected = run(cwd=src)
+    assert not cache.exists()
+    assert run(cwd=src, cache=True) == expected
+    assert cache.is_dir()
+    assert not (src / ".unref_cache").exists()
+    assert "cached findings" in run(cwd=src, cache=True, timings=True).stderr
+    assert "parse and walk" in run(cwd=src, timings=True).stderr
+
+    # A check with caching disabled must leave the previous result intact.
+    source.write_text("def changed(): pass\n")
+    assert "unused-function 'changed'" in run(cwd=src).stdout
+    source.write_text("def unused(): pass\n")
+    assert "cached findings" in run(cwd=src, cache=True, timings=True).stderr
+
+
+def test_cache_directory_excluded(tmp_path: Path) -> None:
+    cache = tmp_path / ".unref_cache"
+    cache.mkdir()
+    (cache / "example.py").touch()
+    assert run(cwd=tmp_path, show_files=True, respect_gitignore=False).stdout == ""
+
+
+def test_no_cache_overrides_directory(tmp_path: Path) -> None:
+    write_config(tmp_path, '[tool.unref]\ncache-dir = "configured"\n', "pyproject.toml")
+    (tmp_path / "example.py").write_text("def unused(): pass\n")
+    assert run(cwd=tmp_path).exit_code == 1
+    assert run(cwd=tmp_path, args=["--cache-dir", "override"]).exit_code == 1
+    assert not (tmp_path / "configured").exists()
+    assert not (tmp_path / "override").exists()
+    assert not (tmp_path / ".unref_cache").exists()
 
 
 def test_reuse_and_repair(tmp_path: Path) -> None:
     """A hit leaves the entry alone. A damaged entry is replaced."""
     write_config(tmp_path)
     (tmp_path / "example.py").write_text("def unused(): pass\n")
-    cache = tmp_path / ".cache"
+    cache = tmp_path / ".unref_cache"
     expected = run(cwd=tmp_path)
     assert "unused-function 'unused'" in expected.stdout
     assert not cache.exists()
-    assert run(cwd=tmp_path, args=_CACHE) == expected
+    assert run(cwd=tmp_path, cache=True) == expected
     (findings,) = cache.rglob("findings")
     (entry,) = (path for path in findings.parent.iterdir() if path.name not in {".gitignore", "findings"})
     findings.unlink()
     os.utime(entry, (1, 1))
     stamp = entry.stat().st_mtime_ns
-    assert run(cwd=tmp_path, args=_CACHE) == expected
+    assert run(cwd=tmp_path, cache=True) == expected
     assert entry.stat().st_mtime_ns == stamp
 
     findings.unlink()
     data = entry.read_bytes()
     entry.write_bytes(bytes([data[0] ^ 1]) + data[1:])
-    assert run(cwd=tmp_path, args=_CACHE) == expected
+    assert run(cwd=tmp_path, cache=True) == expected
     assert entry.read_bytes() == data
 
 
@@ -40,18 +81,18 @@ def test_changed_caller(tmp_path: Path) -> None:
     caller = tmp_path / "main.py"
     caller.write_text("import library\nlibrary.one()\n")
     stamp = caller.stat().st_mtime_ns
-    assert "unused-function 'two'" in run(cwd=tmp_path, args=_CACHE).stdout
+    assert "unused-function 'two'" in run(cwd=tmp_path, cache=True).stdout
 
     caller.write_text("import library\nlibrary.two()\n")
     os.utime(caller, ns=(stamp, stamp))
     expected = run(cwd=tmp_path)
     assert "unused-function 'one'" in expected.stdout
-    assert run(cwd=tmp_path, args=_CACHE) == expected
+    assert run(cwd=tmp_path, cache=True) == expected
 
     caller.write_text("def broken(\n")
-    assert run(cwd=tmp_path, args=_CACHE) == run(cwd=tmp_path)
+    assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
     caller.unlink()
-    assert run(cwd=tmp_path, args=_CACHE, show_transitive=True) == run(cwd=tmp_path, show_transitive=True)
+    assert run(cwd=tmp_path, cache=True, show_transitive=True) == run(cwd=tmp_path, show_transitive=True)
 
 
 def test_changed_framework_files(tmp_path: Path) -> None:
@@ -63,18 +104,18 @@ def test_changed_framework_files(tmp_path: Path) -> None:
     (versions.parent / "env.py").touch()
     template = versions.parent / "script.py.mako"
     template.touch()
-    assert "unused-function 'upgrade'" not in run(cwd=tmp_path, args=_CACHE).stdout
+    assert "unused-function 'upgrade'" not in run(cwd=tmp_path, cache=True).stdout
     template.unlink()
     expected = run(cwd=tmp_path)
     assert "unused-function 'upgrade'" in expected.stdout
-    assert run(cwd=tmp_path, args=_CACHE) == expected
+    assert run(cwd=tmp_path, cache=True) == expected
 
 
 def test_unavailable_cache(tmp_path: Path) -> None:
     write_config(tmp_path)
     (tmp_path / "example.py").write_text("def unused(): pass\n")
-    (tmp_path / ".cache").touch()
-    assert run(cwd=tmp_path, args=_CACHE) == run(cwd=tmp_path)
+    (tmp_path / ".unref_cache").touch()
+    assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
 
 
 def test_cache_dir_in_pyproject(tmp_path: Path) -> None:
@@ -84,12 +125,12 @@ def test_cache_dir_in_pyproject(tmp_path: Path) -> None:
     src.mkdir()
     (src / "example.py").write_text("def unused(): pass\n")
 
-    result = run(cwd=src, args=_CACHE)
+    result = run(cwd=src, cache=True, args=["--cache-dir", "override"])
     assert "unused-function 'unused'" in result.stdout
-    assert (src / ".cache").is_dir()
+    assert (src / "override").is_dir()
     assert not (tmp_path / "configured").exists()
 
-    assert run(cwd=src) == result
+    assert run(cwd=src, cache=True) == result
     assert (tmp_path / "configured").is_dir()
 
 
@@ -99,7 +140,7 @@ def test_cache_dir_with_explicit_config(tmp_path: Path) -> None:
     src = tmp_path / "src"
     src.mkdir()
     (src / "example.py").write_text("def unused(): pass\n")
-    assert "unused-function 'unused'" in run(cwd=src, config=config).stdout
+    assert "unused-function 'unused'" in run(cwd=src, config=config, cache=True).stdout
     assert (src / "configured").is_dir()
 
 
@@ -107,30 +148,30 @@ def test_reuse_findings(tmp_path: Path) -> None:
     """Reuse the findings before parsing, but apply the current output options."""
     (tmp_path / "example.py").write_text("def unused(): pass\n")
     expected = run(cwd=tmp_path)
-    assert run(cwd=tmp_path, args=_CACHE) == expected
-    hit = run(cwd=tmp_path, args=_CACHE, timings=True, exit_zero=True)
+    assert run(cwd=tmp_path, cache=True) == expected
+    hit = run(cwd=tmp_path, cache=True, timings=True, exit_zero=True)
     assert "cached findings" in hit.stderr
     assert "parse and walk" not in hit.stderr
     assert hit.stdout == expected.stdout
     assert hit.exit_code == 0
-    assert run(cwd=tmp_path, args=_CACHE, output_format="github") == run(cwd=tmp_path, output_format="github")
+    assert run(cwd=tmp_path, cache=True, output_format="github") == run(cwd=tmp_path, output_format="github")
 
-    (entry,) = (tmp_path / ".cache").rglob("findings")
+    (entry,) = (tmp_path / ".unref_cache").rglob("findings")
     entry.write_bytes(b"broken")
-    assert run(cwd=tmp_path, args=_CACHE) == expected
-    assert "cached findings" in run(cwd=tmp_path, args=_CACHE, timings=True).stderr
+    assert run(cwd=tmp_path, cache=True) == expected
+    assert "cached findings" in run(cwd=tmp_path, cache=True, timings=True).stderr
 
 
 def test_changed_config_and_selection(tmp_path: Path) -> None:
     (tmp_path / "example.py").write_text("def unused(): pass\n")
     config = write_config(tmp_path)
-    assert "unused-function 'unused'" in run(cwd=tmp_path, config=config, args=_CACHE).stdout
+    assert "unused-function 'unused'" in run(cwd=tmp_path, config=config, cache=True).stdout
     config.write_text('used-names = ["unused"]\n')
-    assert run(cwd=tmp_path, config=config, args=_CACHE).stdout == ""
+    assert run(cwd=tmp_path, config=config, cache=True).stdout == ""
 
     (tmp_path / "another.py").write_text("def another(): pass\n")
-    assert "unused-function 'another'" in run(cwd=tmp_path, config=config, args=_CACHE).stdout
-    assert run("example.py", cwd=tmp_path, config=config, args=_CACHE).stdout == ""
+    assert "unused-function 'another'" in run(cwd=tmp_path, config=config, cache=True).stdout
+    assert run("example.py", cwd=tmp_path, config=config, cache=True).stdout == ""
 
 
 def test_changed_external_module(tmp_path: Path) -> None:
@@ -143,17 +184,17 @@ def test_changed_external_module(tmp_path: Path) -> None:
     packages = tmp_path / "packages"
     packages.mkdir()
     env = {"PYTHONPATH": str(packages)}
-    assert run(cwd=src, env=env, args=_CACHE) == run(cwd=src, env=env)
+    assert run(cwd=src, env=env, cache=True) == run(cwd=src, env=env)
     library = packages / "external_library.py"
     library.write_text("class Base:\n    def method(self): pass\n")
-    assert run(cwd=src, env=env, args=_CACHE).stdout == ""
-    assert "cached findings" in run(cwd=src, env=env, args=_CACHE, timings=True).stderr
+    assert run(cwd=src, env=env, cache=True).stdout == ""
+    assert "cached findings" in run(cwd=src, env=env, cache=True, timings=True).stderr
 
     library.write_text("class Base:\n    def other_(self): pass\n")
     expected = run(cwd=src, env=env)
     assert "unused-method 'method'" in expected.stdout
-    assert run(cwd=src, env=env, args=_CACHE) == expected
-    assert run(cwd=src, args=_CACHE) == run(cwd=src)
+    assert run(cwd=src, env=env, cache=True) == expected
+    assert run(cwd=src, cache=True) == run(cwd=src)
 
 
 def test_unselected_package_marker(tmp_path: Path) -> None:
@@ -163,8 +204,8 @@ def test_unselected_package_marker(tmp_path: Path) -> None:
     (package / "helper.py").write_text("def public(): pass\n")
     (tmp_path / "consumer.py").write_text("from helper import public\npublic()\n")
     paths = ["pkg/helper.py", "consumer.py"]
-    assert run(*paths, cwd=tmp_path, args=_CACHE).stdout == ""
+    assert run(*paths, cwd=tmp_path, cache=True).stdout == ""
     (package / "__init__.py").touch()
     expected = run(*paths, cwd=tmp_path)
     assert "unused-function 'public'" in expected.stdout
-    assert run(*paths, cwd=tmp_path, args=_CACHE) == expected
+    assert run(*paths, cwd=tmp_path, cache=True) == expected

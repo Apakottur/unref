@@ -65,7 +65,7 @@ pub(crate) struct Config {
     /// The patterns of the files and directories that are run or imported from outside the project,
     /// which are entry points besides those that are found. Only with `strict_entry_points`.
     pub extra_entry_points: Vec<String>,
-    /// The directory of the cache, or None when caching is disabled.
+    /// The configured cache directory. The CLI applies the default and --no-cache.
     pub cache_dir: Option<PathBuf>,
     /// The directory that the paths of the configuration are relative to, and that is checked when no
     /// paths are given: the directory of a `pyproject.toml` that is found, or else the current one.
