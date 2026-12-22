@@ -304,7 +304,7 @@ fn read_source(
 /// They are its `site-packages`, followed by the directories that the `.pth` files there add, in the
 /// order that Python's `site` module adds them. A line of a `.pth` file that imports code is not run.
 ///
-/// `environment` is given as ty takes it: a virtual environment such as `.venv`, a `sys.prefix` such
+/// `environment` is a virtual environment such as `.venv`, a `sys.prefix` such
 /// as `/usr`, or an interpreter such as `.venv/bin/python`.
 ///
 /// Returns the directories that exist, in order.

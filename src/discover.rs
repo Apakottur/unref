@@ -12,7 +12,7 @@ use crate::config::Config;
 use crate::models::{Finding, Rule};
 use crate::modules::resolve;
 
-/// The patterns that are excluded by default, before the `exclude` ones. As in ty, plus our cache.
+/// The patterns that are excluded by default, before the `exclude` ones, and the cache.
 const DEFAULT_EXCLUDE: [&str; 21] = [
     "**/.bzr/",
     "**/.direnv/",
@@ -98,8 +98,7 @@ fn discover_files(paths: &[PathBuf], options: &Config, validate_explicit: bool) 
         match metadata {
             Ok(_) if is_directory => discovery.extend(walk(&path, &excluded, gitignore)),
             Err(error) if validate_explicit => discovery.record_error(input, &error),
-            // A file that is given directly is checked unless `force_exclude` is set, as with ruff and
-            // ty. A normal check reports failures when it tries to read the file.
+            // A file that is given directly is checked unless `force_exclude` is set. A normal check reports failures when it tries to read the file.
             _ => discovery.files.push(path),
         }
     }
@@ -297,7 +296,7 @@ impl PathPatterns {
     }
 }
 
-/// Anchor a pattern at the root of the project, as ty does: `src` matches
+/// Anchor a pattern at the root of the project: `src` matches
 /// only the `src` there, `**/src` matches one at any depth.
 fn anchor(pattern: &str) -> String {
     let (negation, body) = match pattern.strip_prefix('!') {
@@ -320,8 +319,8 @@ fn without_root(path: &Path) -> PathBuf {
 }
 
 /// Add the Python files under a directory. Skips the excluded files and directories, and the ones
-/// that git ignores. The directory itself is always walked, even if it is excluded or ignored, as with
-/// ruff and ty: only a pattern that matches what is under it counts.
+/// that git ignores. The directory itself is always walked, even if it is excluded or ignored: only a
+/// pattern that matches what is under it counts.
 fn walk(directory: &Path, excluded: &Exclude, gitignore: bool) -> Discovery {
     let inherited = if gitignore {
         ignore_files_above(directory)
@@ -474,7 +473,7 @@ fn repository_root(absolute: &Path) -> Option<&Path> {
 }
 
 /// Read an ignore file, if it exists, whose patterns are relative to a directory. An invalid line, such
-/// as a lone `!`, is skipped and the other lines of the file still apply, as with git and ruff.
+/// as a lone `!`, is skipped and the other lines of the file still apply, as with git.
 fn read_ignore_file(path: &Path, directory: &Path) -> Option<IgnoreFile> {
     if !path.is_file() {
         return None;
@@ -530,8 +529,8 @@ fn is_ignored(
 /// patterns are relative to.
 ///
 /// A pattern that matches the path only through the given directory or one of its parents does not
-/// count, so that a directory given directly is checked even if it is excluded or ignored, as with
-/// ruff and ty: `generated/**` excludes nothing when `generated` is given. Such a pattern is found
+/// count, so that a directory given directly is checked even if it is excluded or ignored:
+/// `generated/**` excludes nothing when `generated` is given. Such a pattern is found
 /// by matching it against a path of the same depth under the given directory whose names no pattern
 /// names.
 fn matched(patterns: &Gitignore, path: &Path, is_directory: bool, given: &Path) -> Match<()> {

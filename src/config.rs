@@ -13,7 +13,7 @@ const PYPROJECT: &str = "pyproject.toml";
 /// The options of an override that select what it applies to.
 const SELECTORS: [&str; 4] = ["paths", "base-classes", "class-decorators", "class-names"];
 
-/// How the findings are printed, named as ruff's `output-format` option names them.
+/// How the findings are printed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum, Serialize)]
 pub(crate) enum OutputFormat {
     /// One line for each finding: `path:line:column: code 'name'`.
@@ -21,7 +21,7 @@ pub(crate) enum OutputFormat {
     Concise,
     /// A GitHub Actions workflow command for each finding, which shows it as an annotation.
     Github,
-    /// A JSON array of the findings, with the fields of ruff's `json` output format.
+    /// A JSON array of the findings.
     Json,
 }
 
@@ -115,10 +115,10 @@ impl Default for Config {
 ///
 /// A file named `pyproject.toml` holds the options in its `[tool.unref]` table, and the entry points
 /// of the project in its `[project]` table. Any other file holds the options at the top level. The
-/// paths of a given file are relative to the current directory, as with ruff.
+/// paths of a given file are relative to the current directory.
 ///
 /// Without a file, the closest `pyproject.toml` with a `[tool.unref]` table is read, from the current
-/// directory up, or else the closest `pyproject.toml`, as ty finds its project. Its directory is the
+/// directory up, or else the closest `pyproject.toml`. Its directory is the
 /// root of the project, and its paths are relative to it.
 ///
 /// Returns an error message if the file cannot be read or is not valid.
@@ -541,7 +541,7 @@ fn parse_frameworks(options: &Table, place: &str) -> Result<Frameworks, String> 
     Ok(frameworks)
 }
 
-/// Get the `rules` table, which maps the code of a rule to its level, as in ty.
+/// Get the `rules` table, which maps the code of a rule to its level.
 fn parse_rules(options: &Table, place: &str) -> Result<FxHashMap<Rule, Level>, String> {
     let mut rules = FxHashMap::default();
     let table = match options.get("rules") {

@@ -52,8 +52,7 @@ struct InvalidComment {
     message: &'static str,
 }
 
-/// Find the `# unref: ignore[...]` comments of a Python module, as ty finds its `# ty: ignore[...]`
-/// comments.
+/// Find the `# unref: ignore[...]` comments of a Python module.
 ///
 /// A comment names its codes in brackets, separated by commas, with optional spaces and trailing
 /// comma: `# unref: ignore[unused-function, unused-class]`. It can follow another comment on its line,
@@ -226,7 +225,7 @@ pub(crate) fn ignored_codes(comments: &[IgnoreComment]) -> FxHashSet<(u32, &str)
 }
 
 /// Apply the ignore comments of a file to its findings about ignore comments, and find the codes of
-/// the comments that ignore nothing, as ty does.
+/// the comments that ignore nothing.
 ///
 /// A comment that ignores nothing is a finding at its `#`. A code of a comment that ignores other
 /// findings is a finding at the code. A comment can ignore the findings about the comments of its line,

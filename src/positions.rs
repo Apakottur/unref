@@ -3,8 +3,7 @@
 use ruff_source_file::LineIndex;
 use ruff_text_size::TextSize;
 
-/// Turn the positions in a syntax tree into the lines and columns that a reader sees, as ruff and ty
-/// report them: lines start at 1, and columns count the characters of the line, starting at 1.
+/// Turn the positions in a syntax tree into the lines and columns that a reader sees: lines start at 1, and columns count the characters of the line, starting at 1.
 pub(crate) struct SourcePositions<'a> {
     text: &'a str,
     index: LineIndex,

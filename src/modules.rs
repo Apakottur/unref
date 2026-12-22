@@ -19,7 +19,7 @@ pub(crate) struct ModuleName {
     /// The name that the file is also imported by when the innermost directory of its name without an
     /// `__init__.py`, with a package with one below it, is on the import path: `inner.base` for
     /// `pkg/corpus/inner/base.py`, whose name is `pkg.corpus.inner.base` when only `corpus` has no
-    /// `__init__.py`, as Ruff names it.
+    /// `__init__.py`.
     pub inner: Option<String>,
 }
 

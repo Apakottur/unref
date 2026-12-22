@@ -220,8 +220,7 @@ The output format for findings.
 - `concise`: one line for each finding, `src/app.py:40:5: unused-function 'parse_date'`.
 - `github`: a [GitHub Actions annotation](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands)
   for each finding, shown on the file in a pull request.
-- `json`: a JSON array of the findings, with the fields of Ruff's `json` output format, for other tools to
-  read.
+- `json`: a JSON array of the findings, for other tools to read.
 
 **Default value**: `"concise"`
 

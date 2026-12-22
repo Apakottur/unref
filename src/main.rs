@@ -266,7 +266,7 @@ fn main() -> ExitCode {
             OutputFormat::Concise => concise(finding, level),
             OutputFormat::Github => github(finding, level),
             OutputFormat::Json => {
-                json.push(JsonFinding::new(finding));
+                json.push(JsonFinding::new(finding, level));
                 continue;
             }
         };
@@ -345,7 +345,7 @@ fn warn_missing(packages: &[&str]) {
     );
 }
 
-/// Find the environment that the project runs in, in the order that ty looks for it: the active
+/// Find the environment that the project runs in, in this order: the active
 /// virtual environment, or else the active Conda environment, or else the `.venv` of the root of the
 /// project, or else the base Conda environment, or else the first Python on the `PATH`.
 ///
@@ -414,8 +414,7 @@ fn concise(finding: &Finding, level: Level) -> String {
     )
 }
 
-/// Format a finding as a GitHub Actions workflow command, which shows it as an annotation, laid out as
-/// ruff's `github` output format lays out its diagnostics.
+/// Format a finding as a GitHub Actions workflow command, which shows it as an annotation.
 fn github(finding: &Finding, level: Level) -> String {
     let command = if level == Level::Warn {
         "warning"
@@ -434,8 +433,7 @@ fn github(finding: &Finding, level: Level) -> String {
     )
 }
 
-/// A finding as ruff's `json` output format lays out a diagnostic, with its fields in ruff's order. A
-/// finding is not in a notebook cell and has no fix.
+/// A finding in the `json` output format. A finding is not in a notebook cell and has no fix.
 #[derive(Serialize)]
 struct JsonFinding {
     cell: Option<u32>,
@@ -446,6 +444,7 @@ struct JsonFinding {
     location: JsonLocation,
     message: String,
     noqa_row: Option<u32>,
+    severity: &'static str,
     url: String,
 }
 
@@ -458,7 +457,7 @@ struct JsonLocation {
 
 impl JsonFinding {
     /// Lay out a finding for the `json` output format.
-    fn new(finding: &Finding) -> Self {
+    fn new(finding: &Finding, level: Level) -> Self {
         Self {
             cell: None,
             code: finding.code.name(),
@@ -466,8 +465,8 @@ impl JsonFinding {
                 column: finding.end_column,
                 row: finding.end_line,
             },
-            // The file is absolute, as in ruff's output. A path that is not UTF-8 has its invalid
-            // bytes replaced, so that the output stays JSON.
+            // The file is absolute. A path that is not UTF-8 has its invalid bytes replaced, so that
+            // the output stays JSON.
             filename: std::path::absolute(&finding.path)
                 .as_deref()
                 .unwrap_or(&finding.path)
@@ -478,9 +477,14 @@ impl JsonFinding {
                 column: finding.column,
                 row: finding.line,
             },
-            message: finding.message(),
-            // The line where an ignore comment ignores the finding, as ruff gives the line of a `noqa`.
+            message: finding.sentence(),
+            // The line where an ignore comment ignores the finding.
             noqa_row: finding.code.can_be_ignored().then_some(finding.line),
+            severity: if level == Level::Warn {
+                "warning"
+            } else {
+                "error"
+            },
             url: format!(
                 "https://unref.readthedocs.io/en/latest/rules/#{}",
                 finding.code.name()
