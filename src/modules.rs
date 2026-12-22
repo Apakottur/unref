@@ -7,7 +7,7 @@ use crate::sync::Memo;
 const INIT: &str = "__init__.py";
 
 /// The name that a Python file is imported by.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ModuleName {
     /// The dotted name, such as `package.module`. The `__init__.py` of a package has the name of the
     /// package.

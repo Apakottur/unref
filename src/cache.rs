@@ -1,8 +1,9 @@
 //! Cache what the parser and the syntax tree walk find in each source file.
-//! A separate entry holds the findings of the last check.
+//! Separate entries hold the resolved uses and the findings of the last check.
 
 use std::fs;
-use std::io::Write;
+use std::hash::Hasher;
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -69,6 +70,14 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
+    /// Keep the large table of resolved uses separate so an unchanged check never reads it.
+    pub(crate) fn uses(&self, project: u64) -> Self {
+        Self {
+            file: self.file.with_file_name("uses"),
+            key: self.key ^ project,
+        }
+    }
+
     pub(crate) fn read(&self) -> Option<FileFacts> {
         postcard::from_bytes(&self.read_bytes()?).ok()
     }
@@ -90,9 +99,31 @@ impl Entry {
         };
         let checksum = XxHash3_64::oneshot_with_seed(self.key, &data);
         data.extend_from_slice(&checksum.to_le_bytes());
-        // A concurrent check should see either the previous entry or the complete new one.
+        self.persist(|temp| temp.write_all(&data));
+    }
+
+    /// The uses of each file were encoded in parallel. Stream them into one entry without
+    /// allocating a second copy of the whole table.
+    pub(crate) fn write_parts(&self, header: &impl Serialize, parts: &[Vec<u8>]) {
+        let Ok(header) = postcard::to_allocvec(header) else {
+            return;
+        };
+        self.persist(|temp| {
+            let mut file = BufWriter::new(temp);
+            let mut hash = XxHash3_64::with_seed(self.key);
+            for part in std::iter::once(&header).chain(parts) {
+                hash.write(part);
+                file.write_all(part)?;
+            }
+            file.write_all(&hash.finish().to_le_bytes())?;
+            file.flush()
+        });
+    }
+
+    /// A concurrent check should see either the previous entry or the complete new one.
+    fn persist(&self, write: impl FnOnce(&mut NamedTempFile) -> io::Result<()>) {
         if let Ok(mut temp) = NamedTempFile::new_in(self.file.parent().expect("entry under cache"))
-            && temp.write_all(&data).is_ok()
+            && write(&mut temp).is_ok()
         {
             let _ = temp.persist(&self.file);
         }
