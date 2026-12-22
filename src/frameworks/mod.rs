@@ -12,7 +12,7 @@
 //! do not apply is not made, so it does no work. To add a framework, add a module for it here, a
 //! variant with its name to `frameworks!` in `models.rs`, and an arm that makes it to `make`.
 
-mod alembic;
+pub(crate) mod alembic;
 mod celery;
 mod click;
 mod cyclopts;

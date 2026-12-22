@@ -48,9 +48,7 @@ impl Rules for Alembic {
 
     /// Alembic runs the `env.py` of a script directory, and loads its migration scripts by path.
     fn runs(&self, context: &Context, module: usize) -> bool {
-        let path = context.path(module);
-        self.migrations.contains(&module)
-            || (file_name(path) == ENVIRONMENT && path.parent().is_some_and(is_script_directory))
+        self.migrations.contains(&module) || is_environment(context.path(module))
     }
 
     /// Check whether Alembic reads or calls a definition of a migration script by itself.
@@ -71,10 +69,14 @@ impl Rules for Alembic {
 
 /// Check whether a file is a migration script: in a `versions` directory of a script directory, or in
 /// a subdirectory of it.
-fn is_migration(path: &Path) -> bool {
+pub(crate) fn is_migration(path: &Path) -> bool {
     path.ancestors().skip(1).any(|directory| {
         file_name(directory) == VERSIONS && directory.parent().is_some_and(is_script_directory)
     })
+}
+
+pub(crate) fn is_environment(path: &Path) -> bool {
+    file_name(path) == ENVIRONMENT && path.parent().is_some_and(is_script_directory)
 }
 
 /// Check whether a directory is a script directory of Alembic.

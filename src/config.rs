@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use rustc_hash::FxHashMap;
+use serde::Serialize;
 use toml::{Table, Value};
 
 use crate::models::{DEFAULT_DUMMY_VARIABLE_RGX, Framework, Level, Override, Rule};
@@ -13,7 +14,7 @@ const PYPROJECT: &str = "pyproject.toml";
 const SELECTORS: [&str; 4] = ["paths", "base-classes", "class-decorators", "class-names"];
 
 /// How the findings are printed, named as ruff's `output-format` option names them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum, Serialize)]
 pub(crate) enum OutputFormat {
     /// One line for each finding: `path:line:column: code 'name'`.
     #[default]
@@ -23,7 +24,7 @@ pub(crate) enum OutputFormat {
 }
 
 /// The configuration of a check.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Config {
     /// The names, as patterns, of the definitions that count as used.
     pub used_names: Vec<String>,

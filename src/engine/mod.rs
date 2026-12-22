@@ -1,5 +1,6 @@
 //! The unused definitions of a Python project, which are those that nothing references.
 
+mod cached;
 mod class_members;
 mod findings;
 mod graph;
@@ -16,6 +17,7 @@ use std::sync::Arc;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::cache::Cache;
 use crate::classes::ClassHierarchy;
 use crate::config::Config;
 use crate::definitions::Definition;
@@ -93,12 +95,32 @@ pub(crate) fn find_unused(
     let discovery = discover(paths, options);
     let discovered: Vec<Arc<Path>> = discovery.files.into_iter().map(Arc::from).collect();
     timings.end("discovery");
+    // Only a directory can have a namespace package under it. A hook of prek or pre-commit gives every
+    // file of the project, and checking each directory against each of them takes quadratic time.
+    let roots: Vec<PathBuf> = paths
+        .iter()
+        .map(|path| resolve(path))
+        .filter(|root| root.is_dir())
+        .collect();
+    let cache = options.cache_dir.as_deref().and_then(Cache::open);
+    let entry = cache
+        .as_ref()
+        .filter(|_| discovery.errors.is_empty())
+        .and_then(|cache| cached::entry(cache, options));
+    if let (Some(cache), Some(entry)) = (&cache, &entry)
+        && let Some(findings) = cached::read(entry, cache, &roots, &discovered)
+    {
+        timings.end("cached findings");
+        return findings;
+    }
+    let mut keys = Vec::new();
     let mut syntax_errors: FxHashMap<Arc<Path>, Finding> = FxHashMap::default();
     let mut files = Vec::new();
     let mut facts = Vec::new();
-    for (path, result) in discovered
-        .iter()
-        .zip(analyze_files(&discovered, options.cache_dir.as_deref()))
+    for (path, result) in
+        discovered
+            .iter()
+            .zip(analyze_files(&discovered, cache.as_ref(), &mut keys))
     {
         match result {
             Ok(file_facts) => {
@@ -112,13 +134,6 @@ pub(crate) fn find_unused(
     }
     timings.end("parse and walk");
 
-    // Only a directory can have a namespace package under it. A hook of prek or pre-commit gives every
-    // file of the project, and checking each directory against each of them takes quadratic time.
-    let roots: Vec<PathBuf> = paths
-        .iter()
-        .map(|path| resolve(path))
-        .filter(|root| root.is_dir())
-        .collect();
     // Naming a module reads the directories above it, which takes most of the time of this phase.
     let directories = Directories::default();
     let mut names: Vec<ModuleName> = files
@@ -311,6 +326,20 @@ pub(crate) fn find_unused(
         findings.sort_by(|left, right| {
             (&left.path, left.line, left.column).cmp(&(&right.path, right.line, right.column))
         });
+    }
+    if let Some(entry) = entry
+        && !syntax_errors
+            .values()
+            .any(|error| error.code == Rule::IoError)
+    {
+        cached::write(
+            &entry,
+            keys,
+            &discovered,
+            &project,
+            hierarchy.resolver().external_inputs(),
+            &findings,
+        );
     }
     timings.end("findings");
 

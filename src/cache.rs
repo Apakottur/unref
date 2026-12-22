@@ -1,10 +1,11 @@
 //! Cache what the parser and the syntax tree walk find in each source file.
-//! Resolving imports and deciding which definitions are used still run on the whole project.
+//! A separate entry holds the findings of the last check.
 
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
 use tempfile::NamedTempFile;
 use twox_hash::XxHash3_64;
 
@@ -37,13 +38,27 @@ impl Cache {
         })
     }
 
-    /// Keep one entry per path. Check the source itself, as even a change of the same length
-    /// within the resolution of the modification time can change a definition or its position.
-    pub(crate) fn entry(&self, path: &Path, source: &[u8]) -> Entry {
+    /// The last check in this directory. Sharing a directory can evict a check, but the
+    /// key still has to match for another check to reuse its findings.
+    pub(crate) fn findings(&self, key: u64) -> Entry {
+        Entry {
+            file: self.directory.join("findings"),
+            key: self.build ^ key,
+        }
+    }
+
+    /// Even an edit that preserves both length and modification time can change a finding.
+    pub(crate) fn source_key(&self, path: &Path, source: &[u8]) -> u64 {
+        let name = XxHash3_64::oneshot(path.as_os_str().as_encoded_bytes());
+        XxHash3_64::oneshot_with_seed(self.build ^ name, source)
+    }
+
+    /// Keep one entry per path, replacing it on edits.
+    pub(crate) fn entry(&self, path: &Path, key: u64) -> Entry {
         let name = XxHash3_64::oneshot(path.as_os_str().as_encoded_bytes());
         Entry {
             file: self.directory.join(format!("{name:016x}")),
-            key: XxHash3_64::oneshot_with_seed(self.build ^ name, source),
+            key,
         }
     }
 }
@@ -54,19 +69,23 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    /// The checksum covers the build, the path, the source and the encoded facts. Check it
-    /// before decoding so that stale or damaged entries are just misses.
     pub(crate) fn read(&self) -> Option<FileFacts> {
-        let bytes = fs::read(&self.file).ok()?;
+        postcard::from_bytes(&self.read_bytes()?).ok()
+    }
+
+    /// Verify the entry key and the encoded data together before decoding anything.
+    pub(crate) fn read_bytes(&self) -> Option<Vec<u8>> {
+        let mut bytes = fs::read(&self.file).ok()?;
         let (data, checksum) = bytes.split_last_chunk::<8>()?;
         if XxHash3_64::oneshot_with_seed(self.key, data) != u64::from_le_bytes(*checksum) {
             return None;
         }
-        postcard::from_bytes(data).ok()
+        bytes.truncate(data.len());
+        Some(bytes)
     }
 
-    pub(crate) fn write(&self, facts: &FileFacts) {
-        let Ok(mut data) = postcard::to_allocvec(facts) else {
+    pub(crate) fn write(&self, value: &impl Serialize) {
+        let Ok(mut data) = postcard::to_allocvec(value) else {
             return;
         };
         let checksum = XxHash3_64::oneshot_with_seed(self.key, &data);

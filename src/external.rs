@@ -1,10 +1,14 @@
 //! The modules that are imported from outside the project, and the environments they are found in.
 
 use std::ffi::OsString;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
+use twox_hash::XxHash3_64;
 
 use crate::files::analyze_symbols;
 use crate::modules::{ModuleName, resolve};
@@ -24,6 +28,8 @@ pub(crate) struct ExternalModule {
     /// The source to read, or None for a module without one, such as a compiled module.
     source: Option<Source>,
     symbols: OnceLock<Option<Arc<ModuleSymbols>>>,
+    /// Hash the exact bytes read, even if they did not parse.
+    source_hash: OnceLock<u64>,
 }
 
 impl ExternalModule {
@@ -33,7 +39,9 @@ impl ExternalModule {
     pub(crate) fn symbols(&self, name: &str) -> Option<Arc<ModuleSymbols>> {
         let read = || {
             let (file, is_package) = self.source.clone()?;
-            read_source(name, file, is_package).map(Arc::new)
+            let bytes = std::fs::read(&file).ok()?;
+            let _ = self.source_hash.set(XxHash3_64::oneshot(&bytes));
+            read_source(name, file, is_package, &bytes).map(Arc::new)
         };
         self.symbols.get_or_init(read).clone()
     }
@@ -94,6 +102,7 @@ impl ExternalModules {
         let module = Arc::new(ExternalModule {
             source,
             symbols: OnceLock::new(),
+            source_hash: OnceLock::new(),
         });
         self.modules.insert(name.to_string(), module.clone());
         module
@@ -129,22 +138,26 @@ impl ExternalModules {
     fn listing(&mut self, directory: &Path) -> &FxHashMap<OsString, bool> {
         self.listings
             .entry(directory.to_path_buf())
-            .or_insert_with(|| {
-                let Ok(entries) = std::fs::read_dir(directory) else {
-                    return FxHashMap::default();
-                };
-                entries
-                    .filter_map(Result::ok)
-                    .map(|entry| {
-                        let is_directory = match entry.file_type() {
-                            Ok(kind) if kind.is_symlink() => entry.path().is_dir(),
-                            Ok(kind) => kind.is_dir(),
-                            Err(_) => false,
-                        };
-                        (entry.file_name(), is_directory)
-                    })
-                    .collect()
-            })
+            .or_insert_with(|| read_listing(directory))
+    }
+
+    /// Record the listings too, since a previously missing module can appear or shadow another.
+    pub(crate) fn inputs(&self) -> ExternalInputs {
+        ExternalInputs {
+            directories: self
+                .listings
+                .iter()
+                .map(|(path, listing)| (path.clone(), listing_hash(listing)))
+                .collect(),
+            sources: self
+                .modules
+                .values()
+                .filter_map(|module| {
+                    let (path, _) = module.source.as_ref()?;
+                    Some((path.to_path_buf(), module.source_hash.get().copied()))
+                })
+                .collect(),
+        }
     }
 
     /// Find the file of a module in a directory, in the order that Python looks for it: a compiled
@@ -207,9 +220,60 @@ impl ExternalModules {
     }
 }
 
+/// Everything the resolver observed outside the checked files.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ExternalInputs {
+    directories: Vec<(PathBuf, u64)>,
+    sources: Vec<(PathBuf, Option<u64>)>,
+}
+
+impl ExternalInputs {
+    pub(crate) fn unchanged(&self) -> bool {
+        self.directories
+            .par_iter()
+            .all(|(path, hash)| listing_hash(&read_listing(path)) == *hash)
+            && self.sources.par_iter().all(|(path, hash)| {
+                std::fs::read(path)
+                    .ok()
+                    .map(|bytes| XxHash3_64::oneshot(&bytes))
+                    == *hash
+            })
+    }
+}
+
+fn listing_hash(listing: &FxHashMap<OsString, bool>) -> u64 {
+    let mut entries: Vec<_> = listing.iter().collect();
+    entries.sort_unstable();
+    let mut hash = XxHash3_64::new();
+    entries.as_slice().hash(&mut hash);
+    hash.finish()
+}
+
+fn read_listing(directory: &Path) -> FxHashMap<OsString, bool> {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return FxHashMap::default();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| {
+            let is_directory = match entry.file_type() {
+                Ok(kind) if kind.is_symlink() => entry.path().is_dir(),
+                Ok(kind) => kind.is_dir(),
+                Err(_) => false,
+            };
+            (entry.file_name(), is_directory)
+        })
+        .collect()
+}
+
 /// Read the symbols of a module outside the project from its source, or None if it does not parse.
-fn read_source(name: &str, file: Arc<Path>, is_package: bool) -> Option<ModuleSymbols> {
-    let facts = analyze_symbols(&file)?;
+fn read_source(
+    name: &str,
+    file: Arc<Path>,
+    is_package: bool,
+    bytes: &[u8],
+) -> Option<ModuleSymbols> {
+    let facts = analyze_symbols(bytes)?;
     Some(ModuleSymbols::of(
         file,
         ModuleName {
