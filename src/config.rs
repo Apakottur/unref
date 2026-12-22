@@ -21,6 +21,8 @@ pub(crate) enum OutputFormat {
     Concise,
     /// A GitHub Actions workflow command for each finding, which shows it as an annotation.
     Github,
+    /// A JSON array of the findings, with the fields of ruff's `json` output format.
+    Json,
 }
 
 /// The configuration of a check.
@@ -385,9 +387,10 @@ fn parse(options: &Table, path: &Path) -> Result<Config, String> {
     let output_format = match options.get("output-format").map(Value::as_str) {
         None | Some(Some("concise")) => OutputFormat::Concise,
         Some(Some("github")) => OutputFormat::Github,
+        Some(Some("json")) => OutputFormat::Json,
         Some(_) => {
             return Err(format!(
-                "Option 'output-format' in {place} must be one of 'concise', 'github'"
+                "Option 'output-format' in {place} must be one of 'concise', 'github', 'json'"
             ));
         }
     };

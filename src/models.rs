@@ -136,6 +136,15 @@ impl Rule {
         self != Rule::RevealedUsage
     }
 
+    /// Whether an ignore comment on the line of a finding of the rule ignores it. A revealed definition
+    /// is always reported, and a file that is not read or does not parse has no comments.
+    pub(crate) fn can_be_ignored(self) -> bool {
+        !matches!(
+            self,
+            Rule::RevealedUsage | Rule::InvalidSyntax | Rule::IoError
+        )
+    }
+
     /// The level of the rule when the `rules` option does not set it.
     pub(crate) fn default_level(self) -> Level {
         match self {
@@ -244,24 +253,33 @@ impl Finding {
     }
 }
 
+impl Finding {
+    /// What the finding is, without its place: `code 'name'`, followed by the detail and then by each
+    /// note on a line of its own.
+    pub(crate) fn message(&self) -> String {
+        let mut message = format!("{} '{}'", self.code, self.name);
+        if !self.detail.is_empty() {
+            message.push(' ');
+            message.push_str(&self.detail);
+        }
+        for note in &self.notes {
+            message.push_str("\n  ");
+            message.push_str(note);
+        }
+        message
+    }
+}
+
 impl fmt::Display for Finding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{}:{}:{}: {} '{}'",
+            "{}:{}:{}: {}",
             self.path.display(),
             self.line,
             self.column,
-            self.code,
-            self.name
-        )?;
-        if !self.detail.is_empty() {
-            write!(f, " {}", self.detail)?;
-        }
-        for note in &self.notes {
-            write!(f, "\n  {note}")?;
-        }
-        Ok(())
+            self.message()
+        )
     }
 }
 

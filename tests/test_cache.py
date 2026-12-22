@@ -255,6 +255,7 @@ def test_reuse_findings(tmp_path: Path) -> None:
     assert hit.stdout == expected.stdout
     assert hit.exit_code == 0
     assert run(cwd=tmp_path, cache=True, output_format="github") == run(cwd=tmp_path, output_format="github")
+    assert run(cwd=tmp_path, cache=True, output_format="json") == run(cwd=tmp_path, output_format="json")
 
     (entry,) = (tmp_path / ".unref_cache").rglob("findings")
     entry.write_bytes(b"broken")

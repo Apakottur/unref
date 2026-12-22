@@ -28,6 +28,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
+use serde::Serialize;
 
 use crate::config::{OutputFormat, load_config};
 use crate::discover::{discover_for_listing, rebase};
@@ -249,6 +250,7 @@ fn main() -> ExitCode {
     let mut stdout = std::io::BufWriter::new(std::io::stdout().lock());
     let mut failed = false;
     let mut missing = Vec::new();
+    let mut json = Vec::new();
     for finding in &findings {
         let level = options.level(finding.code);
         if level == Level::Ignore || (finding.transitive && !show_transitive) {
@@ -263,10 +265,18 @@ fn main() -> ExitCode {
         let line = match output_format {
             OutputFormat::Concise => concise(finding, level),
             OutputFormat::Github => github(finding, level),
+            OutputFormat::Json => {
+                json.push(JsonFinding::new(finding));
+                continue;
+            }
         };
         if writeln!(stdout, "{line}").is_err() {
             break;
         }
+    }
+    // The JSON output is one array, printed even when it is empty.
+    if output_format == OutputFormat::Json {
+        let _ = serde_json::to_writer_pretty(&mut stdout, &json).map(|()| writeln!(stdout));
     }
     let _ = stdout.flush();
     if !missing.is_empty() {
@@ -392,17 +402,16 @@ fn own_environment() -> Option<PathBuf> {
 /// Format a finding as one line, `path:line:column: code 'name'`, with `warning:` before the code of a
 /// finding that is a warning.
 fn concise(finding: &Finding, level: Level) -> String {
-    let line = finding.to_string();
     if level != Level::Warn {
-        return line;
+        return finding.to_string();
     }
-    let place = format!(
-        "{}:{}:{}: ",
+    format!(
+        "{}:{}:{}: warning: {}",
         finding.path.display(),
         finding.line,
-        finding.column
-    );
-    format!("{place}warning: {}", &line[place.len()..])
+        finding.column,
+        finding.message()
+    )
 }
 
 /// Format a finding as a GitHub Actions workflow command, which shows it as an annotation, laid out as
@@ -423,6 +432,61 @@ fn github(finding: &Finding, level: Level) -> String {
         finding.end_column,
         escape_data(&finding.to_string())
     )
+}
+
+/// A finding as ruff's `json` output format lays out a diagnostic, with its fields in ruff's order. A
+/// finding is not in a notebook cell and has no fix.
+#[derive(Serialize)]
+struct JsonFinding {
+    cell: Option<u32>,
+    code: &'static str,
+    end_location: JsonLocation,
+    filename: String,
+    fix: Option<()>,
+    location: JsonLocation,
+    message: String,
+    noqa_row: Option<u32>,
+    url: String,
+}
+
+/// A line and a column of a finding in the `json` output format.
+#[derive(Serialize)]
+struct JsonLocation {
+    column: u32,
+    row: u32,
+}
+
+impl JsonFinding {
+    /// Lay out a finding for the `json` output format.
+    fn new(finding: &Finding) -> Self {
+        Self {
+            cell: None,
+            code: finding.code.name(),
+            end_location: JsonLocation {
+                column: finding.end_column,
+                row: finding.end_line,
+            },
+            // The file is absolute, as in ruff's output. A path that is not UTF-8 has its invalid
+            // bytes replaced, so that the output stays JSON.
+            filename: std::path::absolute(&finding.path)
+                .as_deref()
+                .unwrap_or(&finding.path)
+                .to_string_lossy()
+                .into_owned(),
+            fix: None,
+            location: JsonLocation {
+                column: finding.column,
+                row: finding.line,
+            },
+            message: finding.message(),
+            // The line where an ignore comment ignores the finding, as ruff gives the line of a `noqa`.
+            noqa_row: finding.code.can_be_ignored().then_some(finding.line),
+            url: format!(
+                "https://unref.readthedocs.io/en/latest/rules/#{}",
+                finding.code.name()
+            ),
+        }
+    }
 }
 
 /// Escape the message of a workflow command, as the `@actions/core` toolkit of GitHub does.
