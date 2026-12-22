@@ -14,17 +14,16 @@ use crate::sync::Memo;
 
 use super::{Classes, CodeId, DefinitionId, Project, is_external, is_external_import};
 
-/// What the code of an owner uses.
-#[derive(Default)]
+/// What the code of an owner uses, in the order the graph follows it.
 pub(super) struct Uses {
     /// The names of the modules of the project that the code uses, each with its module.
-    pub(super) names: FxHashSet<(usize, Name)>,
+    pub(super) names: Box<[(usize, Name)]>,
     /// The names that the code reads as attributes of an object.
-    pub(super) attributes: FxHashSet<Name>,
+    pub(super) attributes: Box<[Name]>,
     /// The functions and classes that are local variables of a function, the members of a class read
     /// in its class body, and the members that a read through a class or its first parameter can
     /// stand for, that the code reads.
-    pub(super) definitions: FxHashSet<DefinitionId>,
+    pub(super) definitions: Box<[DefinitionId]>,
     /// Only allocate the less common kinds of reads when one occurs.
     pub(super) extra: Option<Box<ExtraUses>>,
 }
@@ -88,11 +87,21 @@ impl AllUses {
 /// The objects that an imported name stands for, as `imported_objects` finds them, shared.
 type Objects = Arc<[(usize, Vec<Name>)]>;
 
+/// Deduplicate reads while processing one file. Once the file is done the graph only
+/// needs the entries, so release the space left for growth in each set.
+#[derive(Default)]
+struct UseSets {
+    names: FxHashSet<(usize, Name)>,
+    attributes: FxHashSet<Name>,
+    definitions: FxHashSet<DefinitionId>,
+    extra: Option<Box<ExtraUses>>,
+}
+
 /// What the owners of one file use, in the order that each first uses something.
 struct FileUses {
     /// Slot zero is the module. Each definition has the slot after its index in the file.
     positions: Vec<usize>,
-    uses: Vec<(Owner, Uses)>,
+    uses: Vec<(Owner, UseSets)>,
 }
 
 impl FileUses {
@@ -104,11 +113,11 @@ impl FileUses {
     }
 
     /// Get the uses of an owner, to add to them.
-    fn entry(&mut self, owner: Owner) -> &mut Uses {
+    fn entry(&mut self, owner: Owner) -> &mut UseSets {
         let position = &mut self.positions[owner.map_or(0, |index| index.get() + 1)];
         if *position == usize::MAX {
             *position = self.uses.len();
-            self.uses.push((owner, Uses::default()));
+            self.uses.push((owner, UseSets::default()));
         }
         &mut self.uses[*position].1
     }
@@ -409,6 +418,9 @@ pub(super) fn find_uses(
             }
         }
         uses.uses
+            .into_iter()
+            .map(|(owner, sets)| (owner, sets.into_uses()))
+            .collect()
     };
     let found = reads.into_par_iter().enumerate().map(file_uses).collect();
     AllUses::from_files(project, found)
@@ -686,7 +698,18 @@ fn imported_objects(
     found
 }
 
-impl Uses {
+impl UseSets {
+    /// Preserve the iteration order of each set, which determines the first path to
+    /// a definition shown by a reveal comment.
+    fn into_uses(self) -> Uses {
+        Uses {
+            names: self.names.into_iter().collect(),
+            attributes: self.attributes.into_iter().collect(),
+            definitions: self.definitions.into_iter().collect(),
+            extra: self.extra,
+        }
+    }
+
     fn extra_mut(&mut self) -> &mut ExtraUses {
         self.extra.get_or_insert_default()
     }
@@ -705,8 +728,29 @@ impl Uses {
 
 #[cfg(test)]
 mod tests {
-    use super::FileUses;
+    use ruff_python_ast::name::Name;
+
+    use super::{FileUses, UseSets};
     use crate::references::Index;
+
+    #[test]
+    fn compact_uses_keep_the_order_of_distinct_reads() {
+        let mut sets = UseSets::default();
+        for id in [7, 3, 7, 1, 5] {
+            sets.names.insert((id, Name::new("run")));
+            sets.definitions.insert(id);
+        }
+        sets.attributes.insert(Name::new("value"));
+        sets.extra_mut().stars.insert(4);
+
+        let names: Vec<_> = sets.names.iter().cloned().collect();
+        let definitions: Vec<_> = sets.definitions.iter().copied().collect();
+        let uses = sets.into_uses();
+        assert_eq!(uses.names.as_ref(), names);
+        assert_eq!(uses.definitions.as_ref(), definitions);
+        assert_eq!(uses.attributes.as_ref(), &[Name::new("value")]);
+        assert!(uses.extra.unwrap().stars.contains(&4));
+    }
 
     #[test]
     fn file_uses_keep_the_module_and_functions_separate() {
