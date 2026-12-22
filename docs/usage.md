@@ -5,15 +5,15 @@
 Run it with [`uvx`](https://docs.astral.sh/uv/):
 
 ```shell
-$ uvx unref
+$ uvx unref check
 src/project/models.py:12:7: unused-class 'Account'
 src/project/utils.py:40:5: unused-function 'parse_date'
 ```
 
-`unref` checks the current project by default. To check specific files or directories, pass their paths:
+`unref check` checks the current project by default. To check specific files or directories, pass their paths:
 
 ```shell
-uvx unref src scripts
+uvx unref check src scripts
 ```
 
 `unref` exits with status 1 when it reports findings at the `error` level. Warnings do not affect the
@@ -72,7 +72,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10
       - run: uv sync
-      - run: uvx unref --output-format github
+      - run: uvx unref check --output-format github
 ```
 
 The optional `uv sync` step installs project dependencies so `unref` can read external base classes.

@@ -17,6 +17,7 @@ each run, so `uv run scripts/compare.py count BINARY FILE` counts them once for 
 """
 
 import contextlib
+import functools
 import json
 import math
 import os
@@ -186,6 +187,13 @@ def _clone(name: str, directory: Path, commit: str | None = None) -> str | None:
         return None
 
 
+@functools.cache
+def _command(binary: Path) -> tuple[str, ...]:
+    """The command that checks a project with a binary: `unref check`, or `unref` before `check` was a command."""
+    help_text = shpyx.run([str(binary), "--help"], verify_return_code=False).stdout
+    return (str(binary), "check") if re.search(r"^\s+check\s", help_text, re.MULTILINE) else (str(binary),)
+
+
 def _check(binary: Path, project: Path) -> tuple[shpyx.ShellCmdResult, float]:
     """Run a binary on a project with a single thread, and return the result and its peak memory in MiB."""
     read, write = os.pipe()
@@ -197,7 +205,7 @@ def _check(binary: Path, project: Path) -> tuple[shpyx.ShellCmdResult, float]:
             "-c",
             _MEMORY_HELPER,
             str(write),
-            str(binary),
+            *_command(binary),
             "--no-cache",
             "--jobs",
             "1",
@@ -218,7 +226,9 @@ def _instructions(binary: Path, project: Path) -> int | None:
         "--cachegrind-out-file=/dev/null",
     ]
     start = time.perf_counter()
-    result = shpyx.run([*command, binary, "--no-cache", "--jobs", "1"], exec_dir=project, verify_return_code=False)
+    result = shpyx.run(
+        [*command, *_command(binary), "--no-cache", "--jobs", "1"], exec_dir=project, verify_return_code=False
+    )
     print(f"Counted the instructions of a binary on {project.name} in {time.perf_counter() - start:.0f}s")
     match = re.search(r"I\s+refs:\s+([\d,]+)", result.stderr)
     return int(match.group(1).replace(",", "")) if match else None
@@ -277,7 +287,7 @@ def _timings(base: Path, head: Path, cwd: Path) -> list[_Time]:
     with tempfile.TemporaryDirectory() as temporary:
         for cached in (False, True):
             for cores, options in (("single core", ["--jobs", "1"]), ("multi core", [])):
-                commands = [[str(binary), *options] for binary in (base, head)]
+                commands = [[*_command(binary), *options] for binary in (base, head)]
                 for side, command in zip(("base", "head"), commands, strict=True):
                     if cached:
                         command.extend(["--cache-dir", str(Path(temporary) / cores / side)])

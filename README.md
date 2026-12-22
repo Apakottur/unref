@@ -32,7 +32,7 @@ An extremely fast Python dead code finder, written in Rust.
 Run it with [`uvx`](https://docs.astral.sh/uv/):
 
 ```shell
-$ uvx unref
+$ uvx unref check
 src/project/models.py:12:7: unused-class 'Account'
 src/project/utils.py:40:5: unused-function 'parse_date'
 ```

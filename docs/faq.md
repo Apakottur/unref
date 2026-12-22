@@ -19,7 +19,7 @@ other unused code references it.
 
 An existing project may have many findings, including false positives. To adopt `unref`:
 
-1. Run `uvx unref`, review the findings, and delete unused code.
+1. Run `uvx unref check`, review the findings, and delete unused code.
 2. For code that is still needed, check whether it is used by:
     - A [framework](frameworks.md) that unref does not cover, or that is turned off.
     - An [entry point](configuration.md#entry-points) of the project that is not configured.

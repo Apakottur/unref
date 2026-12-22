@@ -17,15 +17,33 @@ def test_version() -> None:
     assert result.stdout == f"unref {importlib.metadata.version('unref')}\n"
 
 
-@pytest.mark.parametrize("output_format", ["concise", "github", "json"])
-def test_check_command(output_format: str) -> None:
-    # `unref check` is the same check as `unref` without a command.
-    case = CASES_DIR / "method"
+def test_no_command() -> None:
+    # Without a command, the help is printed, and the command fails.
+    result = run(subcommand=None)
 
-    result = run(case, subcommand="check", output_format=output_format)
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "Usage: unref <COMMAND>" in result.stderr
+    assert "check  Check the given files and directories for dead code" in result.stderr
 
-    assert result.exit_code == 1
-    assert result == run(case, output_format=output_format)
+
+def test_path_without_command() -> None:
+    # A path given without `check`, as before `check` was a command, points to `check`.
+    result = run(args=["src"], subcommand=None)
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "unrecognized subcommand 'src'" in result.stderr
+    assert "tip: to check 'src', use 'unref check src'" in result.stderr
+
+
+def test_misspelled_command() -> None:
+    # A command close to `check` is suggested in its place, rather than checked as a path.
+    result = run(args=["checks"], subcommand=None)
+
+    assert result.exit_code == 2
+    assert "tip: a similar subcommand exists: 'check'" in result.stderr
+    assert "unref check checks" not in result.stderr
 
 
 def test_output_format_github() -> None:
