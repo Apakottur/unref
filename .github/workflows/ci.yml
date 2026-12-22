@@ -218,6 +218,10 @@ jobs:
       - name: Install Valgrind
         if: steps.changes.outputs.any_changed != 'false'
         run: |
+          # Azure's Ubuntu mirror sometimes takes minutes to download Valgrind. Keep it as a fallback.
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            sudo sed -i '/azure\.archive\.ubuntu\.com/s/priority:1$/priority:4/' /etc/apt/apt-mirrors.txt
+          fi
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends valgrind
 
