@@ -74,6 +74,48 @@ def test_reuse_and_repair(tmp_path: Path) -> None:
     assert entry.read_bytes() == data
 
 
+def test_edit_with_same_facts(tmp_path: Path) -> None:
+    """Reuse the analysis through a local rename and comments that move definitions."""
+    source = tmp_path / "example.py"
+    original = "def unused():\n    value = 1\n    return value\n"
+    source.write_text(original)
+    assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
+
+    renamed = original.replace("value", "count")
+    for text in (renamed, "# comment\n" + renamed, original):
+        source.write_text(text)
+        expected = run(cwd=tmp_path)
+        hit = run(cwd=tmp_path, cache=True, timings=True)
+        assert "cached findings" in hit.stderr
+        assert hit.stdout == expected.stdout
+        assert run(cwd=tmp_path, cache=True) == expected
+
+
+def test_moved_definition_with_ignore(tmp_path: Path) -> None:
+    """An ignore at the same position can start applying to a moved definition."""
+    source = tmp_path / "example.py"
+    source.write_text("       # unref: ignore[unused-variable]\nx = 1\n")
+    assert "unused-variable 'x'" in run(cwd=tmp_path, cache=True).stdout
+
+    source.write_text("x = 1  # unref: ignore[unused-variable]\n")
+    expected = run(cwd=tmp_path)
+    assert expected.stdout == ""
+    assert run(cwd=tmp_path, cache=True) == expected
+
+
+def test_moved_read_of_revealed_definition(tmp_path: Path) -> None:
+    """The location of a read in another file is not part of the caller's facts."""
+    (tmp_path / "library.py").write_text("def used():  # unref: reveal\n    pass\n")
+    caller = tmp_path / "main.py"
+    caller.write_text("import library\nlibrary.used()\n")
+    assert "main.py:2:" in run(cwd=tmp_path, cache=True).stdout
+
+    caller.write_text("import library\n\nlibrary.used()\n")
+    expected = run(cwd=tmp_path)
+    assert "main.py:3:" in expected.stdout
+    assert run(cwd=tmp_path, cache=True) == expected
+
+
 def test_changed_caller(tmp_path: Path) -> None:
     """Check the contents even when both the size and modification time are unchanged."""
     write_config(tmp_path)
@@ -190,6 +232,9 @@ def test_changed_external_module(tmp_path: Path) -> None:
     assert run(cwd=src, env=env, cache=True).stdout == ""
     assert "cached findings" in run(cwd=src, env=env, cache=True, timings=True).stderr
 
+    # A comment in the project must not hide a simultaneous edit to an external class.
+    with (src / "main.py").open("a") as source:
+        source.write("# comment\n")
     library.write_text("class Base:\n    def other_(self): pass\n")
     expected = run(cwd=src, env=env)
     assert "unused-method 'method'" in expected.stdout
