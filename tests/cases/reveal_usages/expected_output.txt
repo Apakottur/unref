@@ -19,6 +19,12 @@ handlers.py:23:9: revealed-usage 'Handler.__repr__' is used:
 handlers.py:33:5: revealed-usage 'helper' is used:
   handlers.py:29:12  name 'helper' in dispatch_all
     <- name 'dispatch_all' at main.py:4:1 in module code
+nested.py:6:9: unused-attribute 'value'
+nested.py:21:5: revealed-usage 'result' is used:
+  nested.py:18:12  name 'result' in shared
+    <- name 'shared' at nested.py:14:16 in Outer.run
+    <- attribute '.run' at nested.py:26:16 in invoke
+    <- name 'invoke' at nested.py:30:1 in module code
 shapes.py:2:5: revealed-usage 'area' is used:
   main.py:2:20  star import of 'shapes' in module code
 shapes.py:7:5: revealed-usage 'often' is used, showing 5 of 8:

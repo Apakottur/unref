@@ -8,6 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::references::Binding;
 use crate::resolver::join;
 
+use super::class_members::ClassId;
 use super::uses::imported_names;
 use super::{AllUses, Classes, CodeId, DefinitionId, Project, Uses};
 
@@ -27,7 +28,7 @@ pub(super) struct Graph<'a> {
     /// The definitions that `by_name` holds, by their name only, for the names read from a module
     /// that is imported by a string.
     module_level: FxHashMap<Name, Vec<DefinitionId>>,
-    by_attribute: FxHashMap<Name, Vec<DefinitionId>>,
+    by_attribute: FxHashMap<Name, Vec<(ClassId, DefinitionId)>>,
     by_key: FxHashMap<String, Vec<DefinitionId>>,
     public: FxHashMap<usize, Vec<DefinitionId>>,
     /// The implementations of each abstract method, each with the definition of its class. An
@@ -132,12 +133,11 @@ impl<'a> Graph<'a> {
     pub(super) fn new(
         project: &'a Project,
         uses: &'a AllUses,
-        classes: &Classes,
+        classes: Classes,
         track: bool,
         reachable: Option<Reachable>,
     ) -> Self {
         let mut by_name: FxHashMap<(usize, Name), Vec<DefinitionId>> = FxHashMap::default();
-        let mut by_attribute: FxHashMap<Name, Vec<DefinitionId>> = FxHashMap::default();
         let mut by_key: FxHashMap<String, Vec<DefinitionId>> = FxHashMap::default();
         let mut public: FxHashMap<usize, Vec<DefinitionId>> = FxHashMap::default();
         // Only a few modules are passed on as objects or star imported, and few names are
@@ -164,14 +164,9 @@ impl<'a> Graph<'a> {
                     .or_insert_with(|| Vec::with_capacity(1))
                     .push(id);
             }
-            // A field of a TypedDict is read as a key, and only a method or another attribute is read
-            // as an attribute of an object.
+            // A field of a TypedDict is read as a key.
             if classes.is_field(project, id) {
                 by_key.entry(definition.name.clone()).or_default().push(id);
-            } else if definition.class.is_some() {
-                for name in definition.member_names() {
-                    by_attribute.entry(name).or_default().push(id);
-                }
             }
             // A star import imports the names in `__all__`, which are references of the module
             // already, or every public name of the module if there is no `__all__`. A method, an
@@ -238,10 +233,10 @@ impl<'a> Graph<'a> {
             by_name,
             module_names,
             module_level,
-            by_attribute,
             by_key,
             public,
             implementations: classes.implementations(project),
+            by_attribute: classes.into_attributes(),
             waiting: FxHashMap::default(),
             used: vec![false; project.definitions.len()],
             pending: VecDeque::new(),
@@ -386,13 +381,7 @@ impl<'a> Graph<'a> {
                 .as_mut()
                 .is_none_or(|seen| seen.attributes.insert(attribute.clone()))
             {
-                found.extend(
-                    self.by_attribute
-                        .get(attribute)
-                        .into_iter()
-                        .flatten()
-                        .copied(),
-                );
+                found.extend(self.attributes(attribute));
                 let loose = &seen.as_deref().unwrap_or(&self.seen).loose;
                 found.extend(loose.get(attribute).into_iter().flatten().copied());
             }
@@ -447,6 +436,15 @@ impl<'a> Graph<'a> {
             }
         }
         found.extend(uses.definitions.iter().copied());
+    }
+
+    /// The members an attribute can read when its class is unknown.
+    fn attributes(&self, name: &str) -> impl Iterator<Item = DefinitionId> {
+        self.by_attribute
+            .get(name)
+            .into_iter()
+            .flatten()
+            .map(|&(_, id)| id)
     }
 
     /// Find the definitions of a name in the modules whose names match a pattern, given by its literal
@@ -552,7 +550,9 @@ impl<'a> Graph<'a> {
             }
         }
         for attribute in &uses.attributes {
-            if holds(self.by_attribute.get(attribute)) || holds(self.seen.loose.get(attribute)) {
+            if self.attributes(attribute).any(|member| member == id)
+                || holds(self.seen.loose.get(attribute))
+            {
                 add(ReadKind::Attribute, attribute);
             }
         }
