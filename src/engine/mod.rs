@@ -274,7 +274,7 @@ pub(crate) fn find_unused(
         Some(_) => Vec::new(),
         None => kept.iter().map(|(id, _)| *id).collect(),
     };
-    let mut graph = Graph::new(&project, &uses, &classes, reveals, reachable);
+    let mut graph = Graph::new(&project, &uses, classes, reveals, reachable);
 
     // An ignore comment is needed for a module that does not run without it, or for a definition that
     // is unused without it. Such a module then runs, such a definition is used, and so is what they
@@ -350,7 +350,6 @@ pub(crate) fn find_unused(
     std::mem::forget(rules);
     std::mem::forget(file_definitions);
     std::mem::forget(uses);
-    std::mem::forget(classes);
     std::mem::forget(hierarchy);
     std::mem::forget(project);
 
