@@ -228,6 +228,16 @@ pub(crate) struct ExternalInputs {
 }
 
 impl ExternalInputs {
+    /// A skipped lookup still contributes to the findings of this run.
+    pub(crate) fn include(&mut self, previous: Self) {
+        self.directories.extend(previous.directories);
+        self.directories.sort_unstable();
+        self.directories.dedup();
+        self.sources.extend(previous.sources);
+        self.sources.sort_unstable();
+        self.sources.dedup();
+    }
+
     pub(crate) fn unchanged(&self) -> bool {
         self.directories
             .par_iter()

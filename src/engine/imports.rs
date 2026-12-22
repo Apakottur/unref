@@ -95,12 +95,14 @@ pub(super) fn search_path(roots: Vec<PathBuf>, python: Option<&Path>) -> (Vec<Pa
 ///
 /// A module of the project or of the environment with the name comes first, as Python finds it when
 /// the module is imported rather than run.
+///
+/// Return the files visited so the cache can account for imports that may have been rewritten.
 pub(super) fn import_siblings(
     facts: &mut [FileFacts],
     names: &[ModuleName],
     files_by_name: &FxHashMap<String, Vec<usize>>,
     external: &mut ExternalModules,
-) {
+) -> FxHashSet<usize> {
     // The names of the modules and packages of the project, with every package above a module.
     let known: FxHashSet<&str> = files_by_name
         .keys()
@@ -150,6 +152,7 @@ pub(super) fn import_siblings(
             }
         }
     }
+    seen
 }
 
 /// Make the imports of a file that `is_sibling` tells, by their module and their number of leading

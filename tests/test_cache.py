@@ -60,7 +60,7 @@ def test_reuse_and_repair(tmp_path: Path) -> None:
     assert not cache.exists()
     assert run(cwd=tmp_path, cache=True) == expected
     (findings,) = cache.rglob("findings")
-    (entry,) = (path for path in findings.parent.iterdir() if path.name not in {".gitignore", "findings"})
+    (entry,) = (path for path in findings.parent.iterdir() if path.name not in {".gitignore", "findings", "uses"})
     findings.unlink()
     os.utime(entry, (1, 1))
     stamp = entry.stat().st_mtime_ns
@@ -129,12 +129,70 @@ def test_changed_caller(tmp_path: Path) -> None:
     os.utime(caller, ns=(stamp, stamp))
     expected = run(cwd=tmp_path)
     assert "unused-function 'one'" in expected.stdout
+    hit = run(cwd=tmp_path, cache=True, timings=True)
+    assert "cached uses" in hit.stderr
+    assert hit.stdout == expected.stdout
     assert run(cwd=tmp_path, cache=True) == expected
 
     caller.write_text("def broken(\n")
     assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
     caller.unlink()
     assert run(cwd=tmp_path, cache=True, show_transitive=True) == run(cwd=tmp_path, show_transitive=True)
+
+
+def test_cached_uses(tmp_path: Path) -> None:
+    """Follow changed calls through unchanged functions and invalidate their imports."""
+    library = tmp_path / "library.py"
+    library.write_text("def one(): pass\ndef two(): pass\n")
+    bridge = tmp_path / "bridge.py"
+    bridge.write_text("from library import one as target\n")
+    (tmp_path / "wrapper.py").write_text("from bridge import target\ndef run(): target()\n")
+    caller = tmp_path / "main.py"
+    caller.write_text("import wrapper\n")
+    assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
+
+    caller.write_text("import wrapper\nwrapper.run()\n")
+    expected = run(cwd=tmp_path)
+    assert "unused-function 'two'" in expected.stdout
+    assert "unused-function 'one'" not in expected.stdout
+    hit = run(cwd=tmp_path, cache=True, timings=True)
+    assert "cached uses" in hit.stderr
+    assert hit.stdout == expected.stdout
+
+    bridge.write_text("from library import two as target\n")
+    expected = run(cwd=tmp_path)
+    assert "unused-function 'one'" in expected.stdout
+    assert run(cwd=tmp_path, cache=True) == expected
+
+
+def test_reordered_methods(tmp_path: Path) -> None:
+    """A cached read of a method by index must not start using a different method."""
+    library = tmp_path / "library.py"
+    library.write_text("class Example:\n    def one(self): pass\n    def two(self): pass\n")
+    (tmp_path / "main.py").write_text("from library import Example\nExample().one()\n")
+    assert "unused-method 'two'" in run(cwd=tmp_path, cache=True).stdout
+
+    library.write_text("class Example:\n    def two(self): pass\n    def one(self): pass\n")
+    expected = run(cwd=tmp_path)
+    assert "library.py:2:9: unused-method 'two'" in expected.stdout
+    assert run(cwd=tmp_path, cache=True) == expected
+
+
+def test_damaged_uses(tmp_path: Path) -> None:
+    """Fall back to resolution when the table is damaged, and repair it for the next edit."""
+    (tmp_path / "library.py").write_text("def one(): pass\ndef two(): pass\n")
+    caller = tmp_path / "caller.py"
+    caller.write_text("import library\n")
+    assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
+    (uses,) = (tmp_path / ".unref_cache").rglob("uses")
+    uses.write_bytes(b"broken")
+
+    caller.write_text("import library\nlibrary.one()\n")
+    assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
+    caller.write_text("import library\nlibrary.two()\n")
+    hit = run(cwd=tmp_path, cache=True, timings=True)
+    assert "cached uses" in hit.stderr
+    assert hit.stdout == run(cwd=tmp_path).stdout
 
 
 def test_changed_framework_files(tmp_path: Path) -> None:

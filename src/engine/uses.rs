@@ -5,17 +5,20 @@ use std::sync::Arc;
 use rayon::prelude::*;
 use ruff_python_ast::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
 
 use crate::definitions::property_name;
+use crate::external::ExternalInputs;
 use crate::frameworks::TypedDictReads;
 use crate::references::{FileReads, Owner, Receiver, WholeRead};
 use crate::resolver::{Resolver, imported_name, join};
 use crate::sync::Memo;
 
+use super::cached::CachedUses;
 use super::{Classes, CodeId, DefinitionId, Project, is_external, is_external_import};
 
 /// What the code of an owner uses.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub(super) struct Uses {
     /// The names of the modules of the project that the code uses, each with its module.
     pub(super) names: FxHashSet<(usize, Name)>,
@@ -30,7 +33,7 @@ pub(super) struct Uses {
 }
 
 /// Reads of mapping keys, enums, module patterns, escaped modules and star imports.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub(super) struct ExtraUses {
     /// The string keys that the code reads from a mapping.
     pub(super) keys: FxHashSet<String>,
@@ -128,7 +131,8 @@ pub(super) fn find_uses(
     classes: &Classes,
     reads: Vec<FileReads>,
     framework_reads: &TypedDictReads,
-) -> AllUses {
+    cache: Option<CachedUses>,
+) -> (AllUses, Option<ExternalInputs>) {
     let resolver = classes.hierarchy.resolver();
     // The graph matches string keys only to TypedDict fields. Keep their names so that
     // unrelated mapping reads need no space in the graph.
@@ -410,8 +414,15 @@ pub(super) fn find_uses(
         }
         uses.uses
     };
-    let found = reads.into_par_iter().enumerate().map(file_uses).collect();
-    AllUses::from_files(project, found)
+    let (found, reused) = if let Some(cache) = cache {
+        cache.resolve(reads, resolver, file_uses)
+    } else {
+        (
+            reads.into_par_iter().enumerate().map(file_uses).collect(),
+            None,
+        )
+    };
+    (AllUses::from_files(project, found), reused)
 }
 
 /// The functions and methods of the project whose return is annotated with a TypedDict, so that a call

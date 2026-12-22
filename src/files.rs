@@ -27,6 +27,9 @@ static CODING: LazyLock<Regex> = LazyLock::new(|| {
 /// What a Python file defines and refers to.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct FileFacts {
+    /// Inputs to resolving reads in other files, hashed before the cache round-trip can
+    /// change the iteration order of the maps.
+    pub interface: Option<u64>,
     /// The definitions of the file.
     pub definitions: Vec<Definition>,
     /// What the file refers to.
@@ -117,7 +120,12 @@ pub(crate) fn analyze_file(
     let (reveal_comments, reveal_findings) =
         find_reveal_comments(&text, parsed.tokens(), &positions, path);
     let lazy = Arc::new(lazy_imports(&parsed, &positions, &definitions, &references));
+    let interface = entry.as_ref().and_then(|_| {
+        let bytes = postcard::to_allocvec(&(&definitions, &references, &lazy)).ok()?;
+        Some(twox_hash::XxHash3_64::oneshot(&bytes))
+    });
     let facts = FileFacts {
+        interface,
         definitions,
         references,
         reads,

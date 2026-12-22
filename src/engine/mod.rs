@@ -168,7 +168,7 @@ pub(crate) fn find_unused(
     }
     let (search_path, project_directories) = search_path(import_roots, options.python.as_deref());
     let mut external = ExternalModules::new(search_path, project_directories);
-    import_siblings(&mut facts, &names, &files_by_name, &mut external);
+    let siblings = import_siblings(&mut facts, &names, &files_by_name, &mut external);
     timings.end("module names and sibling imports");
 
     // The lists are as long as the project is large, so they are given their size at once: a list that
@@ -255,15 +255,29 @@ pub(crate) fn find_unused(
         },
     );
     timings.end("framework rules");
-    let uses = find_uses(&project, &classes, reads, &rules.typed_dict_reads());
-    timings.end("uses");
-    let (kept, ignored) = find_roots(&project, &hierarchy, options, &rules);
-    timings.end("roots");
-
     let reveals = project
         .facts
         .iter()
-        .any(|file_facts| !file_facts.reveal_comments.is_empty());
+        .any(|facts| !facts.reveal_comments.is_empty());
+    let framework_reads = rules.typed_dict_reads();
+    // Hash sets decoded from the cache can iterate in another order, changing the
+    // first chain that explains a revealed usage.
+    let snapshot = entry.as_ref().filter(|_| !reveals).and_then(|entry| {
+        let sources = discovered
+            .iter()
+            .zip(&keys)
+            .filter_map(|(path, &key)| (!syntax_errors.contains_key(path)).then_some(key));
+        cached::CachedUses::new(entry, &project, &siblings, &framework_reads, sources)
+    });
+    let (uses, reused) = find_uses(&project, &classes, reads, &framework_reads, snapshot);
+    timings.end(if reused.is_some() {
+        "cached uses"
+    } else {
+        "uses"
+    });
+    let (kept, ignored) = find_roots(&project, &hierarchy, options, &rules);
+    timings.end("roots");
+
     // With `strict-entry-points`, only the modules that are reached from the roots run, and a
     // definition counts as used whatever references it only once its module runs.
     let reachable = options
@@ -332,14 +346,11 @@ pub(crate) fn find_unused(
             .values()
             .any(|error| error.code == Rule::IoError)
     {
-        cached::write(
-            &entry,
-            keys,
-            &discovered,
-            &project,
-            hierarchy.resolver().external_inputs(),
-            &findings,
-        );
+        let mut external = hierarchy.resolver().external_inputs();
+        if let Some(previous) = reused {
+            external.include(previous);
+        }
+        cached::write(&entry, keys, &discovered, &project, external, &findings);
     }
     timings.end("findings");
 
