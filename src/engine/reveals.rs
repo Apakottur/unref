@@ -382,7 +382,8 @@ pub(super) fn reveal_findings(
                 definition.column,
                 Rule::RevealedUsage,
                 definition.qualified_name.clone(),
-            );
+            )
+            .spanning(definition.name.chars().count());
             if used[id] {
                 if let Some(revealer) = revealer {
                     (finding.detail, finding.notes) = revealer.explain(id);

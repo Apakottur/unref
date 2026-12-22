@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::positions::to_u32;
+
 /// The default of the `dummy-variable-rgx` option, the same as Ruff's.
 pub(crate) const DEFAULT_DUMMY_VARIABLE_RGX: &str = r"^(_+|(_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$";
 
@@ -190,6 +192,11 @@ pub(crate) struct Finding {
     pub line: u32,
     /// The column of the finding, starting at 1, as ruff and ty count it.
     pub column: u32,
+    /// The line where the finding ends, starting at 1.
+    pub end_line: u32,
+    /// The column just after the end of the finding, starting at 1, as ruff counts its end. A finding
+    /// that covers no text in particular, such as an unused module, ends where it starts.
+    pub end_column: u32,
     /// The rule of the finding, shown by its code, such as `unused-function`.
     pub code: Rule,
     /// The name of the unused definition, or what is wrong.
@@ -204,18 +211,36 @@ pub(crate) struct Finding {
 }
 
 impl Finding {
-    /// Make a finding that is not transitive.
+    /// Make a finding that is not transitive and ends where it starts.
     pub(crate) fn new(path: PathBuf, line: u32, column: u32, code: Rule, name: String) -> Self {
         Self {
             path,
             line,
             column,
+            end_line: line,
+            end_column: column,
             code,
             name,
             transitive: false,
             detail: String::new(),
             notes: Vec::new(),
         }
+    }
+
+    /// Make the finding end at a line and a column, the column just after its last character.
+    pub(crate) fn ending_at(self, end_line: u32, end_column: u32) -> Self {
+        Self {
+            end_line,
+            end_column,
+            ..self
+        }
+    }
+
+    /// Make the finding cover a number of characters on its line.
+    pub(crate) fn spanning(self, characters: usize) -> Self {
+        let end_column = self.column.saturating_add(to_u32(characters));
+        let end_line = self.line;
+        self.ending_at(end_line, end_column)
     }
 }
 

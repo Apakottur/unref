@@ -156,14 +156,15 @@ pub(super) fn findings(
             .map(|id| {
                 let definition = &project.definitions[id];
                 Finding {
-                    path: path.to_path_buf(),
-                    line: definition.line,
-                    column: definition.column,
-                    code: definition.kind.code(),
-                    name: definition.name.clone(),
                     transitive: is_transitive.contains(id),
-                    detail: String::new(),
-                    notes: Vec::new(),
+                    ..Finding::new(
+                        path.to_path_buf(),
+                        definition.line,
+                        definition.column,
+                        definition.kind.code(),
+                        definition.name.clone(),
+                    )
+                    .spanning(definition.name.chars().count())
                 }
             })
             .collect();

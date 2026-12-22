@@ -110,7 +110,8 @@ pub(crate) fn analyze_file(
     let positions = SourcePositions::new(&text);
     let parsed = ruff_python_parser::parse_module(&text).map_err(|error| {
         let (line, column) = positions.line_column(error.location.start());
-        syntax_error(line, column, error.error.to_string())
+        let (end_line, end_column) = positions.line_column(error.location.end());
+        syntax_error(line, column, error.error.to_string()).ending_at(end_line, end_column)
     })?;
 
     let (definitions, mut references, hints) = walk_module(parsed.syntax(), &positions, false);
