@@ -215,37 +215,15 @@ jobs:
           mkdir -p binary
           cp target/release/unref binary/
 
-      # The Ubuntu mirror can take minutes to download Valgrind and its dependencies.
-      # --print-uris lists the exact packages APT would download, including versions and checksums.
-      - name: Resolve Valgrind packages
-        id: valgrind
-        if: steps.changes.outputs.any_changed != 'false'
-        shell: bash
-        run: |
-          sudo apt-get update
-          packages=$(apt-get -qq --print-uris --no-install-recommends install valgrind | sha256sum)
-          echo "key=valgrind-$ImageOS-$RUNNER_ARCH-${packages%% *}" >> "$GITHUB_OUTPUT"
-
-      - name: Restore Valgrind packages
-        id: valgrind-cache
-        if: steps.changes.outputs.any_changed != 'false'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/valgrind/*.deb
-          key: ${{ steps.valgrind.outputs.key }}
-
       - name: Install Valgrind
         if: steps.changes.outputs.any_changed != 'false'
         run: |
-          mkdir -p "$RUNNER_TEMP/valgrind"
-          sudo apt-get -o Dir::Cache::archives="$RUNNER_TEMP/valgrind" install --yes --no-install-recommends valgrind
-
-      - name: Save Valgrind packages
-        if: github.event_name == 'push' && steps.valgrind-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/valgrind/*.deb
-          key: ${{ steps.valgrind-cache.outputs.cache-primary-key }}
+          # Azure's Ubuntu mirror sometimes takes minutes to download Valgrind. Keep it as a fallback.
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            sudo sed -i '/azure\.archive\.ubuntu\.com/s/priority:1$/priority:4/' /etc/apt/apt-mirrors.txt
+          fi
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends valgrind
 
       - name: Count the instructions of main
         if: github.event_name == 'push'
