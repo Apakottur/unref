@@ -37,6 +37,8 @@ pub(crate) struct IgnoreComment {
     pub line: u32,
     /// The column of the `#` of the comment, starting at 1.
     pub column: u32,
+    /// The column just after the closing bracket of the comment, starting at 1.
+    pub end_column: u32,
     /// The comment from `unref:` to its closing bracket.
     pub text: String,
     /// The codes that the comment names.
@@ -115,12 +117,14 @@ pub(crate) fn find_ignore_comments(
                                     Rule::UnknownCode,
                                     code.code.clone(),
                                 )
+                                .spanning(code.code.chars().count())
                             }),
                     );
                     let text: String = characters[match_start + 1..end].iter().collect();
                     comments.push(IgnoreComment {
                         line,
                         column: start + to_u32(match_start) + 1,
+                        end_column: start + to_u32(end) + 1,
                         text: text.trim_start().to_string(),
                         codes: ignored,
                     });
@@ -316,13 +320,16 @@ pub(crate) fn apply_ignore_comments(
             .collect();
         indexes.sort_unstable();
         if !indexes.is_empty() && indexes.len() == comment.codes.len() {
-            left.push(Finding::new(
-                path.to_path_buf(),
-                comment.line,
-                comment.column,
-                Rule::UnusedIgnoreComment,
-                comment.text.clone(),
-            ));
+            left.push(
+                Finding::new(
+                    path.to_path_buf(),
+                    comment.line,
+                    comment.column,
+                    Rule::UnusedIgnoreComment,
+                    comment.text.clone(),
+                )
+                .ending_at(comment.line, comment.end_column),
+            );
         } else {
             left.extend(indexes.into_iter().map(|index| {
                 Finding::new(
@@ -332,6 +339,7 @@ pub(crate) fn apply_ignore_comments(
                     Rule::UnusedIgnoreComment,
                     comment.codes[index].code.clone(),
                 )
+                .spanning(comment.codes[index].code.chars().count())
             }));
         }
     }

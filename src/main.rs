@@ -406,8 +406,7 @@ fn concise(finding: &Finding, level: Level) -> String {
 }
 
 /// Format a finding as a GitHub Actions workflow command, which shows it as an annotation, laid out as
-/// ruff's `github` output format lays out its diagnostics. A finding has no end, so the command has no
-/// `endLine` and `endColumn`.
+/// ruff's `github` output format lays out its diagnostics.
 fn github(finding: &Finding, level: Level) -> String {
     let command = if level == Level::Warn {
         "warning"
@@ -417,9 +416,11 @@ fn github(finding: &Finding, level: Level) -> String {
     let title = escape_property(&format!("unref ({})", finding.code));
     let file = escape_property(&finding.path.display().to_string());
     format!(
-        "::{command} title={title},file={file},line={},col={}::{}",
+        "::{command} title={title},file={file},line={},col={},endLine={},endColumn={}::{}",
         finding.line,
         finding.column,
+        finding.end_line,
+        finding.end_column,
         escape_data(&finding.to_string())
     )
 }

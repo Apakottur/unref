@@ -23,9 +23,9 @@ def test_output_format_github() -> None:
 
     assert result.exit_code == 1
     assert result.stdout == (
-        f"::error title=unref (invalid-syntax),file={case}/bad.py,line=7,col=7::{case}/bad.py:7:7: "
+        f"::error title=unref (invalid-syntax),file={case}/bad.py,line=7,col=7,endLine=7,endColumn=17::{case}/bad.py:7:7: "
         "invalid-syntax 'Simple statements must be separated by newlines or semicolons'\n"
-        f"::error title=unref (unused-function),file={case}/good.py,line=1,col=5::{case}/good.py:1:5: "
+        f"::error title=unref (unused-function),file={case}/good.py,line=1,col=5,endLine=1,endColumn=11::{case}/good.py:1:5: "
         "unused-function 'unused'\n"
     )
 
@@ -41,9 +41,38 @@ def test_output_format_github_escaped(tmp_path: Path) -> None:
 
     assert result.exit_code == 1
     assert result.stdout == (
-        f"::error title=unref (unused-function),file={escaped}/main.py,line=1,col=5::"
+        f"::error title=unref (unused-function),file={escaped}/main.py,line=1,col=5,endLine=1,endColumn=13::"
         f"{str(case).replace('%', '%25')}/main.py:1:5: unused-function 'function'\n"
     )
+
+
+def test_output_format_github_end(tmp_path: Path) -> None:
+    # A finding ends just after the name that it is at, counted in characters, or else after the code or
+    # the ignore comment that it is about, as with ruff.
+    (tmp_path / "main.py").write_text(
+        "def caf\u00e9():\n"
+        "    pass\n"
+        "\n"
+        "\n"
+        "def function():  # unref: ignore[unused-class, unknown]\n"
+        "    pass\n"
+        "\n"
+        "\n"
+        "variable = 1  # unref: ignore[unused-function]\n",
+        encoding="utf-8",
+    )
+
+    result = run(tmp_path, output_format="github")
+
+    assert result.exit_code == 1
+    assert [line.split("::")[1] for line in result.stdout.splitlines()] == [
+        f"error title=unref (unused-function),file={tmp_path}/main.py,line=1,col=5,endLine=1,endColumn=9",
+        f"error title=unref (unused-function),file={tmp_path}/main.py,line=5,col=5,endLine=5,endColumn=13",
+        f"error title=unref (unused-ignore-comment),file={tmp_path}/main.py,line=5,col=34,endLine=5,endColumn=46",
+        f"error title=unref (ignore-comment-unknown-rule),file={tmp_path}/main.py,line=5,col=48,endLine=5,endColumn=55",
+        f"error title=unref (unused-variable),file={tmp_path}/main.py,line=9,col=1,endLine=9,endColumn=9",
+        f"error title=unref (unused-ignore-comment),file={tmp_path}/main.py,line=9,col=15,endLine=9,endColumn=47",
+    ]
 
 
 def test_output_format_unknown() -> None:
@@ -63,7 +92,7 @@ def test_output_format_config(tmp_path: Path) -> None:
 
     assert result.exit_code == 1
     assert result.stdout == (
-        f"::error title=unref (unused-function),file={case}/main.py,line=1,col=5::"
+        f"::error title=unref (unused-function),file={case}/main.py,line=1,col=5,endLine=1,endColumn=13::"
         f"{case}/main.py:1:5: unused-function 'function'\n"
     )
 
@@ -128,7 +157,7 @@ def test_rule_warn_github(tmp_path: Path) -> None:
 
     assert result.exit_code == 0
     assert result.stdout == (
-        f"::warning title=unref (unused-function),file={case}/main.py,line=1,col=5::"
+        f"::warning title=unref (unused-function),file={case}/main.py,line=1,col=5,endLine=1,endColumn=13::"
         f"{case}/main.py:1:5: unused-function 'function'\n"
     )
 
