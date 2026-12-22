@@ -245,9 +245,13 @@ def _timed(command: list[str], cwd: Path) -> float:
     """Run a command once and return how long it took, or infinity if it went over the timeout."""
     start = time.perf_counter()
     try:
-        shpyx.run(command, exec_dir=cwd, timeout=_TIMEOUT, verify_return_code=False)
+        result = shpyx.run(command, exec_dir=cwd, timeout=_TIMEOUT, verify_return_code=False)
     except shpyx.ShpyxTimeoutError:
         return math.inf
+    # A failed command (such as a binary without --cache-dir) is not a faster check.
+    if result.return_code not in (0, 1):
+        print(f"Cannot time {command}: {result.stderr.strip()}")
+        raise typer.Exit(_ERROR)
     return time.perf_counter() - start
 
 
@@ -255,8 +259,8 @@ def _time(name: str, commands: list[list[str]], cwd: Path) -> _Time:
     """
     Run the two commands in turns and take the median time of each.
 
-    The first turn only warms up the file system cache. Running in turns makes a slow period of the machine slow
-    both commands, and the order swaps each turn, as the later run of a turn is otherwise a few percent slower.
+    The first turn warms the file system cache and, with --cache-dir, populates each binary's cache.
+    The order swaps each turn, as the later run of a turn is otherwise a few percent slower.
     """
     times: list[list[float]] = [[], []]
     for turn in range(_TIME_RUNS + 1):
@@ -264,6 +268,23 @@ def _time(name: str, commands: list[list[str]], cwd: Path) -> _Time:
             times[index].append(_timed(commands[index], cwd))
     base, head = (statistics.median(command_times[1:]) for command_times in times)
     return _Time(name, base, head)
+
+
+def _timings(base: Path, head: Path, cwd: Path) -> list[_Time]:
+    """Time each thread count with caching off and with a warm cache for each binary."""
+    times = []
+    with tempfile.TemporaryDirectory() as temporary:
+        for cached in (False, True):
+            for cores, options in (("single core", ["--jobs", "1"]), ("multi core", [])):
+                commands = [[str(binary), *options] for binary in (base, head)]
+                if cached:
+                    for side, command in zip(("base", "head"), commands, strict=True):
+                        command.extend(["--cache-dir", str(Path(temporary) / cores / side)])
+                name = f"{cores} (cached)" if cached else cores
+                start = time.perf_counter()
+                times.append(_time(name, commands, cwd))
+                print(f"Timed {name} in {time.perf_counter() - start:.0f}s")
+    return times
 
 
 def _percent(change: float, limit: float | None, digits: int) -> str:
@@ -617,13 +638,7 @@ def compare(
         projects = [compared_project for compared_project in compared.values() if compared_project is not None]
         failed_clones = [name for name, compared_project in compared.items() if compared_project is None]
 
-        times = []
-        if compared.get(_TIMED_PROJECT) is not None:
-            for name, options in (("single core", ["--jobs", "1"]), ("multi core", [])):
-                start = time.perf_counter()
-                commands = [[str(binary), *options] for binary in (base, head)]
-                times.append(_time(name, commands, directory / _TIMED_PROJECT))
-                print(f"Timed {name} in {time.perf_counter() - start:.0f}s")
+        times = _timings(base, head, directory / _TIMED_PROJECT) if compared.get(_TIMED_PROJECT) is not None else []
 
     text, failed = _report(projects, times, failed_clones, count_instructions=count_instructions)
     if report is not None:
