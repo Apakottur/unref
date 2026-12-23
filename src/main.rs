@@ -27,7 +27,7 @@ use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 
 use crate::config::{OutputFormat, load_config};
@@ -51,8 +51,34 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 ///
 /// Exits with status 1 when findings are reported as errors. Warnings do not affect the exit status.
 #[derive(Parser)]
-#[command(name = "unref", version, about)]
+#[command(
+    name = "unref",
+    version,
+    about,
+    args_conflicts_with_subcommands = true,
+    disable_help_subcommand = true
+)]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
+    /// The options of a check without a command, as `unref check` takes them.
+    #[command(flatten)]
+    check: CheckArgs,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Check the given files and directories for dead code, as `unref` without a command does.
+    ///
+    /// Exits with status 1 when findings are reported as errors. Warnings do not affect the exit
+    /// status.
+    Check(CheckArgs),
+}
+
+/// The options of a check.
+#[derive(Args)]
+struct CheckArgs {
     /// Files and directories to check. Defaults to the root of the project.
     paths: Vec<PathBuf>,
 
@@ -157,6 +183,14 @@ struct Cli {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    check(match cli.command {
+        Some(Command::Check(arguments)) => arguments,
+        None => cli.check,
+    })
+}
+
+/// Check the given files and directories, print the findings, and give the exit status.
+fn check(cli: CheckArgs) -> ExitCode {
     let mut options = match load_config(cli.config.as_deref()) {
         Ok(options) => options,
         Err(error) => return fail(&error),
