@@ -48,8 +48,9 @@ const WATCHED: [&str; 4] = [
 /// The diagnostics of each file that has any.
 type Diagnostics = BTreeMap<PathBuf, Vec<Diagnostic>>;
 
-/// Run the language server on the standard input and output until the editor stops it.
-pub(crate) fn serve() -> ExitCode {
+/// Run the language server on the standard input and output until the editor stops it, with a
+/// configuration file if one is given.
+pub(crate) fn serve(config: Option<PathBuf>) -> ExitCode {
     let pool = match thread_pool(None) {
         Ok(pool) => pool,
         Err(error) => return fail(&error),
@@ -58,7 +59,7 @@ pub(crate) fn serve() -> ExitCode {
     // server to exit, no answer is left to write.
     let (connection, _threads) = Connection::stdio();
     let connection = Arc::new(connection);
-    match run(&connection, pool) {
+    match run(&connection, pool, config) {
         Ok(true) => ExitCode::SUCCESS,
         // The editor is gone without a request to shut down.
         Ok(false) => ExitCode::FAILURE,
@@ -67,7 +68,11 @@ pub(crate) fn serve() -> ExitCode {
 }
 
 /// Answer the editor until it stops the server. Returns whether it asked to shut down first.
-fn run(connection: &Arc<Connection>, pool: rayon::ThreadPool) -> Result<bool, String> {
+fn run(
+    connection: &Arc<Connection>,
+    pool: rayon::ThreadPool,
+    config: Option<PathBuf>,
+) -> Result<bool, String> {
     let (id, params) = connection
         .initialize_start()
         .map_err(|error| error.to_string())?;
@@ -78,7 +83,7 @@ fn run(connection: &Arc<Connection>, pool: rayon::ThreadPool) -> Result<bool, St
         .initialize_finish(id, result)
         .map_err(|error| error.to_string())?;
     if watches_files(&params) {
-        register_watchers(connection);
+        register_watchers(connection, config.as_deref());
     }
 
     let mut folders = initial_folders(&params);
@@ -86,6 +91,7 @@ fn run(connection: &Arc<Connection>, pool: rayon::ThreadPool) -> Result<bool, St
     let checker = Checker {
         connection: Arc::clone(connection),
         pool,
+        config,
         published: Diagnostics::new(),
         errors: BTreeSet::new(),
     };
@@ -178,13 +184,18 @@ fn watches_files(params: &InitializeParams) -> bool {
         .unwrap_or(false)
 }
 
-/// Ask the editor to watch the files that a check reads.
-fn register_watchers(connection: &Connection) {
+/// Ask the editor to watch the files that a check reads, with the configuration file that is given.
+fn register_watchers(connection: &Connection, config: Option<&Path>) {
+    let config = config
+        .and_then(Path::file_name)
+        .map(|name| format!("**/{}", name.display()));
     let options = DidChangeWatchedFilesRegistrationOptions {
         watchers: WATCHED
-            .iter()
+            .into_iter()
+            .map(str::to_string)
+            .chain(config)
             .map(|pattern| FileSystemWatcher {
-                glob_pattern: GlobPattern::String((*pattern).to_string()),
+                glob_pattern: GlobPattern::String(pattern),
                 kind: None,
             })
             .collect(),
@@ -231,6 +242,8 @@ fn to_uri(path: &Path) -> Option<Uri> {
 struct Checker {
     connection: Arc<Connection>,
     pool: rayon::ThreadPool,
+    /// The configuration file that is given, in place of the one of each folder.
+    config: Option<PathBuf>,
     /// The diagnostics that the editor shows.
     published: Diagnostics,
     /// The errors of the last check, which are not shown again while they last.
@@ -254,8 +267,10 @@ impl Checker {
         let mut errors = BTreeSet::new();
         for folder in folders {
             // A bug that a project runs into should not stop the server.
-            let result = catch_unwind(AssertUnwindSafe(|| check_folder(folder, &self.pool)))
-                .unwrap_or_else(|_| Err("The check crashed".to_string()));
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                check_folder(folder, self.config.as_deref(), &self.pool)
+            }))
+            .unwrap_or_else(|_| Err("The check crashed".to_string()));
             match result {
                 Ok(found) => merge(&mut diagnostics, found),
                 Err(error) => {
@@ -324,11 +339,15 @@ fn merge(diagnostics: &mut Diagnostics, found: Diagnostics) {
 }
 
 /// Check the project of a folder, as `unref check` does in it.
-fn check_folder(folder: &Path, pool: &rayon::ThreadPool) -> Result<Diagnostics, String> {
+fn check_folder(
+    folder: &Path,
+    config: Option<&Path>,
+    pool: &rayon::ThreadPool,
+) -> Result<Diagnostics, String> {
     // The configuration and the paths of a check are relative to the current directory. Only this
     // thread uses it, for one folder at a time.
     std::env::set_current_dir(folder).map_err(|error| error.to_string())?;
-    let mut options = load_config(None)?;
+    let mut options = load_config(config)?;
     options.python = project_environment(options.python.take(), &options.root)?;
     options
         .cache_dir

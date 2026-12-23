@@ -26,8 +26,14 @@ struct Editor {
 impl Editor {
     /// Start the server with the given parameters, and finish the handshake.
     fn start(params: Value) -> Self {
+        Self::start_with(&[], params)
+    }
+
+    /// Start the server with the given options and parameters, and finish the handshake.
+    fn start_with(options: &[&str], params: Value) -> Self {
         let mut server = Command::new(env!("CARGO_BIN_EXE_unref"))
             .arg("server")
+            .args(options)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -297,6 +303,51 @@ fn folder_under_root() {
         (project.path().join("main.py"), unused("function"))
     );
     editor.assert_quiet();
+}
+
+#[test]
+fn given_configuration() {
+    // The file is relative to the folder, in place of its `pyproject.toml`, and so are its paths.
+    let project = project(&[
+        ("main.py", "def function():\n    pass\n"),
+        ("generated.py", "def other():\n    pass\n"),
+    ]);
+    let pyproject = "[tool.unref]\nused-names = [\"function\"]\n";
+    fs::write(project.path().join("pyproject.toml"), pyproject).unwrap();
+    fs::create_dir(project.path().join("linters")).unwrap();
+    let config = project.path().join("linters").join("unref.toml");
+    fs::write(&config, "exclude = [\"generated.py\"]\n").unwrap();
+    let mut editor = Editor::start_with(
+        &["--config", "linters/unref.toml"],
+        json!({
+            "capabilities": {"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}},
+            "workspaceFolders": [folder(project.path())],
+        }),
+    );
+
+    let Message::Request(request) = editor.receive() else {
+        panic!("expected a request");
+    };
+    let watchers = &request.params["registrations"][0]["registerOptions"]["watchers"];
+    let last = watchers.as_array().unwrap().last().unwrap();
+    assert_eq!(last["globPattern"], "**/unref.toml");
+    let main = project.path().join("main.py");
+    assert_eq!(
+        editor.published_messages(),
+        (main.clone(), unused("function"))
+    );
+    editor.assert_quiet();
+
+    fs::write(
+        &config,
+        "exclude = [\"generated.py\"]\nused-names = [\"function\"]\n",
+    )
+    .unwrap();
+    editor.send(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri(&config), "type": 2}]}),
+    );
+    assert_eq!(editor.published_messages(), (main, Vec::new()));
 }
 
 #[test]
