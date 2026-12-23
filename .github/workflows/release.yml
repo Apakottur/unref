@@ -111,3 +111,17 @@ jobs:
           git commit -am "Point the docs, the benchmark and the package at the latest release of unref"
           git pull --rebase origin main
           git push "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
+
+      - name: Get a token for unref-vscode
+        id: vscode-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.MIRROR_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MIRROR_APP_PRIVATE_KEY }}
+          repositories: unref-vscode
+          permission-actions: write
+
+      - name: Update unref in unref-vscode
+        env:
+          GH_TOKEN: ${{ steps.vscode-token.outputs.token }}
+        run: gh workflow run update-unref.yml --repo Apakottur/unref-vscode --ref main -f version="${GITHUB_REF_NAME#v}"
