@@ -63,21 +63,8 @@ files have changed.
 ## Editors
 
 `unref server` is a language server, which shows the findings in any editor that supports the
-[Language Server Protocol](https://microsoft.github.io/language-server-protocol/). Configure the editor to
-run it for Python files. In Neovim 0.11 or later, for example:
-
-```lua
-vim.lsp.config("unref", {
-  cmd = { "unref", "server" },
-  filetypes = { "python" },
-  root_markers = { "pyproject.toml", ".git" },
-})
-vim.lsp.enable("unref")
-```
-
-The server checks the whole project when it starts, when a file is saved, and when the editor reports that
-files changed on the disk. Unsaved edits do not count. Each workspace folder is checked as `unref check`
-checks it when run there, with the same [configuration](configuration.md) and cache.
+[Language Server Protocol](https://microsoft.github.io/language-server-protocol/). It checks the whole
+project again each time a file is saved.
 
 ## GitHub Actions
 
