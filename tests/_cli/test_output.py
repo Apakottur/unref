@@ -24,7 +24,7 @@ def test_no_command() -> None:
     assert result.exit_code == 2
     assert result.stdout == ""
     assert "Usage: unref <COMMAND>" in result.stderr
-    assert "check  Check the given files and directories for dead code" in result.stderr
+    assert "Check the given files and directories for dead code" in result.stderr
 
 
 def test_path_without_command() -> None:

@@ -1,9 +1,11 @@
 # CLI reference
 
+## `unref check`
+
 `unref check [OPTIONS] [PATHS]...` checks the given files and directories, or the project root.
 Command-line options override the corresponding [configuration](configuration.md) settings.
 
-## Options
+### Options
 
 - `--config <CONFIG>`: Use an explicit [configuration file](configuration.md#configuration-files).
 - `--cache-dir <CACHE_DIR>` sets the [cache directory](configuration.md#cache-dir).
@@ -24,3 +26,7 @@ Command-line options override the corresponding [configuration](configuration.md
 Patterns passed to `--exclude` and `--extend-exclude` are anchored at the current directory:
 `generated` matches only `./generated`, and `**/generated` matches one at any depth. Absolute paths
 work too.
+
+## `unref server`
+
+`unref server` starts the [language server](usage.md#editors), which an editor runs. It takes no options.
