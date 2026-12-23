@@ -17,6 +17,17 @@ def test_version() -> None:
     assert result.stdout == f"unref {importlib.metadata.version('unref')}\n"
 
 
+@pytest.mark.parametrize("output_format", ["concise", "github", "json"])
+def test_check_command(output_format: str) -> None:
+    # `unref check` is the same check as `unref` without a command.
+    case = CASES_DIR / "method"
+
+    result = run(case, subcommand="check", output_format=output_format)
+
+    assert result.exit_code == 1
+    assert result == run(case, output_format=output_format)
+
+
 def test_output_format_github() -> None:
     case = CASES_DIR / "syntax_error"
 

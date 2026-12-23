@@ -56,6 +56,7 @@ def run(
     timings: bool = False,
     version: bool = False,
     args: Sequence[str] = (),
+    subcommand: str | None = None,
     env: Mapping[str, str | None] | None = None,
     cwd: Path | None = None,
     binary: Path = UNREF,
@@ -80,6 +81,7 @@ def run(
         timings: The `--timings` option.
         version: The `--version` option.
         args: Other arguments, as they are written on the command line, such as a short option.
+        subcommand: The subcommand, such as `check`, or None for none.
         env: Environment variables to set for the run, or to remove with None.
         cwd: The directory to run it in, or None for the current directory.
         binary: The executable of the command, which is the one that the tests run by default.
@@ -87,7 +89,7 @@ def run(
     Returns:
         What the run gives.
     """
-    command: list[str | Path] = [binary]
+    command: list[str | Path] = [binary] if subcommand is None else [binary, subcommand]
     if not cache:
         command.append("--no-cache")
     values: dict[str, str | Path | int | None] = {
