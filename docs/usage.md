@@ -64,7 +64,7 @@ files have changed.
 
 The [VS Code extension](https://marketplace.visualstudio.com/items?itemName=Apakottur.unref) shows the
 findings in the Problems panel and fades unused code. It checks the whole project again each time a file
-is saved.
+is saved. To use a configuration file other than `pyproject.toml`, set `unref.configuration` to its path.
 
 For other editors, `unref server` is a language server that works with any editor that supports the
 [Language Server Protocol](https://microsoft.github.io/language-server-protocol/).

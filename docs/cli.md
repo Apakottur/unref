@@ -29,4 +29,8 @@ work too.
 
 ## `unref server`
 
-`unref server` starts the [language server](usage.md#editors), which an editor runs. It takes no options.
+`unref server` starts the [language server](usage.md#editors), which an editor runs.
+
+### Options
+
+- `--config <CONFIG>`: Use an explicit [configuration file](configuration.md#configuration-files), relative to each open folder.

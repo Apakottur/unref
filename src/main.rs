@@ -65,7 +65,16 @@ enum Command {
     /// status.
     Check(CheckArgs),
     /// Start the language server, which editors run to show the findings.
-    Server,
+    Server(ServerArgs),
+}
+
+/// The options of `unref server`.
+#[derive(Args)]
+struct ServerArgs {
+    /// Configuration file, relative to each folder that is open. Searches from the folder up for the
+    /// closest pyproject.toml with a [tool.unref] table, falling back to the closest pyproject.toml.
+    #[arg(long)]
+    config: Option<PathBuf>,
 }
 
 /// The options of `unref check`.
@@ -191,7 +200,7 @@ fn main() -> ExitCode {
     });
     match cli.command {
         Command::Check(arguments) => check(arguments),
-        Command::Server => server::serve(),
+        Command::Server(arguments) => server::serve(arguments.config),
     }
 }
 
