@@ -56,7 +56,7 @@ def run(
     timings: bool = False,
     version: bool = False,
     args: Sequence[str] = (),
-    subcommand: str | None = None,
+    subcommand: str | None = "check",
     env: Mapping[str, str | None] | None = None,
     cwd: Path | None = None,
     binary: Path = UNREF,
@@ -81,7 +81,7 @@ def run(
         timings: The `--timings` option.
         version: The `--version` option.
         args: Other arguments, as they are written on the command line, such as a short option.
-        subcommand: The subcommand, such as `check`, or None for none.
+        subcommand: The subcommand, or None to give the arguments to the command itself.
         env: Environment variables to set for the run, or to remove with None.
         cwd: The directory to run it in, or None for the current directory.
         binary: The executable of the command, which is the one that the tests run by default.
@@ -89,9 +89,15 @@ def run(
     Returns:
         What the run gives.
     """
-    command: list[str | Path] = [binary] if subcommand is None else [binary, subcommand]
-    if not cache:
-        command.append("--no-cache")
+    if version:
+        # The version is an option of the command itself, not of its subcommands.
+        result = shpyx.run([binary, "--version"], env=env, exec_dir=cwd, verify_return_code=False)
+        return Result(exit_code=result.return_code, stdout=result.stdout, stderr=result.stderr)
+    command: list[str | Path] = [binary]
+    if subcommand is not None:
+        command.append(subcommand)
+        if not cache:
+            command.append("--no-cache")
     values: dict[str, str | Path | int | None] = {
         "--config": config,
         "--python": python,
@@ -112,7 +118,7 @@ def run(
     for name, switch in switches.items():
         if switch is not None:
             command.append(f"--{name}" if switch else f"--no-{name}")
-    flags = {"--show-files": show_files, "--exit-zero": exit_zero, "--timings": timings, "--version": version}
+    flags = {"--show-files": show_files, "--exit-zero": exit_zero, "--timings": timings}
     command += [flag for flag, given in flags.items() if given]
     command += [*args, *paths]
 

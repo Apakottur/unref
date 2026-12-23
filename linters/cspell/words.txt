@@ -159,6 +159,7 @@ startproject
 staticmethod
 stdlib
 strerror
+Strs
 subclassing
 Swatinem
 taplo

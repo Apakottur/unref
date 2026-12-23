@@ -1,6 +1,6 @@
 # CLI reference
 
-`unref [OPTIONS] [PATHS]...` checks the given files and directories, or the project root.
+`unref check [OPTIONS] [PATHS]...` checks the given files and directories, or the project root.
 Command-line options override the corresponding [configuration](configuration.md) settings.
 
 ## Options

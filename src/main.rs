@@ -27,6 +27,7 @@ use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 
@@ -48,35 +49,23 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 /// An extremely fast Python dead code finder, written in Rust.
-///
-/// Exits with status 1 when findings are reported as errors. Warnings do not affect the exit status.
 #[derive(Parser)]
-#[command(
-    name = "unref",
-    version,
-    about,
-    args_conflicts_with_subcommands = true,
-    disable_help_subcommand = true
-)]
+#[command(name = "unref", version, about, arg_required_else_help = true)]
 struct Cli {
     #[command(subcommand)]
-    command: Option<Command>,
-
-    /// The options of a check without a command, as `unref check` takes them.
-    #[command(flatten)]
-    check: CheckArgs,
+    command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Check the given files and directories for dead code, as `unref` without a command does.
+    /// Check the given files and directories for dead code.
     ///
     /// Exits with status 1 when findings are reported as errors. Warnings do not affect the exit
     /// status.
     Check(CheckArgs),
 }
 
-/// The options of a check.
+/// The options of `unref check`.
 #[derive(Args)]
 struct CheckArgs {
     /// Files and directories to check. Defaults to the root of the project.
@@ -182,11 +171,24 @@ struct CheckArgs {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    check(match cli.command {
-        Some(Command::Check(arguments)) => arguments,
-        None => cli.check,
-    })
+    let cli = Cli::try_parse().unwrap_or_else(|mut error| {
+        // Paths were given without a command before `check` was one, so a path that is not a command,
+        // nor close to one, is pointed to it.
+        if error.kind() == ErrorKind::InvalidSubcommand
+            && error.get(ContextKind::SuggestedSubcommand).is_none()
+            && let Some(ContextValue::String(name)) = error.get(ContextKind::InvalidSubcommand)
+        {
+            let tip = format!("to check '{name}', use 'unref check {name}'");
+            error.insert(
+                ContextKind::Suggested,
+                ContextValue::StyledStrs(vec![tip.into()]),
+            );
+        }
+        error.exit()
+    });
+    match cli.command {
+        Command::Check(arguments) => check(arguments),
+    }
 }
 
 /// Check the given files and directories, print the findings, and give the exit status.

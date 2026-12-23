@@ -41,7 +41,7 @@ variables. The name is short for "unreferenced".
 Run `unref` with [`uvx`](https://docs.astral.sh/uv/guides/tools/#running-tools):
 
 ```shell
-$ uvx unref
+$ uvx unref check
 src/project/models.py:12:7: unused-class 'Account'
 src/project/utils.py:40:5: unused-function 'parse_date'
 ```

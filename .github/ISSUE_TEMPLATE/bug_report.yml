@@ -37,7 +37,7 @@ body:
     id: command
     attributes:
       label: Command
-      value: unref .
+      value: unref check .
     validations:
       required: true
 
