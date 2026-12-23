@@ -1,5 +1,5 @@
-# The target of a `for` loop is not collected: like Ruff, which leaves an unused loop variable to a
-# rule of its own, unref does not report it as an unused variable.
+# The target of a `for` loop is not collected: an unused loop variable is not reported as an unused
+# variable.
 for item in range(3):
     pass
 

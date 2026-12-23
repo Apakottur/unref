@@ -200,8 +200,7 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
 
     fn visit_with_item(&mut self, item: &'a ast::WithItem) {
         // The target of `with ... as target` is assigned, as by an assignment. The target of a `for`
-        // loop is not collected: like Ruff, which leaves it to a rule of its own, unref does not count
-        // an unused loop variable as an unused variable.
+        // loop is not collected: an unused loop variable is not an unused variable.
         if let Some(target) = &item.optional_vars {
             self.define_target(target, false, None);
         }

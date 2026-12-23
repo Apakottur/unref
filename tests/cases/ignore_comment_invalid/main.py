@@ -1,5 +1,4 @@
-# A comment must name the codes that it ignores. One that does not ignores nothing, and is reported as
-# ty reports an invalid `ty: ignore` comment.
+# A comment must name the codes that it ignores. One that does not ignores nothing, and is reported.
 bare = 1  # unref: ignore  # expect: 1 [unused-variable], 11 [invalid-ignore-comment]
 empty = 2  # unref: ignore[]  # expect: 1 [unused-variable], 12 [invalid-ignore-comment]
 empty_with_spaces = 3  # unref: ignore [ ]  # expect: 1 [unused-variable], 24 [invalid-ignore-comment]
@@ -14,7 +13,7 @@ not_a_code = 9  # unref: ignore[unused-variable, !]  # expect: 1 [unused-variabl
 unknown = 10  # unref: ignore[unused-variable, unused-thing]  # expect: 48 [ignore-comment-unknown-rule]
 only_unknown = 11  # unref: ignore[Unused_Variable]  # expect: 1 [unused-variable], 36 [ignore-comment-unknown-rule]
 
-# A comment can ignore the findings about the ignore comments of its line, as with ty.
+# A comment can ignore the findings about the ignore comments of its line.
 ignored_bare = 12  # unref: ignore  # unref: ignore[unused-variable, invalid-ignore-comment]
 ignored_unknown = 13  # unref: ignore[unused-variable, unused-thing, ignore-comment-unknown-rule]
 ignored_unused = 14  # unref: ignore[unused-variable, unused-function, unused-ignore-comment]

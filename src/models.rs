@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::positions::to_u32;
 
-/// The default of the `dummy-variable-rgx` option, the same as Ruff's.
+/// The default of the `dummy-variable-rgx` option.
 pub(crate) const DEFAULT_DUMMY_VARIABLE_RGX: &str = r"^(_+|(_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$";
 
 /// Define `Framework`, with a variant for each framework and its name in the `frameworks` option, and
@@ -136,6 +136,15 @@ impl Rule {
         self != Rule::RevealedUsage
     }
 
+    /// Whether an ignore comment on the line of a finding of the rule ignores it. A revealed definition
+    /// is always reported, and a file that is not read or does not parse has no comments.
+    pub(crate) fn can_be_ignored(self) -> bool {
+        !matches!(
+            self,
+            Rule::RevealedUsage | Rule::InvalidSyntax | Rule::IoError
+        )
+    }
+
     /// The level of the rule when the `rules` option does not set it.
     pub(crate) fn default_level(self) -> Level {
         match self {
@@ -150,7 +159,7 @@ impl Rule {
     }
 }
 
-/// What the findings of a rule do, as the `rules` option sets it, with the levels of ty.
+/// What the findings of a rule do, as the `rules` option sets it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) enum Level {
     /// The findings are printed, and the command fails.
@@ -190,11 +199,11 @@ pub(crate) struct Finding {
     pub path: PathBuf,
     /// The line of the finding, starting at 1.
     pub line: u32,
-    /// The column of the finding, starting at 1, as ruff and ty count it.
+    /// The column of the finding in characters, starting at 1.
     pub column: u32,
     /// The line where the finding ends, starting at 1.
     pub end_line: u32,
-    /// The column just after the end of the finding, starting at 1, as ruff counts its end. A finding
+    /// The column just after the end of the finding, starting at 1. A finding
     /// that covers no text in particular, such as an unused module, ends where it starts.
     pub end_column: u32,
     /// The rule of the finding, shown by its code, such as `unused-function`.
@@ -244,24 +253,75 @@ impl Finding {
     }
 }
 
+impl Finding {
+    /// What the finding is, without its place: `code 'name'`, followed by the detail and then by each
+    /// note on a line of its own.
+    pub(crate) fn message(&self) -> String {
+        let mut message = format!("{} '{}'", self.code, self.name);
+        if !self.detail.is_empty() {
+            message.push(' ');
+            message.push_str(&self.detail);
+        }
+        for note in &self.notes {
+            message.push_str("\n  ");
+            message.push_str(note);
+        }
+        message
+    }
+
+    /// What the finding is as a sentence, as an editor shows it, such as `Function 'parse_date' is
+    /// unused`, followed by each note on a line of its own. The code is left out, as editors show it
+    /// apart from the message.
+    pub(crate) fn sentence(&self) -> String {
+        let name = &self.name;
+        let mut sentence = match self.code {
+            Rule::UnusedFunction => format!("Function '{name}' is unused"),
+            Rule::UnusedClass => format!("Class '{name}' is unused"),
+            Rule::UnusedMethod => format!("Method '{name}' is unused"),
+            Rule::UnusedVariable => format!("Variable '{name}' is unused"),
+            Rule::UnusedAttribute => format!("Attribute '{name}' is unused"),
+            Rule::UnusedModule => format!("Module '{name}' is unused"),
+            // The name is a code of the comment, or the whole comment when none of its codes is used.
+            Rule::UnusedIgnoreComment => format!("'{name}' ignores nothing"),
+            Rule::InvalidIgnoreComment => format!("Invalid ignore comment: {name}"),
+            Rule::UnknownCode => format!("Unknown rule '{name}' in ignore comment"),
+            Rule::ImportNotFound => {
+                format!("Package '{name}' is not found in the Python environment")
+            }
+            Rule::IoError => format!("Cannot read the file: {name}"),
+            // The name is what the parser reports, already a sentence.
+            Rule::InvalidSyntax => name.clone(),
+            // A revealed definition has a detail, such as `is used by 2 reads:`, and a problem with the
+            // reveal comment is a description of it.
+            Rule::RevealedUsage if !self.detail.is_empty() => format!("'{name}' {}", self.detail),
+            Rule::RevealedUsage => capitalize(name),
+        };
+        for note in &self.notes {
+            sentence.push_str("\n  ");
+            sentence.push_str(note);
+        }
+        sentence
+    }
+}
+
+/// A text with its first character in upper case.
+fn capitalize(text: &str) -> String {
+    let mut characters = text.chars();
+    characters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(characters).collect()
+    })
+}
+
 impl fmt::Display for Finding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{}:{}:{}: {} '{}'",
+            "{}:{}:{}: {}",
             self.path.display(),
             self.line,
             self.column,
-            self.code,
-            self.name
-        )?;
-        if !self.detail.is_empty() {
-            write!(f, " {}", self.detail)?;
-        }
-        for note in &self.notes {
-            write!(f, "\n  {note}")?;
-        }
-        Ok(())
+            self.message()
+        )
     }
 }
 
@@ -384,7 +444,9 @@ fn match_class<T: Copy + PartialOrd + From<u8>>(
 
 #[cfg(test)]
 mod tests {
-    use super::fnmatch;
+    use std::path::PathBuf;
+
+    use super::{Finding, Rule, fnmatch};
 
     #[test]
     fn patterns() {
@@ -402,5 +464,53 @@ mod tests {
         assert!(!fnmatch("naive", "na[!i]ve"));
         assert!(fnmatch("a]b", "a[]]b"));
         assert!(fnmatch("a-b", "a[a-c-]b") && fnmatch("abb", "a[a-c-]b"));
+    }
+
+    fn sentence(code: Rule, name: &str) -> String {
+        Finding::new(PathBuf::from("main.py"), 1, 1, code, name.to_string()).sentence()
+    }
+
+    #[test]
+    fn sentences() {
+        assert_eq!(
+            sentence(Rule::UnusedMethod, "reset"),
+            "Method 'reset' is unused"
+        );
+        assert_eq!(
+            sentence(Rule::UnusedIgnoreComment, "unused-class"),
+            "'unused-class' ignores nothing"
+        );
+        assert_eq!(
+            sentence(Rule::InvalidIgnoreComment, "expected a code"),
+            "Invalid ignore comment: expected a code"
+        );
+        assert_eq!(
+            sentence(Rule::UnknownCode, "bogus"),
+            "Unknown rule 'bogus' in ignore comment"
+        );
+        assert_eq!(
+            sentence(Rule::ImportNotFound, "rich"),
+            "Package 'rich' is not found in the Python environment"
+        );
+        assert_eq!(
+            sentence(Rule::RevealedUsage, "no definition on this line"),
+            "No definition on this line"
+        );
+        // A revealed definition is its name, its detail and then its notes.
+        let revealed = Finding {
+            detail: "is used:".to_string(),
+            notes: vec!["main.py:3:1  name 'used' in module code".to_string()],
+            ..Finding::new(
+                PathBuf::from("main.py"),
+                1,
+                5,
+                Rule::RevealedUsage,
+                "used".to_string(),
+            )
+        };
+        assert_eq!(
+            revealed.sentence(),
+            "'used' is used:\n  main.py:3:1  name 'used' in module code"
+        );
     }
 }

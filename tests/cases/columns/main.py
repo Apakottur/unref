@@ -1,4 +1,4 @@
-# The column of a finding is that of the name of the definition, as ruff and ty point to it, and counts
+# The column of a finding is that of the name of the definition, and counts
 # characters rather than bytes.
 
 

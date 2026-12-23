@@ -2,7 +2,7 @@
 Run the check on every case project under `tests/cases` and compare it with the findings the case expects.
 
 A case is a directory holding a small Python project. A finding is expected with a comment on the line
-it is reported on, which gives its column and the code of its rule, as the assertions of ty's tests do:
+it is reported on, which gives its column and the code of its rule:
 
     def unused():  # expect: 5 [unused-function]
 

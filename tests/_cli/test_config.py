@@ -134,13 +134,13 @@ _OVERRIDE_WRONG_TYPE = "Option '{option}' in an override in the configuration fi
         ),
         _invalid(
             "output-format-unknown",
-            'output-format = "json"',
-            _WRONG_TYPE.format(option="output-format", expected="one of 'concise', 'github'"),
+            'output-format = "xml"',
+            _WRONG_TYPE.format(option="output-format", expected="one of 'concise', 'github', 'json'"),
         ),
         _invalid(
             "output-format-list",
             'output-format = ["github"]',
-            _WRONG_TYPE.format(option="output-format", expected="one of 'concise', 'github'"),
+            _WRONG_TYPE.format(option="output-format", expected="one of 'concise', 'github', 'json'"),
         ),
         *(
             _invalid(f"{option}-string", f'{option} = "yes"', _WRONG_TYPE.format(option=option, expected="a boolean"))
@@ -335,8 +335,7 @@ def test_config_invalid(tmp_path: Path, name: str, content: str, error: str, *, 
 
 
 def test_config_exclude_is_relative_to_current_directory() -> None:
-    # As with ruff, the excluded paths are relative to the current directory, not to the configuration
-    # file: `generated` is the one under `pkg`, and the one at the top of the case is checked.
+    # The excluded paths are relative to the current directory, not to the configuration file: `generated` is the one under `pkg`, and the one at the top of the case is checked.
     case = CASES_DIR / "exclude"
 
     result = run(case, config=case / "pyproject.toml", cwd=case / "pkg")
@@ -351,7 +350,7 @@ def test_config_exclude_is_relative_to_current_directory() -> None:
 
 
 def test_config_exclude_given_file() -> None:
-    # A file that is excluded is still checked when it is given directly, as with ruff and ty.
+    # A file that is excluded is still checked when it is given directly.
     case = CASES_DIR / "exclude"
 
     result = run(case / "single.py", config=case / "pyproject.toml")
@@ -361,7 +360,7 @@ def test_config_exclude_given_file() -> None:
 
 
 def test_config_exclude_given_directory(tmp_path: Path) -> None:
-    # An excluded directory is still checked when it is given directly, as with ruff and ty, but the
+    # An excluded directory is still checked when it is given directly, but the
     # patterns that match below it still count.
     config = write_config(tmp_path, 'exclude = ["generated", "**/deep"]\n')
 
@@ -380,8 +379,7 @@ def test_config_exclude_under_given_directory_parent() -> None:
 
 
 def test_config_overrides(tmp_path: Path) -> None:
-    # As with ruff, the paths of an override are relative to the current directory, not to the
-    # configuration file.
+    # The paths of an override are relative to the current directory, not to the configuration file.
     case = CASES_DIR / "override"
     config = tmp_path / "pyproject.toml"
     shutil.copy(case / "pyproject.toml", config)
@@ -418,7 +416,7 @@ def test_entry_points_not_from_other_file(tmp_path: Path) -> None:
 
 def test_config_found_from_subdirectory() -> None:
     # Without `--config`, the closest `pyproject.toml` with a `[tool.unref]` table is read from the
-    # current directory up, as ty finds its project. Its `exclude` and override paths are relative to
+    # current directory up. Its `exclude` and override paths are relative to
     # its directory, it gives the entry points, and its directory is checked.
     case = CASES_DIR / "config_in_parent"
 
@@ -485,7 +483,7 @@ def test_config_found_python_relative_to_root(tmp_path: Path) -> None:
 
 
 def test_config_given_from_subdirectory() -> None:
-    # With `--config`, the paths are relative to the current directory, as with ruff, which is checked.
+    # With `--config`, the paths are relative to the current directory, which is checked.
     case = CASES_DIR / "config_in_parent"
 
     result = run(config="../pyproject.toml", cwd=case / "src")

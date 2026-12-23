@@ -11,7 +11,7 @@ class Class:  # unref: ignore[unused-class]
 
 variable = 3  # unref: ignore[unused-variable]
 
-# The comment can share the line with other comments, and its spacing is free, as with ty.
+# The comment can share the line with other comments, and its spacing is free.
 after_other_comment = 4  # type: ignore[assignment]  # unref: ignore[unused-variable]
 before_other_comment = 5  # unref: ignore[unused-variable]  # A reason.
 reason_after_bracket = 6  # unref: ignore[unused-variable] A reason.
@@ -43,7 +43,7 @@ pair_first, pair_second = 14, 15  # unref: ignore[unused-variable]
 # A code that ignores nothing is reported at the code, unless every code of the comment ignores nothing.
 partly_used = 16  # unref: ignore[unused-variable, unused-function]  # expect: 52 [unused-ignore-comment]
 both_unused = 17  # unref: ignore[unused-class, unused-function]  # expect: 1 [unused-variable], 19 [unused-ignore-comment]
-# A code given twice ignores a finding once, and the first is reported as with ty.
+# A code given twice ignores a finding once, and the first is reported.
 twice = 18  # unref: ignore[unused-variable, unused-variable]  # expect: 29 [unused-ignore-comment]
 
 

@@ -109,8 +109,8 @@ pub(super) fn find_roots(
             let name = definition.name.as_str();
             let root = if name == "_" || is_dunder(name) {
                 Some(Root::Dunder)
-            // A variable that is not used on purpose, where Python needs a name to bind. Ruff
-            // searches for the pattern, rather than matching the whole name.
+            // A variable that is not used on purpose, where Python needs a name to bind. The
+            // pattern is searched for, rather than matched against the whole name.
             } else if definition.unpacked
                 && dummy_variable
                     .as_ref()

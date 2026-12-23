@@ -26,7 +26,7 @@ _WITHOUT_ENVIRONMENT = (
 _NO_ACTIVE_ENVIRONMENT: dict[str, str | None] = {"VIRTUAL_ENV": None, "CONDA_PREFIX": None}
 
 
-# As with ty, the environment is given by its directory or by its interpreter.
+# The environment is given by its directory or by its interpreter.
 @pytest.mark.parametrize("python", [".venv", ".venv/bin/python"])
 def test_option(tmp_path: Path, python: str) -> None:
     result = run(_CASE, config=write_config(tmp_path), python=_CASE / python, env=_NO_ACTIVE_ENVIRONMENT, cwd=tmp_path)
@@ -63,8 +63,8 @@ def test_option_missing(tmp_path: Path) -> None:
 
 
 def test_config(tmp_path: Path) -> None:
-    # As with ruff, the environment of the configuration file is relative to the current directory, not
-    # to the configuration file.
+    # The environment of the configuration file is relative to the current directory, not to the
+    # configuration file.
     config = write_config(tmp_path, f'python = "{_CASE.name}/.venv"\n')
 
     result = run(_CASE, config=config, env=_NO_ACTIVE_ENVIRONMENT, cwd=_CASE.parent)

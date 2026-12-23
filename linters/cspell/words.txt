@@ -101,6 +101,7 @@ musllinux
 mypy
 mysite
 nitpicky
+noqa
 openlibrary
 orelse
 pathlib

@@ -94,7 +94,7 @@ def test_unreadable_directory(
 
 
 def test_gitignored_given_directory() -> None:
-    # A directory that git ignores is still checked when it is given directly, as with ruff and ty.
+    # A directory that git ignores is still checked when it is given directly.
     result = run("main.py", "generated", cwd=CASES_DIR / "gitignore")
 
     # `used_by_ignored` is used by the ignored file.
@@ -176,7 +176,7 @@ def test_linked_module(tmp_path: Path) -> None:
 @pytest.mark.parametrize("name", ["missing.py", "missing", "missing/module.py", "missing/../main.py"])
 def test_missing_path(name: str) -> None:
     # A given path that does not exist, whether a file or a directory, is reported as a file that
-    # cannot be read, as with ruff, and the rest of the project is still checked. A path through a
+    # cannot be read, and the rest of the project is still checked. A path through a
     # directory that does not exist does not exist either, even when a `..` leads back out of it.
     case = CASES_DIR / "method"
     missing = case / name

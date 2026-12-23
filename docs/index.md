@@ -30,7 +30,6 @@ variables. The name is short for "unreferenced".
   [more](frameworks.md), so most projects need little or no configuration.
 - **Flexible**: works for applications and libraries alike, see
   [what counts as dead code](faq.md#what-counts-as-dead-code).
-- **Modern**: follows the conventions of [Ruff](https://docs.astral.sh/ruff/) and [ty](https://docs.astral.sh/ty/).
 - **Fits your workflow**: runs with `uvx`, as a pre-commit or prek hook, and in GitHub Actions.
 
 <p align="center">

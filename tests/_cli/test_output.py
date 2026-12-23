@@ -1,4 +1,5 @@
 import importlib.metadata
+import json
 import shutil
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from tests._unref import run
 
 
 def test_version() -> None:
-    # The version is printed without checking anything, as with ruff and ty.
+    # The version is printed without checking anything.
     result = run(CASES_DIR / "function", version=True)
 
     assert result.exit_code == 0
@@ -48,7 +49,7 @@ def test_output_format_github_escaped(tmp_path: Path) -> None:
 
 def test_output_format_github_end(tmp_path: Path) -> None:
     # A finding ends just after the name that it is at, counted in characters, or else after the code or
-    # the ignore comment that it is about, as with ruff.
+    # the ignore comment that it is about.
     (tmp_path / "main.py").write_text(
         "def caf\u00e9():\n"
         "    pass\n"
@@ -75,13 +76,101 @@ def test_output_format_github_end(tmp_path: Path) -> None:
     ]
 
 
+def test_output_format_json() -> None:
+    # The file is absolute, and `noqa_row` is the line where an ignore comment ignores the finding.
+    case = CASES_DIR / "syntax_error"
+
+    result = run(case, output_format="json")
+
+    assert result.exit_code == 1
+    assert result.stdout.endswith("]\n")
+    assert json.loads(result.stdout) == [
+        {
+            "cell": None,
+            "code": "invalid-syntax",
+            "end_location": {"column": 17, "row": 7},
+            "filename": str((case / "bad.py").absolute()),
+            "fix": None,
+            "location": {"column": 7, "row": 7},
+            "message": "Simple statements must be separated by newlines or semicolons",
+            "noqa_row": None,
+            "severity": "error",
+            "url": "https://unref.readthedocs.io/en/latest/rules/#invalid-syntax",
+        },
+        {
+            "cell": None,
+            "code": "unused-function",
+            "end_location": {"column": 11, "row": 1},
+            "filename": str((case / "good.py").absolute()),
+            "fix": None,
+            "location": {"column": 5, "row": 1},
+            "message": "Function 'unused' is unused",
+            "noqa_row": 1,
+            "severity": "error",
+            "url": "https://unref.readthedocs.io/en/latest/rules/#unused-function",
+        },
+    ]
+
+
+def test_output_format_json_relative(tmp_path: Path) -> None:
+    # A file given relative to the current directory is absolute in the output.
+    (tmp_path / "main.py").write_text("def function():\n    pass\n")
+
+    result = run("main.py", cwd=tmp_path, output_format="json")
+
+    assert [finding["filename"] for finding in json.loads(result.stdout)] == [str(tmp_path / "main.py")]
+
+
+def test_output_format_json_empty(tmp_path: Path) -> None:
+    (tmp_path / "main.py").write_text("print(1)\n")
+
+    result = run(tmp_path, output_format="json")
+
+    assert result.exit_code == 0
+    assert result.stdout == "[]\n"
+
+
+def test_output_format_json_notes() -> None:
+    # The detail and the notes of a finding are in its message, and a revealed definition has no
+    # `noqa_row`, as no ignore comment ignores it.
+    case = CASES_DIR / "reveal_comment"
+
+    result = run(case, output_format="json")
+
+    (finding, *_) = json.loads(result.stdout)
+    assert finding["message"] == (
+        "'used' is used:\n"
+        f"  {case}/main.py:20:1  name 'used' in module code\n"
+        f"  {case}/main.py:21:9  name 'used' in module code"
+    )
+    assert finding["noqa_row"] is None
+
+
+def test_output_format_json_config(tmp_path: Path) -> None:
+    config = write_config(tmp_path, 'output-format = "json"\n')
+
+    result = run(CASES_DIR / "function", config=config)
+
+    assert result.exit_code == 1
+    assert [finding["code"] for finding in json.loads(result.stdout)] == ["unused-function"]
+
+
+def test_output_format_json_warning(tmp_path: Path) -> None:
+    config = write_config(tmp_path, '[rules]\nunused-function = "warn"\n')
+
+    result = run(CASES_DIR / "function", config=config, output_format="json")
+
+    assert result.exit_code == 0
+    assert [finding["severity"] for finding in json.loads(result.stdout)] == ["warning"]
+
+
 def test_output_format_unknown() -> None:
-    result = run(CASES_DIR / "function", output_format="json")
+    result = run(CASES_DIR / "function", output_format="xml")
 
     assert result.exit_code == 2
     assert result.stdout == ""
     # The message is colored in some terminals, so only a part of it that has no color is checked.
-    assert "[possible values: concise, github]" in result.stderr
+    assert "[possible values: concise, github, json]" in result.stderr
 
 
 def test_output_format_config(tmp_path: Path) -> None:
@@ -98,7 +187,7 @@ def test_output_format_config(tmp_path: Path) -> None:
 
 
 def test_output_format_option_over_config(tmp_path: Path) -> None:
-    # The command-line option takes precedence over the configuration file, as with ruff.
+    # The command-line option takes precedence over the configuration file.
     config = write_config(tmp_path, 'output-format = "github"\n')
     case = CASES_DIR / "function"
 
@@ -128,7 +217,7 @@ def test_show_transitive(tmp_path: Path, show_transitive: bool | None, content: 
 
 
 def test_show_transitive_option_over_config(tmp_path: Path) -> None:
-    # The command-line option takes precedence over the configuration file, as with ruff.
+    # The command-line option takes precedence over the configuration file.
     config = write_config(tmp_path, "show-transitive = true\n")
     case = CASES_DIR / "method"
 
