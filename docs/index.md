@@ -30,7 +30,8 @@ variables. The name is short for "unreferenced".
   [more](frameworks.md), so most projects need little or no configuration.
 - **Flexible**: works for applications and libraries alike, see
   [what counts as dead code](faq.md#what-counts-as-dead-code).
-- **Fits your workflow**: runs with `uvx`, as a pre-commit or prek hook, and in GitHub Actions.
+- **Fits your workflow**: runs with `uvx`, as a pre-commit or prek hook, in GitHub Actions, and in
+  [VS Code](usage.md#editors).
 
 <p align="center">
   <img alt="Time to check CPython with unref and other dead code finders" src="https://raw.githubusercontent.com/Apakottur/unref/main/assets/benchmark.svg">

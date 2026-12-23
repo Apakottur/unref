@@ -62,9 +62,12 @@ files have changed.
 
 ## Editors
 
-`unref server` is a language server, which shows the findings in any editor that supports the
-[Language Server Protocol](https://microsoft.github.io/language-server-protocol/). It checks the whole
-project again each time a file is saved.
+The [VS Code extension](https://marketplace.visualstudio.com/items?itemName=Apakottur.unref) shows the
+findings in the Problems panel and fades unused code. It checks the whole project again each time a file
+is saved.
+
+For other editors, `unref server` is a language server that works with any editor that supports the
+[Language Server Protocol](https://microsoft.github.io/language-server-protocol/).
 
 ## GitHub Actions
 
