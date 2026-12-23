@@ -23,7 +23,8 @@ An extremely fast Python dead code finder, written in Rust.
   configuration.
 - **Flexible**: works for applications and libraries alike, see
   [what counts as dead code](https://unref.readthedocs.io/en/latest/faq/#what-counts-as-dead-code).
-- **Fits your workflow**: runs with `uvx`, as a pre-commit or prek hook, and in GitHub Actions.
+- **Fits your workflow**: runs with `uvx`, as a pre-commit or prek hook, in GitHub Actions, and in
+  [VS Code](https://marketplace.visualstudio.com/items?itemName=Apakottur.unref).
 
 **Documentation**: [unref.readthedocs.io](https://unref.readthedocs.io/)
 
