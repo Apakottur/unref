@@ -42,8 +42,9 @@ jobs:
             docker-options: -e JEMALLOC_SYS_WITH_LG_PAGE=16
           - {os: Linux, runner: ubuntu-latest, target: x86_64-unknown-linux-musl, manylinux: musllinux_1_2}
           - {os: Linux, runner: ubuntu-latest, target: aarch64-unknown-linux-musl, manylinux: musllinux_1_2}
-          # One job builds both, as GitHub can be short of macOS runners and cancels a job that gets none in 15 minutes.
-          - {os: macOS, runner: macos-latest, target: x86_64, second-target: aarch64, manylinux: ""}
+          # One job builds both, on Intel, as GitHub can be short of macOS runners, above all of the ARM ones, and
+          # cancels a job that gets none in 15 minutes.
+          - {os: macOS, runner: macos-15-intel, target: x86_64, second-target: aarch64, manylinux: ""}
           - {os: Windows, runner: windows-latest, target: x64, manylinux: ""}
           - {os: Windows, runner: windows-latest, target: aarch64, manylinux: ""}
 
