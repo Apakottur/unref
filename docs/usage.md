@@ -60,6 +60,12 @@ Set `rev` to the [latest release](https://github.com/Apakottur/unref-pre-commit/
 The hook checks the whole project so that references across files are included, even when only a few
 files have changed.
 
+## Editors
+
+`unref server` is a language server, which shows the findings in any editor that supports the
+[Language Server Protocol](https://microsoft.github.io/language-server-protocol/). It checks the whole
+project again each time a file is saved.
+
 ## GitHub Actions
 
 With `--output-format github`, the findings show as annotations on the files of a pull request:

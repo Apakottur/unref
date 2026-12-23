@@ -136,6 +136,11 @@ impl Rule {
         self != Rule::RevealedUsage
     }
 
+    /// The page of the documentation that explains the rule.
+    pub(crate) fn url(self) -> String {
+        format!("https://unref.readthedocs.io/en/latest/rules/#{self}")
+    }
+
     /// Whether an ignore comment on the line of a finding of the rule ignores it. A revealed definition
     /// is always reported, and a file that is not read or does not parse has no comments.
     pub(crate) fn can_be_ignored(self) -> bool {

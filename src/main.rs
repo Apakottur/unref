@@ -16,6 +16,7 @@ mod positions;
 mod references;
 mod resolver;
 mod reveals;
+mod server;
 mod symbols;
 mod sync;
 mod timings;
@@ -63,6 +64,8 @@ enum Command {
     /// Exits with status 1 when findings are reported as errors. Warnings do not affect the exit
     /// status.
     Check(CheckArgs),
+    /// Start the language server, which editors run to show the findings.
+    Server,
 }
 
 /// The options of `unref check`.
@@ -188,6 +191,7 @@ fn main() -> ExitCode {
     });
     match cli.command {
         Command::Check(arguments) => check(arguments),
+        Command::Server => server::serve(),
     }
 }
 
@@ -248,31 +252,19 @@ fn check(cli: CheckArgs) -> ExitCode {
         };
     }
 
-    let environment = match cli.python.or_else(|| options.python.clone()) {
-        None => find_environment(&options.root),
-        Some(environment) if !environment.exists() => {
-            return fail(&format!(
-                "The Python environment {} does not exist",
-                environment.display()
-            ));
-        }
-        Some(environment) => Some(environment),
+    let given = cli.python.or_else(|| options.python.take());
+    options.python = match project_environment(given, &options.root) {
+        Ok(environment) => environment,
+        Err(error) => return fail(&error),
     };
-
-    let mut pool = rayon::ThreadPoolBuilder::new().stack_size(16 * 1024 * 1024);
-    if let Some(jobs) = cli.jobs {
-        pool = pool.num_threads(jobs.get());
-    }
-    let pool = match pool.build() {
+    let pool = match thread_pool(cli.jobs) {
         Ok(pool) => pool,
-        Err(error) => return fail(&format!("Cannot start the threads of the check: {error}")),
+        Err(error) => return fail(&error),
     };
-
-    options.python = environment;
     options.cache_dir = (!cli.no_cache).then(|| {
         cli.cache_dir
             .or(options.cache_dir)
-            .unwrap_or_else(|| options.root.join(".unref_cache"))
+            .unwrap_or_else(|| default_cache_directory(&options.root))
     });
     let mut timings = Timings::new(cli.timings);
     let findings = pool.install(|| find_unused(&options, &paths, &mut timings));
@@ -326,6 +318,34 @@ fn check(cli: CheckArgs) -> ExitCode {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+/// Start the threads that a check runs on, one for each CPU unless a number is given.
+fn thread_pool(jobs: Option<NonZeroUsize>) -> Result<rayon::ThreadPool, String> {
+    let mut pool = rayon::ThreadPoolBuilder::new().stack_size(16 * 1024 * 1024);
+    if let Some(jobs) = jobs {
+        pool = pool.num_threads(jobs.get());
+    }
+    pool.build()
+        .map_err(|error| format!("Cannot start the threads of the check: {error}"))
+}
+
+/// The directory of the cache when none is configured.
+fn default_cache_directory(root: &Path) -> PathBuf {
+    root.join(".unref_cache")
+}
+
+/// The Python environment of a project: the one that is given, which must exist, or else the one that
+/// is found.
+fn project_environment(given: Option<PathBuf>, root: &Path) -> Result<Option<PathBuf>, String> {
+    match given {
+        None => Ok(find_environment(root)),
+        Some(environment) if environment.exists() => Ok(Some(environment)),
+        Some(environment) => Err(format!(
+            "The Python environment {} does not exist",
+            environment.display()
+        )),
     }
 }
 
@@ -521,10 +541,7 @@ impl JsonFinding {
             } else {
                 "error"
             },
-            url: format!(
-                "https://unref.readthedocs.io/en/latest/rules/#{}",
-                finding.code.name()
-            ),
+            url: finding.code.url(),
         }
     }
 }
