@@ -1,5 +1,6 @@
 //! What each Python file defines and refers to, found for every file in parallel.
 
+use std::mem::take;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
@@ -28,7 +29,7 @@ static CODING: LazyLock<Regex> = LazyLock::new(|| {
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct FileFacts {
     /// Inputs to resolving reads in other files, hashed before the cache round-trip can
-    /// change the iteration order of the maps.
+    /// change the iteration order of the maps. Leaves out the positions of the definitions.
     pub interface: Option<u64>,
     /// The definitions of the file.
     pub definitions: Vec<Definition>,
@@ -114,17 +115,14 @@ pub(crate) fn analyze_file(
         syntax_error(line, column, error.error.to_string()).ending_at(end_line, end_column)
     })?;
 
-    let (definitions, mut references, hints) = walk_module(parsed.syntax(), &positions, false);
+    let (mut definitions, mut references, hints) = walk_module(parsed.syntax(), &positions, false);
     let reads = references.take_reads();
     let (ignore_comments, ignore_findings) =
         find_ignore_comments(&text, parsed.tokens(), &positions, path);
     let (reveal_comments, reveal_findings) =
         find_reveal_comments(&text, parsed.tokens(), &positions, path);
     let lazy = Arc::new(lazy_imports(&parsed, &positions, &definitions, &references));
-    let interface = cache.and_then(|_| {
-        let bytes = postcard::to_allocvec(&(&definitions, &references, &lazy)).ok()?;
-        Some(twox_hash::XxHash3_64::oneshot(&bytes))
-    });
+    let interface = cache.and_then(|_| interface(&mut definitions, &references, &lazy));
     let facts = FileFacts {
         interface,
         definitions,
@@ -142,6 +140,25 @@ pub(crate) fn analyze_file(
         cache.keep(path, key, &facts);
     }
     Ok(facts)
+}
+
+/// Hash what the reads of other files are resolved from. No read is resolved from the position of a
+/// definition, so an edit that only moves definitions keeps the hash.
+fn interface(
+    definitions: &mut [Definition],
+    references: &References,
+    lazy: &FxHashMap<String, Vec<Binding>>,
+) -> Option<u64> {
+    let positions: Vec<_> = definitions
+        .iter_mut()
+        .map(|definition| (take(&mut definition.line), take(&mut definition.column)))
+        .collect();
+    let bytes = postcard::to_allocvec(&(&*definitions, references, lazy));
+    for (definition, (line, column)) in definitions.iter_mut().zip(positions) {
+        definition.line = line;
+        definition.column = column;
+    }
+    Some(twox_hash::XxHash3_64::oneshot(&bytes.ok()?))
 }
 
 /// What a module outside the project defines and imports, which its symbols are made of.
