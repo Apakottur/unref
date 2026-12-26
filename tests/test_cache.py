@@ -108,6 +108,45 @@ def test_edit_with_same_facts(tmp_path: Path) -> None:
         assert "cached findings" in hit.stderr
         assert hit.stdout == expected.stdout
         assert run(cwd=tmp_path, cache=True) == expected
+        # The JSON format has the ends of the findings too.
+        assert run(cwd=tmp_path, cache=True, output_format="json") == run(cwd=tmp_path, output_format="json")
+
+
+def test_edits_with_same_facts(tmp_path: Path) -> None:
+    """Reuse the analysis through edits to several files, unless one of them changes what it uses."""
+    sources = [tmp_path / f"module_{index}.py" for index in range(3)]
+    for source in sources:
+        source.write_text("def used(): pass\ndef unused(): pass\nused()\n")
+    assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
+
+    for index, source in enumerate(sources):
+        source.write_text("# comment\n" * index + source.read_text())
+    expected = run(cwd=tmp_path)
+    assert "module_2.py:4:5: unused-function 'unused'" in expected.stdout
+    hit = run(cwd=tmp_path, cache=True, timings=True)
+    assert "cached findings" in hit.stderr
+    assert hit.stdout == expected.stdout
+
+    sources[0].write_text("# comment\n" + sources[0].read_text())
+    sources[1].write_text(sources[1].read_text().replace("\nused()", "\nunused()"))
+    expected = run(cwd=tmp_path)
+    assert "module_1.py:2:5: unused-function 'used'" in expected.stdout
+    assert run(cwd=tmp_path, cache=True) == expected
+
+
+def test_moved_definitions_keep_uses(tmp_path: Path) -> None:
+    """A new call above the definitions of a file leaves what the other files use as it was."""
+    library = tmp_path / "library.py"
+    library.write_text("def one(): pass\ndef two(): pass\n")
+    (tmp_path / "main.py").write_text("import library\nlibrary.one()\n")
+    assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
+
+    library.write_text("print(two)\n\ndef one(): pass\ndef two(): pass\n")
+    expected = run(cwd=tmp_path)
+    assert expected.stdout == ""
+    hit = run(cwd=tmp_path, cache=True, timings=True)
+    assert "cached uses" in hit.stderr
+    assert hit.stdout == expected.stdout
 
 
 def test_moved_definition_with_ignore(tmp_path: Path) -> None:
