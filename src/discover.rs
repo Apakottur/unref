@@ -44,7 +44,8 @@ type IgnoreFile = Arc<(PathBuf, Gitignore)>;
 /// The files selected for the check and the I/O errors encountered while finding them.
 #[derive(Default)]
 pub(crate) struct Discovery {
-    pub files: Vec<PathBuf>,
+    /// Each path and, if already resolved for exclusion, the source it leads to after links.
+    pub files: Vec<(Arc<Path>, Option<PathBuf>)>,
     pub errors: Vec<Finding>,
 }
 
@@ -92,18 +93,21 @@ fn discover_files(paths: &[PathBuf], options: &Config, validate_explicit: bool) 
         let metadata = input.metadata();
         let path = clean(input);
         let is_directory = metadata.as_ref().is_ok_and(std::fs::Metadata::is_dir);
-        if options.force_exclude && is_given_excluded(&path, is_directory, &excluded, gitignore) {
+        let source = options.force_exclude.then(|| resolve(&path));
+        if let Some(absolute) = &source
+            && is_given_excluded(absolute, is_directory, &excluded, gitignore)
+        {
             continue;
         }
         match metadata {
             Ok(_) if is_directory => discovery.extend(walk(&path, &excluded, gitignore)),
             Err(error) if validate_explicit => discovery.record_error(input, &error),
             // A file that is given directly is checked unless `force_exclude` is set. A normal check reports failures when it tries to read the file.
-            _ => discovery.files.push(path),
+            _ => discovery.files.push((Arc::from(path), source)),
         }
     }
-    discovery.files.sort();
-    discovery.files.dedup();
+    discovery.files.sort_by(|a, b| a.0.cmp(&b.0));
+    discovery.files.dedup_by(|a, b| a.0 == b.0);
     discovery
         .errors
         .sort_by(|left, right| (&left.path, &left.name).cmp(&(&right.path, &right.name)));
@@ -114,12 +118,11 @@ fn discover_files(paths: &[PathBuf], options: &Config, validate_explicit: bool) 
 /// Check whether a path that is given directly is excluded or, if `gitignore` is set, ignored by git,
 /// either itself or through one of the directories above it.
 fn is_given_excluded(
-    path: &Path,
+    absolute: &Path,
     given_is_directory: bool,
     excluded: &Exclude,
     gitignore: bool,
 ) -> bool {
-    let absolute = resolve(path);
     let is_directory = |candidate: &Path| candidate != absolute || given_is_directory;
 
     // Only the directories under the root of the project count, so that a project in a directory named
@@ -131,7 +134,7 @@ fn is_given_excluded(
         })
         .collect();
     if under_root.is_empty() {
-        under_root.push(&absolute);
+        under_root.push(absolute);
     }
     if under_root
         .iter()
@@ -141,7 +144,7 @@ fn is_given_excluded(
     }
 
     gitignore
-        && repository_root(&absolute).is_some_and(|repository| {
+        && repository_root(absolute).is_some_and(|repository| {
             absolute
                 .ancestors()
                 .take_while(|candidate| *candidate != repository)
@@ -283,13 +286,12 @@ impl PathPatterns {
         }
     }
 
-    /// Check whether the patterns match a file, itself or through one of the directories above it.
+    /// Check whether the patterns match a resolved file or one of its parent directories.
     /// The last pattern that matches decides, so a pattern that starts with `!` leaves a file out.
-    pub(crate) fn matches(&self, file: &Path) -> bool {
-        let absolute = resolve(file);
+    pub(crate) fn matches(&self, absolute: &Path) -> bool {
         let relative = absolute
             .strip_prefix(&self.root)
-            .map_or_else(|_| without_root(&absolute), Path::to_path_buf);
+            .map_or_else(|_| without_root(absolute), Path::to_path_buf);
         self.patterns
             .matched_path_or_any_parents(&relative, false)
             .is_ignore()
@@ -393,9 +395,10 @@ fn walk_directory(
             {
                 directories.push((path, absolute));
             }
-        } else if entry.file_name().to_string_lossy().ends_with(".py") && selected(false).is_some()
+        } else if entry.file_name().to_string_lossy().ends_with(".py")
+            && let Some(source) = selected(false)
         {
-            discovery.files.push(path);
+            discovery.files.push((Arc::from(path), Some(source)));
         }
     }
     // The directories below are walked at once, each with the ignore files that it inherits.
@@ -558,13 +561,6 @@ fn matched(patterns: &Gitignore, path: &Path, is_directory: bool, given: &Path) 
 
 /// A name that no pattern names, see `matched`.
 const PLACEHOLDER: &str = "\u{1}unref";
-
-/// Check whether a path is one of the given files, or is under one of the given directories, which
-/// are resolved.
-pub(crate) fn is_under(path: &Path, roots: &[PathBuf]) -> bool {
-    let absolute = resolve(path);
-    roots.iter().any(|root| absolute.starts_with(root))
-}
 
 #[cfg(test)]
 mod tests {

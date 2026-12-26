@@ -8,7 +8,6 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 use tempfile::NamedTempFile;
@@ -20,6 +19,19 @@ use crate::sync::lock;
 /// How many files the facts of the sources are spread over. Creating a file for each source takes longer
 /// than parsing it, and one file for all of them would be rewritten on each edit.
 const SHARDS: usize = 64;
+
+/// Batch many small records into each write.
+const WRITE_BUFFER: usize = 128 * 1024;
+
+/// Let a worker write the cache while the check continues. With one thread, write it now to
+/// free the encoded records before the next phase of the check.
+pub(crate) fn schedule<'scope>(scope: &rayon::Scope<'scope>, write: impl FnOnce() + Send + 'scope) {
+    if rayon::current_num_threads() == 1 {
+        write();
+    } else {
+        scope.spawn(move |_| write());
+    }
+}
 
 /// The cache is optional. Any failure to read or write it leaves the check working as usual.
 pub(crate) struct Cache {
@@ -97,11 +109,12 @@ impl Cache {
     }
 
     /// Write the shards that have new facts, with the facts that they had of other sources.
+    /// One worker writes them in turn so the rest can analyze the project.
     pub(crate) fn save(self) {
-        (0..SHARDS).into_par_iter().for_each(|index| {
+        for index in 0..SHARDS {
             let new = std::mem::take(&mut *lock(&self.shards[index].new));
             if new.is_empty() {
-                return;
+                continue;
             }
             let stored = self.stored(index);
             let mut records: Vec<(u64, &[u8])> = stored
@@ -117,10 +130,10 @@ impl Cache {
                 .map(|(name, record)| (*name, record.len()))
                 .collect();
             let Some(header) = record(&sizes, self.build) else {
-                return;
+                continue;
             };
             persist(&self.shard_file(index), |temp| {
-                let mut file = BufWriter::new(temp);
+                let mut file = BufWriter::with_capacity(WRITE_BUFFER, temp);
                 file.write_all(&(header.len() as u64).to_le_bytes())?;
                 file.write_all(&header)?;
                 for (_, record) in records {
@@ -128,7 +141,7 @@ impl Cache {
                 }
                 file.flush()
             });
-        });
+        }
     }
 
     fn shard_file(&self, index: usize) -> PathBuf {
@@ -250,7 +263,7 @@ impl Entry {
             return;
         };
         persist(&self.file, |temp| {
-            let mut file = BufWriter::new(temp);
+            let mut file = BufWriter::with_capacity(WRITE_BUFFER, temp);
             let mut hash = XxHash3_64::with_seed(self.key);
             for part in std::iter::once(&header).chain(parts) {
                 hash.write(part);

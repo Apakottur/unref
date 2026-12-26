@@ -1,7 +1,7 @@
 //! The definitions that count as used whatever references them, and those that are ignored.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use rayon::prelude::*;
 use regex::Regex;
@@ -10,7 +10,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::classes::ClassHierarchy;
 use crate::config::Config;
 use crate::definitions::Definition;
-use crate::discover::is_under;
 use crate::frameworks::FrameworkRules;
 use crate::ignores::ignored_codes;
 use crate::models::{Override, fnmatch};
@@ -93,13 +92,15 @@ pub(super) fn find_roots(
     let entry_objects = entry_objects(&options.entry_points, &project.files_by_name);
 
     // The definitions of each file are checked on their own.
-    let file_roots = |(file, path): (usize, &Arc<Path>)| {
+    let file_roots = |(file, path): (usize, &PathBuf)| {
         let mut kept = Vec::new();
         let mut ignored = Vec::new();
         // An override with paths applies to the files under them.
         let file_overrides: Vec<_> = overrides
             .iter()
-            .filter(|(roots, _, _)| roots.is_empty() || is_under(path, roots))
+            .filter(|(roots, _, _)| {
+                roots.is_empty() || roots.iter().any(|root| path.starts_with(root))
+            })
             .collect();
         let ignored_in_file = ignored_codes(&project.facts[file].ignore_comments);
         let class_names = class_body_names(project.file_definitions(file));
@@ -154,7 +155,7 @@ pub(super) fn find_roots(
         (kept, ignored)
     };
     let found: Vec<FileRoots> = project
-        .files
+        .sources
         .par_iter()
         .enumerate()
         .map(file_roots)

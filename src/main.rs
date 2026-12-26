@@ -245,7 +245,7 @@ fn check(cli: CheckArgs) -> ExitCode {
     if cli.show_files {
         let discovery = discover_for_listing(&paths, &options);
         let mut stdout = std::io::BufWriter::new(std::io::stdout().lock());
-        for file in &discovery.files {
+        for (file, _) in &discovery.files {
             if writeln!(stdout, "{}", file.display()).is_err() {
                 break;
             }
