@@ -276,7 +276,7 @@ fn check(cli: CheckArgs) -> ExitCode {
             .unwrap_or_else(|| default_cache_directory(&options.root))
     });
     let mut timings = Timings::new(cli.timings);
-    let findings = pool.install(|| find_unused(&options, &paths, &mut timings));
+    let findings = pool.install(|| find_unused(&options, &paths, &mut timings, true));
 
     let output_format = cli.output_format.unwrap_or(options.output_format);
     let show_transitive = flag(

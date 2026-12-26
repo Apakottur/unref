@@ -80,11 +80,13 @@ struct Project {
 ///
 /// Returns a finding for each unused definition, for each problem with an ignore comment, and for each
 /// file that does not parse or path that cannot be read, sorted by path, line and column. Measures the
-/// wall time of each phase in the timings.
+/// wall time of each phase in the timings. `exits` tells that the process exits after the check, which
+/// then does not free its memory.
 pub(crate) fn find_unused(
     options: &Config,
     paths: &[PathBuf],
     timings: &mut Timings,
+    exits: bool,
 ) -> Vec<Finding> {
     let enabled: FxHashSet<Framework> = Framework::ALL
         .iter()
@@ -360,17 +362,22 @@ pub(crate) fn find_unused(
     }
     timings.end("findings");
 
-    // The command exits after the check, and the system frees its memory at once, which is faster than
-    // dropping the many small parts of these one by one, as clang does too. A caller that checks many
-    // times in one process would need them dropped.
-    std::mem::forget(graph);
-    std::mem::forget(rules);
-    std::mem::forget(file_definitions);
-    std::mem::forget(uses);
-    std::mem::forget(hierarchy);
-    std::mem::forget(project);
+    release(graph, exits);
+    release(rules, exits);
+    release(file_definitions, exits);
+    release(uses, exits);
+    release(hierarchy, exits);
+    release(project, exits);
 
     findings
+}
+
+/// Drop a part of the check, unless the process exits after it. The system then frees its memory at
+/// once, which is faster than dropping its many small parts one by one, as clang does too.
+fn release<T>(part: T, exits: bool) {
+    if exits {
+        std::mem::forget(part);
+    }
 }
 
 impl Project {

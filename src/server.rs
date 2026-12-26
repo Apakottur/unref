@@ -353,7 +353,7 @@ fn check_folder(
         .cache_dir
         .get_or_insert_with(|| default_cache_directory(&options.root));
     let paths = [options.root.clone()];
-    let findings = pool.install(|| find_unused(&options, &paths, &mut Timings::new(false)));
+    let findings = pool.install(|| find_unused(&options, &paths, &mut Timings::new(false), false));
 
     let mut by_file: BTreeMap<&Path, Vec<(&Finding, Level)>> = BTreeMap::new();
     for finding in &findings {
