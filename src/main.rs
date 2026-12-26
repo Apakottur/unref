@@ -177,7 +177,8 @@ struct CheckArgs {
     )]
     no_respect_gitignore: bool,
 
-    /// Print the wall time of each phase of the check to the standard error, after the findings.
+    /// Print the wall time of each phase of the check to the standard error, and only the number of the
+    /// findings, so that the output can be shared.
     #[arg(long, hide = true)]
     timings: bool,
 }
@@ -286,6 +287,7 @@ fn check(cli: CheckArgs) -> ExitCode {
     );
     let mut stdout = std::io::BufWriter::new(std::io::stdout().lock());
     let mut failed = false;
+    let mut count = 0;
     let mut missing = Vec::new();
     let mut json = Vec::new();
     for finding in &findings {
@@ -299,6 +301,10 @@ fn check(cli: CheckArgs) -> ExitCode {
             continue;
         }
         failed |= level == Level::Error;
+        count += 1;
+        if cli.timings {
+            continue;
+        }
         let line = match output_format {
             OutputFormat::Concise => concise(finding, level),
             OutputFormat::Github => github(finding, level),
@@ -312,14 +318,15 @@ fn check(cli: CheckArgs) -> ExitCode {
         }
     }
     // The JSON output is one array, printed even when it is empty.
-    if output_format == OutputFormat::Json {
+    if output_format == OutputFormat::Json && !cli.timings {
         let _ = serde_json::to_writer_pretty(&mut stdout, &json).map(|()| writeln!(stdout));
     }
     let _ = stdout.flush();
-    if !missing.is_empty() {
+    if !missing.is_empty() && !cli.timings {
         missing.sort_unstable();
         warn_missing(&missing);
     }
+    timings.note(format!("findings: {count}"));
     timings.print();
 
     // The command fails for the findings that are printed as errors.

@@ -1,5 +1,5 @@
 //! The wall time of each phase of the check, which the hidden `--timings` option prints. Users share it
-//! in issues, so it never names their files or code.
+//! in issues, so it never names their files, code or packages.
 
 use std::io::Write;
 use std::time::{Duration, Instant};
