@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import warnings
 from pathlib import Path
@@ -257,14 +258,17 @@ def test_pattern_through_given_directory(tmp_path: Path, ignore_file: str, confi
 
 
 def test_timings() -> None:
-    # The hidden option prints the wall time of each phase to the standard error, and changes nothing else.
+    # The hidden option prints the wall time of each phase to the standard error. Its output is shared in
+    # issues, so it has the number of the findings and nothing that names the code.
     case = CASES_DIR / "method"
 
     result = run(case, timings=True)
 
     assert result.exit_code == 1
-    assert result.stdout == f"{case}/main.py:1:7: unused-class 'Class'\n"
-    phases = [line.rsplit(maxsplit=2)[0] for line in result.stderr.splitlines()]
+    assert result.stdout == ""
+    notes, *lines = result.stderr.splitlines()
+    assert re.fullmatch(r"unref [\d.]+, threads: \d+, files: 1, no cache, findings: 1", notes)
+    phases = [line.rsplit(maxsplit=2)[0] for line in lines]
     assert phases == [
         "discovery",
         "parse and walk",
@@ -279,4 +283,16 @@ def test_timings() -> None:
         "findings",
         "total",
     ]
-    assert all(line.endswith(" ms") for line in result.stderr.splitlines())
+    assert all(line.endswith(" ms") for line in lines)
+
+
+def test_timings_hide_names(tmp_path: Path) -> None:
+    (tmp_path / "secret.py").write_text("import hidden\n\nclass Secret(hidden.Base): pass\n")
+    assert "hidden" in run(tmp_path).stderr
+
+    for output_format in ("concise", "github", "json"):
+        result = run(tmp_path, timings=True, output_format=output_format)
+
+        assert result.stdout == ""
+        assert "findings: 1" in result.stderr
+        assert not re.search("hidden|secret", result.stderr, re.IGNORECASE)
