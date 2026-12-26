@@ -64,11 +64,22 @@ pub(super) struct Classes<'a> {
     loose: FxHashMap<Name, Vec<DefinitionId>>,
 }
 
-impl<'a> Classes<'a> {
-    const NONE: u32 = u32::MAX;
+/// The classes of the project and what they inherit from, which their members are added to.
+pub(super) struct Inheritance {
+    ids: Vec<u32>,
+    definitions: Vec<DefinitionId>,
+    by_dotted: FxHashMap<String, Vec<ClassId>>,
+    protocols: Vec<bool>,
+    unknown_bases: Vec<bool>,
+    /// Whether each class is a metaclass, a TypedDict and an enum, with its base classes in the
+    /// project.
+    inherited: Vec<(bool, bool, bool, Vec<ClassId>)>,
+}
 
-    pub(super) fn new(project: &Project, hierarchy: &'a ClassHierarchy) -> Self {
-        let mut ids = vec![Self::NONE; project.definitions.len()];
+impl Inheritance {
+    /// Find what the classes of the project inherit from, on every thread.
+    pub(super) fn new(project: &Project, hierarchy: &ClassHierarchy) -> Self {
+        let mut ids = vec![Classes::NONE; project.definitions.len()];
         let mut definitions = Vec::new();
         let mut by_dotted: FxHashMap<String, Vec<ClassId>> = FxHashMap::default();
         for (definition_id, file, definition) in project.definitions_by_file() {
@@ -135,6 +146,34 @@ impl<'a> Classes<'a> {
                 )
             })
             .collect();
+        Self {
+            ids,
+            definitions,
+            by_dotted,
+            protocols,
+            unknown_bases,
+            inherited,
+        }
+    }
+}
+
+impl<'a> Classes<'a> {
+    const NONE: u32 = u32::MAX;
+
+    /// Find the members of the classes, on one thread.
+    pub(super) fn new(
+        project: &Project,
+        hierarchy: &'a ClassHierarchy,
+        inheritance: Inheritance,
+    ) -> Self {
+        let Inheritance {
+            ids,
+            definitions,
+            by_dotted,
+            protocols,
+            unknown_bases,
+            inherited,
+        } = inheritance;
         let mut ancestors = Vec::new();
         let mut metaclasses = Vec::new();
         let mut typed_dicts = Vec::new();
@@ -221,14 +260,6 @@ impl<'a> Classes<'a> {
             members.sort_unstable_by_key(|&(_, id)| id);
         }
         self.by_member
-    }
-
-    /// Check whether a definition is a field of a TypedDict.
-    pub(super) fn is_field(&self, project: &Project, id: DefinitionId) -> bool {
-        project.definitions[id].kind == Kind::Attribute
-            && project
-                .class_of(id)
-                .is_some_and(|class| self.typed_dicts[self.ids[class] as usize])
     }
 
     /// Get the TypedDicts that have fields, each with its definition and its fields.

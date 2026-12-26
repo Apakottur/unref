@@ -67,18 +67,20 @@ pub(super) fn write(
     external: ExternalInputs,
     findings: &[Finding],
 ) {
-    let mut modules = project
+    let module_keys: Vec<u64> = project
         .files
-        .iter()
+        .par_iter()
         .zip(&project.sources)
         .zip(&project.names)
-        .peekable();
+        .map(|((path, source), name)| module_key(path, source, name))
+        .collect();
+    let mut modules = project.files.iter().zip(module_keys).peekable();
     let names: Vec<_> = files
         .iter()
         .enumerate()
         .filter_map(|(index, file)| {
-            let ((path, source), name) = modules.next_if(|((path, _), _)| *path == file)?;
-            Some((index, module_key(path, source, name)))
+            let (_, key) = modules.next_if(|(path, _)| *path == file)?;
+            Some((index, key))
         })
         .collect();
     entry.write(&(keys, names, external, findings));

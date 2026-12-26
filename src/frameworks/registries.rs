@@ -70,7 +70,7 @@ impl Registry {
         variable: &Definition,
         call: &Call,
     ) -> bool {
-        let resolved = call.resolved(context, module);
+        let resolved = &call.resolved;
         let is_instance = has_any(resolved, self.classes)
             || self.is_factory(context, module, call.written, resolved.iter());
         if is_instance {

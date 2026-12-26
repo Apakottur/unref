@@ -81,10 +81,20 @@ impl AllUses {
         self.uses.iter().filter_map(|uses| uses.extra.as_deref())
     }
 
+    /// Get the uses of every code that uses something, by their positions.
+    pub(super) fn all(&self) -> &[Uses] {
+        &self.uses
+    }
+
+    /// Get the position of the uses of a code, or None if it uses nothing.
+    pub(super) fn position(&self, code: CodeId) -> Option<usize> {
+        let slot = self.slots[code];
+        (slot != Self::NONE).then_some(slot as usize)
+    }
+
     /// Get the uses of a code, or None if it uses nothing.
     pub(super) fn get(&self, code: CodeId) -> Option<&Uses> {
-        let slot = self.slots[code];
-        (slot != Self::NONE).then(|| &self.uses[slot as usize])
+        self.position(code).map(|position| &self.uses[position])
     }
 }
 
@@ -435,6 +445,8 @@ pub(super) fn find_uses(
             None,
         )
     };
+    // It has many small parts, which take a while to drop.
+    rayon::spawn(move || drop(imported_cache));
     (AllUses::from_files(project, found), reused)
 }
 
