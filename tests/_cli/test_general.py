@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import warnings
 from pathlib import Path
@@ -264,7 +265,9 @@ def test_timings() -> None:
 
     assert result.exit_code == 1
     assert result.stdout == f"{case}/main.py:1:7: unused-class 'Class'\n"
-    phases = [line.rsplit(maxsplit=2)[0] for line in result.stderr.splitlines()]
+    notes, *lines = result.stderr.splitlines()
+    assert re.fullmatch(r"unref [\d.]+, threads: \d+, files: 1, no cache", notes)
+    phases = [line.rsplit(maxsplit=2)[0] for line in lines]
     assert phases == [
         "discovery",
         "parse and walk",
@@ -279,4 +282,4 @@ def test_timings() -> None:
         "findings",
         "total",
     ]
-    assert all(line.endswith(" ms") for line in result.stderr.splitlines())
+    assert all(line.endswith(" ms") for line in lines)

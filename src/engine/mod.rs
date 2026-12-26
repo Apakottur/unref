@@ -97,6 +97,9 @@ pub(crate) fn find_unused(
     let discovery = discover(paths, options);
     let discovered: Vec<Arc<Path>> = discovery.files.into_iter().map(Arc::from).collect();
     timings.end("discovery");
+    timings.note(concat!("unref ", env!("CARGO_PKG_VERSION")));
+    timings.note(format!("threads: {}", rayon::current_num_threads()));
+    timings.note(format!("files: {}", discovered.len()));
     // Only a directory can have a namespace package under it. A hook of prek or pre-commit gives every
     // file of the project, and checking each directory against each of them takes quadratic time.
     let roots: Vec<PathBuf> = paths
@@ -109,9 +112,12 @@ pub(crate) fn find_unused(
         .as_ref()
         .filter(|_| discovery.errors.is_empty())
         .and_then(|cache| cached::entry(cache, options));
+    if cache.is_none() {
+        timings.note("no cache");
+    }
     let mut keys = Vec::new();
     if let (Some(opened), Some(entry)) = (&cache, &entry)
-        && let Some(findings) = cached::read(entry, opened, &roots, &discovered, &mut keys)
+        && let Some(findings) = cached::read(entry, opened, &roots, &discovered, &mut keys, timings)
     {
         if let Some(cache) = cache {
             cache.save();
@@ -137,10 +143,11 @@ pub(crate) fn find_unused(
             }
         }
     }
+    timings.end("parse and walk");
     if let Some(cache) = cache {
         cache.save();
+        timings.end("write sources to the cache");
     }
-    timings.end("parse and walk");
 
     // Naming a module reads the directories above it, which takes most of the time of this phase.
     let directories = Directories::default();
@@ -349,6 +356,7 @@ pub(crate) fn find_unused(
             (&left.path, left.line, left.column).cmp(&(&right.path, right.line, right.column))
         });
     }
+    timings.end("findings");
     if let Some(entry) = entry
         && !syntax_errors
             .values()
@@ -359,8 +367,8 @@ pub(crate) fn find_unused(
             external.include(previous);
         }
         cached::write(&entry, keys, &discovered, &project, external, &findings);
+        timings.end("write findings to the cache");
     }
-    timings.end("findings");
 
     release(graph, exits);
     release(rules, exits);

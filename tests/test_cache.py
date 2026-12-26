@@ -112,6 +112,22 @@ def test_edit_with_same_facts(tmp_path: Path) -> None:
         assert run(cwd=tmp_path, cache=True, output_format="json") == run(cwd=tmp_path, output_format="json")
 
 
+def test_timings_notes(tmp_path: Path) -> None:
+    """The timings tell how much of the cache a check can reuse, without naming any file."""
+    source = tmp_path / "example.py"
+    source.write_text("def unused(): pass\n")
+
+    def notes() -> str:
+        return run(cwd=tmp_path, cache=True, timings=True).stderr.splitlines()[0].split("files: ")[1]
+
+    assert notes() == "1, no earlier check to reuse"
+    assert notes() == "1, changed: 0"
+    source.write_text("def other(): pass\n")
+    assert notes() == "1, changed: 1"
+    (tmp_path / "added.py").touch()
+    assert notes() == "2, files added or removed"
+
+
 def test_edits_with_same_facts(tmp_path: Path) -> None:
     """Reuse the analysis through edits to several files, unless one of them changes what it uses."""
     sources = [tmp_path / f"module_{index}.py" for index in range(3)]
