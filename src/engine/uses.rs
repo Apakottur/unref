@@ -152,6 +152,7 @@ pub(super) fn find_uses(
     reads: Vec<FileReads>,
     framework_reads: &TypedDictReads,
     cache: Option<CachedUses>,
+    writes: &rayon::Scope<'_>,
 ) -> (AllUses, Option<ExternalInputs>) {
     let resolver = classes.hierarchy.resolver();
     // The graph matches string keys only to TypedDict fields. Keep their names so that
@@ -438,7 +439,7 @@ pub(super) fn find_uses(
             .collect()
     };
     let (found, reused) = if let Some(cache) = cache {
-        cache.resolve(reads, resolver, file_uses)
+        cache.resolve(reads, resolver, file_uses, writes)
     } else {
         (
             reads.into_par_iter().enumerate().map(file_uses).collect(),

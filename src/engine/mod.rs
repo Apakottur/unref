@@ -17,7 +17,7 @@ use std::sync::Arc;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::cache::Cache;
+use crate::cache::{Cache, schedule};
 use crate::classes::ClassHierarchy;
 use crate::config::Config;
 use crate::definitions::Definition;
@@ -88,6 +88,19 @@ pub(crate) fn find_unused(
     timings: &mut Timings,
     exits: bool,
 ) -> Vec<Finding> {
+    // Write the cache while the check continues, but finish every write before returning.
+    let (findings, phase) = rayon::scope(|writes| check(options, paths, timings, exits, writes));
+    timings.end(phase);
+    findings
+}
+
+fn check(
+    options: &Config,
+    paths: &[PathBuf],
+    timings: &mut Timings,
+    exits: bool,
+    writes: &rayon::Scope<'_>,
+) -> (Vec<Finding>, &'static str) {
     let enabled: FxHashSet<Framework> = Framework::ALL
         .iter()
         .copied()
@@ -95,14 +108,23 @@ pub(crate) fn find_unused(
         .collect();
 
     let discovery = discover(paths, options);
-    let discovered: Vec<Arc<Path>> = discovery.files.into_iter().map(Arc::from).collect();
+    // Walking a directory already followed its links. Only files given directly may still
+    // need resolving, which a pre-commit hook can give by the thousands.
+    let (discovered, all_sources): (Vec<Arc<Path>>, Vec<PathBuf>) = discovery
+        .files
+        .into_par_iter()
+        .map(|(path, source)| {
+            let source = source.unwrap_or_else(|| resolve(&path));
+            (path, source)
+        })
+        .unzip();
     timings.end("discovery");
     // Only a directory can have a namespace package under it. A hook of prek or pre-commit gives every
     // file of the project, and checking each directory against each of them takes quadratic time.
     let roots: Vec<PathBuf> = paths
         .iter()
-        .map(|path| resolve(path))
         .filter(|root| root.is_dir())
+        .map(|path| resolve(path))
         .collect();
     let cache = options.cache_dir.as_deref().and_then(Cache::open);
     let entry = cache
@@ -111,34 +133,33 @@ pub(crate) fn find_unused(
         .and_then(|cache| cached::entry(cache, options));
     let mut keys = Vec::new();
     if let (Some(opened), Some(entry)) = (&cache, &entry)
-        && let Some(findings) = cached::read(entry, opened, &roots, &discovered, &mut keys)
+        && let Some(findings) =
+            cached::read(entry, opened, &roots, &discovered, &all_sources, &mut keys)
     {
         if let Some(cache) = cache {
             cache.save();
         }
-        timings.end("cached findings");
-        return findings;
+        return (findings, "cached findings");
     }
     let mut syntax_errors: FxHashMap<Arc<Path>, Finding> = FxHashMap::default();
     let mut files = Vec::new();
     let mut facts = Vec::new();
-    for (path, result) in
-        discovered
-            .iter()
-            .zip(analyze_files(&discovered, cache.as_ref(), &mut keys))
-    {
+    let mut sources = Vec::new();
+    let results = analyze_files(&discovered, cache.as_ref(), &mut keys);
+    if let Some(cache) = cache {
+        schedule(writes, move || cache.save());
+    }
+    for ((path, source), result) in discovered.iter().zip(all_sources).zip(results) {
         match result {
             Ok(file_facts) => {
                 files.push(path.clone());
+                sources.push(source);
                 facts.push(file_facts);
             }
             Err(finding) => {
                 syntax_errors.insert(path.clone(), finding);
             }
         }
-    }
-    if let Some(cache) = cache {
-        cache.save();
     }
     timings.end("parse and walk");
 
@@ -156,8 +177,6 @@ pub(crate) fn find_unused(
             .push(index);
     }
     let project_root = resolve(&options.root);
-    // Each file is resolved once, here, as it reads the links on the way to it.
-    let sources: Vec<PathBuf> = files.par_iter().map(|path| resolve(path)).collect();
     let import_roots: Vec<PathBuf> = sources
         .iter()
         .zip(&names)
@@ -228,6 +247,7 @@ pub(crate) fn find_unused(
     let file_definitions: Vec<ProjectFile> = (0..project.files.len())
         .map(|index| ProjectFile {
             path: &project.files[index],
+            source: &project.sources[index],
             definitions: project.file_definitions(index),
             references: &project.facts[index].references,
             hints: &project.facts[index].hints,
@@ -281,7 +301,14 @@ pub(crate) fn find_unused(
             .filter_map(|(path, &key)| (!syntax_errors.contains_key(path)).then_some(key));
         cached::CachedUses::new(entry, &project, &siblings, &framework_reads, sources)
     });
-    let (uses, reused) = find_uses(&project, &classes, reads, &framework_reads, snapshot);
+    let (uses, reused) = find_uses(
+        &project,
+        &classes,
+        reads,
+        &framework_reads,
+        snapshot,
+        writes,
+    );
     timings.end(if reused.is_some() {
         "cached uses"
     } else {
@@ -370,7 +397,6 @@ pub(crate) fn find_unused(
         }
         cached::write(&entry, keys, &discovered, &project, external, &findings);
     }
-    timings.end("findings");
 
     release(graph, exits);
     release(rules, exits);
@@ -379,7 +405,7 @@ pub(crate) fn find_unused(
     release(hierarchy, exits);
     release(project, exits);
 
-    findings
+    (findings, "findings")
 }
 
 /// Drop a part of the check, unless the process exits after it. The system then frees its memory at
@@ -482,7 +508,7 @@ fn reachable_modules(
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| RUN_FILES.contains(&name))
                 || rules.runs(file)
-                || patterns.matches(path)
+                || patterns.matches(&project.sources[file])
         })
         .collect();
     for file in entry_modules(project, options) {

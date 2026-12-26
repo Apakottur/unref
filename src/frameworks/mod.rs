@@ -82,6 +82,8 @@ fn has_end(names: &FxHashSet<String>, package: &str, ends: &[&str]) -> bool {
 /// A file of a project, with its definitions, what it refers to, and its hints for frameworks.
 pub(crate) struct ProjectFile<'a> {
     pub path: &'a Path,
+    /// The path after following links, for matching configured files.
+    pub source: &'a Path,
     pub definitions: &'a [Definition],
     pub references: &'a References,
     pub hints: &'a Hints,

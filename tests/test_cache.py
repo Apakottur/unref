@@ -3,6 +3,8 @@
 import os
 from pathlib import Path
 
+import pytest
+
 from tests._cli._files import write_config
 from tests._unref import run
 
@@ -198,7 +200,8 @@ def test_changed_caller(tmp_path: Path) -> None:
     assert run(cwd=tmp_path, cache=True, show_transitive=True) == run(cwd=tmp_path, show_transitive=True)
 
 
-def test_cached_uses(tmp_path: Path) -> None:
+@pytest.mark.parametrize("jobs", [1, 4])
+def test_cached_uses(tmp_path: Path, jobs: int) -> None:
     """Follow changed calls through unchanged functions and invalidate their imports."""
     library = tmp_path / "library.py"
     library.write_text("def one(): pass\ndef two(): pass\n")
@@ -207,7 +210,7 @@ def test_cached_uses(tmp_path: Path) -> None:
     (tmp_path / "wrapper.py").write_text("from bridge import target\ndef run(): target()\n")
     caller = tmp_path / "main.py"
     caller.write_text("import wrapper\n")
-    assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
+    assert run(cwd=tmp_path, cache=True, jobs=jobs) == run(cwd=tmp_path)
 
     caller.write_text("import wrapper\nwrapper.run()\n")
     expected = run(cwd=tmp_path)
@@ -371,3 +374,25 @@ def test_unselected_package_marker(tmp_path: Path) -> None:
     expected = run(*paths, cwd=tmp_path)
     assert "unused-function 'public'" in expected.stdout
     assert run(*paths, cwd=tmp_path, cache=True) == expected
+
+
+def test_retargeted_link(tmp_path: Path) -> None:
+    """Two identical modules share uses with a link only while it points to them."""
+    for name in ("first.py", "second.py"):
+        (tmp_path / name).write_text("def run(): pass\n")
+    link = tmp_path / "api.py"
+    try:
+        link.symlink_to("first.py")
+    except OSError:
+        pytest.skip("the file system does not support links")
+    (tmp_path / "main.py").write_text("from api import run\nrun()\n")
+
+    first = run(cwd=tmp_path, cache=True)
+    assert first.stdout == "second.py:1:5: unused-function 'run'\n"
+    assert "cached findings" in run(cwd=tmp_path, cache=True, timings=True).stderr
+
+    link.unlink()
+    link.symlink_to("second.py")
+    second = run(cwd=tmp_path, cache=True)
+    assert second.stdout == "first.py:1:5: unused-function 'run'\n"
+    assert second == run(cwd=tmp_path)

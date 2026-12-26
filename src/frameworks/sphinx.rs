@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use rustc_hash::FxHashSet;
 
 use crate::definitions::{Definition, Kind};
-use crate::modules::resolve;
 
 use super::{Context, Rules, Settings, file_name, is_top_level};
 
@@ -63,7 +62,7 @@ impl Rules for Sphinx {
     fn file(&mut self, context: &Context, module: usize) {
         let file = &context.files[module];
         let is_config = match &self.given {
-            Some(configuration) => configuration.contains(&resolve(file.path)),
+            Some(configuration) => configuration.contains(file.source),
             None => is_sphinx_config(file.path, file.definitions),
         };
         if is_config {

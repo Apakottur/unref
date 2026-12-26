@@ -53,7 +53,6 @@ use std::path::{Path, PathBuf};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::definitions::{Definition, Kind};
-use crate::modules::resolve;
 use crate::references::ClassString;
 
 use super::decorators::Decorators;
@@ -812,7 +811,7 @@ fn django_modules(
                 );
             }
         }
-        if !given.is_empty() && given.contains(&resolve(file.path)) {
+        if !given.is_empty() && given.contains(file.source) {
             pending.push(module);
         }
         for (called, arguments) in &file.hints.string_calls {

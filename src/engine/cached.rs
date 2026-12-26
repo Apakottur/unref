@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use twox_hash::XxHash3_64;
 
-use crate::cache::{Cache, Entry};
+use crate::cache::{Cache, Entry, schedule};
 use crate::config::Config;
 use crate::external::ExternalInputs;
 use crate::files::{FileFacts, analyze_file};
@@ -123,6 +123,7 @@ pub(super) fn read(
     cache: &Cache,
     roots: &[PathBuf],
     files: &[Arc<Path>],
+    sources: &[PathBuf],
     keys: &mut Vec<u64>,
 ) -> Option<Vec<Finding>> {
     let bytes = entry.read_bytes()?;
@@ -150,7 +151,7 @@ pub(super) fn read(
         files.get(index).is_some_and(|path| {
             module_key(
                 path,
-                &resolve(path),
+                &sources[index],
                 &module_name(path, roots, &directories),
             ) == key
         })
@@ -225,10 +226,11 @@ impl CachedUses {
     /// A matching project lets us reuse the files whose reads still match, recomputing
     /// the rest. Keep the original table until the shared inputs change.
     pub(super) fn resolve(
-        &self,
+        self,
         reads: Vec<FileReads>,
         resolver: &Resolver,
         resolve: impl Fn((usize, FileReads)) -> Owners + Sync + Send,
+        writes: &rayon::Scope<'_>,
     ) -> (Vec<Owners>, Option<ExternalInputs>) {
         if let Some(bytes) = self.entry.read_bytes()
             && let Some((external, saved)) = self.records(&bytes)
@@ -257,9 +259,12 @@ impl CachedUses {
                 (owners, bytes)
             })
             .unzip();
-        let sizes: Vec<_> = parts.iter().map(Vec::len).collect();
-        self.entry
-            .write_parts(&(resolver.external_inputs(), &self.keys, sizes), &parts);
+        let external = resolver.external_inputs();
+        schedule(writes, move || {
+            let sizes: Vec<_> = parts.iter().map(Vec::len).collect();
+            self.entry
+                .write_parts(&(external, self.keys, sizes), &parts);
+        });
         (found, None)
     }
 
