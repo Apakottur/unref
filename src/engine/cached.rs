@@ -174,7 +174,9 @@ pub(super) fn read(
                 if finding.code == Rule::UnusedModule {
                     return None;
                 }
+                // A name is on one line.
                 finding.line = *lines.get(&finding.line)?;
+                finding.end_line = finding.line;
             }
         }
         entry.write(&(keys, names, external, &findings));

@@ -89,6 +89,8 @@ def test_edit_with_same_facts(tmp_path: Path) -> None:
         assert "cached findings" in hit.stderr
         assert hit.stdout == expected.stdout
         assert run(cwd=tmp_path, cache=True) == expected
+        # The JSON format has the ends of the findings too.
+        assert run(cwd=tmp_path, cache=True, output_format="json") == run(cwd=tmp_path, output_format="json")
 
 
 def test_moved_definition_with_ignore(tmp_path: Path) -> None:
