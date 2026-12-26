@@ -4,18 +4,28 @@
 use std::fs;
 use std::hash::Hasher;
 use std::io::{self, BufWriter, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use serde::Serialize;
 use tempfile::NamedTempFile;
 use twox_hash::XxHash3_64;
 
 use crate::files::FileFacts;
+use crate::sync::lock;
+
+/// How many files the facts of the sources are spread over. Creating a file for each source takes longer
+/// than parsing it, and one file for all of them would be rewritten on each edit.
+const SHARDS: usize = 64;
 
 /// The cache is optional. Any failure to read or write it leaves the check working as usual.
 pub(crate) struct Cache {
     directory: PathBuf,
     build: u64,
+    shards: Vec<Shard>,
 }
 
 impl Cache {
@@ -28,14 +38,19 @@ impl Cache {
             binary.len(),
             binary.modified().ok()?
         );
-        let directory = root.join("unref-v1");
-        fs::create_dir_all(&directory).ok()?;
+        let directory = root.join("unref-v2");
+        if !directory.is_dir() {
+            fs::create_dir_all(&directory).ok()?;
+            // The layout before this one had a file for each source.
+            let _ = fs::remove_dir_all(root.join("unref-v1"));
+        }
         if let Ok(mut ignore) = fs::File::create_new(directory.join(".gitignore")) {
             let _ = ignore.write_all(b"*\n");
         }
         Some(Self {
             directory,
             build: XxHash3_64::oneshot(version.as_bytes()),
+            shards: (0..SHARDS).map(|_| Shard::default()).collect(),
         })
     }
 
@@ -54,13 +69,149 @@ impl Cache {
         XxHash3_64::oneshot_with_seed(self.build ^ name, source)
     }
 
-    /// Keep one entry per path, replacing it on edits.
-    pub(crate) fn entry(&self, path: &Path, key: u64) -> Entry {
-        let name = XxHash3_64::oneshot(path.as_os_str().as_encoded_bytes());
-        Entry {
-            file: self.directory.join(format!("{name:016x}")),
-            key,
+    /// The facts of a source, encoded, if they were kept with this key.
+    pub(crate) fn source(&self, path: &Path, key: u64) -> Option<Vec<u8>> {
+        let (index, name) = shard_of(path);
+        let shard = &self.shards[index];
+        if let Some(record) = lock(&shard.new).get(&name) {
+            return verified(record, key).map(<[u8]>::to_vec);
         }
+        verified(self.stored(index).get(name)?, key).map(<[u8]>::to_vec)
+    }
+
+    /// Decode the facts of a source, if they were kept with this key.
+    pub(crate) fn facts(&self, path: &Path, key: u64) -> Option<FileFacts> {
+        let (index, name) = shard_of(path);
+        if let Some(record) = lock(&self.shards[index].new).get(&name) {
+            return postcard::from_bytes(verified(record, key)?).ok();
+        }
+        postcard::from_bytes(verified(self.stored(index).get(name)?, key)?).ok()
+    }
+
+    /// Keep the facts of a source, in place of those that it had before. They are written by `save`.
+    pub(crate) fn keep(&self, path: &Path, key: u64, facts: &FileFacts) {
+        if let Some(record) = record(facts, key) {
+            let (index, name) = shard_of(path);
+            lock(&self.shards[index].new).insert(name, record);
+        }
+    }
+
+    /// Write the shards that have new facts, with the facts that they had of other sources.
+    pub(crate) fn save(self) {
+        (0..SHARDS).into_par_iter().for_each(|index| {
+            let new = std::mem::take(&mut *lock(&self.shards[index].new));
+            if new.is_empty() {
+                return;
+            }
+            let stored = self.stored(index);
+            let mut records: Vec<(u64, &[u8])> = stored
+                .records
+                .iter()
+                .filter(|(name, _)| !new.contains_key(name))
+                .map(|(&name, range)| (name, &stored.bytes[range.clone()]))
+                .chain(new.iter().map(|(&name, record)| (name, record.as_slice())))
+                .collect();
+            records.sort_unstable_by_key(|&(name, _)| name);
+            let sizes: Vec<(u64, usize)> = records
+                .iter()
+                .map(|(name, record)| (*name, record.len()))
+                .collect();
+            let Some(header) = record(&sizes, self.build) else {
+                return;
+            };
+            persist(&self.shard_file(index), |temp| {
+                let mut file = BufWriter::new(temp);
+                file.write_all(&(header.len() as u64).to_le_bytes())?;
+                file.write_all(&header)?;
+                for (_, record) in records {
+                    file.write_all(record)?;
+                }
+                file.flush()
+            });
+        });
+    }
+
+    fn shard_file(&self, index: usize) -> PathBuf {
+        self.directory.join(format!("sources-{index:02x}"))
+    }
+
+    /// The facts that a shard had when it was first asked for.
+    fn stored(&self, index: usize) -> &Stored {
+        self.shards[index]
+            .stored
+            .get_or_init(|| Stored::read(&self.shard_file(index), self.build).unwrap_or_default())
+    }
+}
+
+/// A part of the sources, by the hash of their paths.
+#[derive(Default)]
+struct Shard {
+    stored: OnceLock<Stored>,
+    /// The facts to write, by the hash of the path of their source.
+    new: Mutex<FxHashMap<u64, Vec<u8>>>,
+}
+
+/// The contents of the file of a shard: the size of its header, the header, which has the name and the
+/// size of each record, and the records.
+#[derive(Default)]
+struct Stored {
+    bytes: Vec<u8>,
+    records: FxHashMap<u64, Range<usize>>,
+}
+
+impl Stored {
+    /// Read a shard, or None if it is not there, is damaged or is of another build. Each record is
+    /// verified when it is asked for.
+    fn read(file: &Path, build: u64) -> Option<Self> {
+        let bytes = fs::read(file).ok()?;
+        let (size, rest) = bytes.split_first_chunk::<8>()?;
+        let size = usize::try_from(u64::from_le_bytes(*size)).ok()?;
+        let header = verified(rest.get(..size)?, build)?;
+        let sizes: Vec<(u64, usize)> = postcard::from_bytes(header).ok()?;
+        let mut start = 8 + size;
+        let mut records = FxHashMap::default();
+        for (name, size) in sizes {
+            let end = start.checked_add(size)?;
+            if end > bytes.len() {
+                return None;
+            }
+            records.insert(name, start..end);
+            start = end;
+        }
+        Some(Self { bytes, records })
+    }
+
+    fn get(&self, name: u64) -> Option<&[u8]> {
+        Some(&self.bytes[self.records.get(&name)?.clone()])
+    }
+}
+
+/// The shard of a source, and its name in it.
+fn shard_of(path: &Path) -> (usize, u64) {
+    let name = XxHash3_64::oneshot(path.as_os_str().as_encoded_bytes());
+    (usize::try_from(name % SHARDS as u64).unwrap_or(0), name)
+}
+
+/// Encode a value, followed by a checksum of it and of its key.
+fn record(value: &impl Serialize, key: u64) -> Option<Vec<u8>> {
+    let mut data = postcard::to_allocvec(value).ok()?;
+    let checksum = XxHash3_64::oneshot_with_seed(key, &data);
+    data.extend_from_slice(&checksum.to_le_bytes());
+    Some(data)
+}
+
+/// The data of a record, or None if it is damaged or has another key.
+fn verified(record: &[u8], key: u64) -> Option<&[u8]> {
+    let (data, checksum) = record.split_last_chunk::<8>()?;
+    (XxHash3_64::oneshot_with_seed(key, data) == u64::from_le_bytes(*checksum)).then_some(data)
+}
+
+/// Replace a file at once, as a concurrent check should see either the previous one or the new one.
+fn persist(file: &Path, write: impl FnOnce(&mut NamedTempFile) -> io::Result<()>) {
+    if let Ok(mut temp) = NamedTempFile::new_in(file.parent().expect("file under cache"))
+        && write(&mut temp).is_ok()
+    {
+        let _ = temp.persist(file);
     }
 }
 
@@ -78,28 +229,18 @@ impl Entry {
         }
     }
 
-    pub(crate) fn read(&self) -> Option<FileFacts> {
-        postcard::from_bytes(&self.read_bytes()?).ok()
-    }
-
     /// Verify the entry key and the encoded data together before decoding anything.
     pub(crate) fn read_bytes(&self) -> Option<Vec<u8>> {
         let mut bytes = fs::read(&self.file).ok()?;
-        let (data, checksum) = bytes.split_last_chunk::<8>()?;
-        if XxHash3_64::oneshot_with_seed(self.key, data) != u64::from_le_bytes(*checksum) {
-            return None;
-        }
-        bytes.truncate(data.len());
+        let size = verified(&bytes, self.key)?.len();
+        bytes.truncate(size);
         Some(bytes)
     }
 
     pub(crate) fn write(&self, value: &impl Serialize) {
-        let Ok(mut data) = postcard::to_allocvec(value) else {
-            return;
-        };
-        let checksum = XxHash3_64::oneshot_with_seed(self.key, &data);
-        data.extend_from_slice(&checksum.to_le_bytes());
-        self.persist(|temp| temp.write_all(&data));
+        if let Some(data) = record(value, self.key) {
+            persist(&self.file, |temp| temp.write_all(&data));
+        }
     }
 
     /// The uses of each file were encoded in parallel. Stream them into one entry without
@@ -108,7 +249,7 @@ impl Entry {
         let Ok(header) = postcard::to_allocvec(header) else {
             return;
         };
-        self.persist(|temp| {
+        persist(&self.file, |temp| {
             let mut file = BufWriter::new(temp);
             let mut hash = XxHash3_64::with_seed(self.key);
             for part in std::iter::once(&header).chain(parts) {
@@ -118,14 +259,5 @@ impl Entry {
             file.write_all(&hash.finish().to_le_bytes())?;
             file.flush()
         });
-    }
-
-    /// A concurrent check should see either the previous entry or the complete new one.
-    fn persist(&self, write: impl FnOnce(&mut NamedTempFile) -> io::Result<()>) {
-        if let Ok(mut temp) = NamedTempFile::new_in(self.file.parent().expect("entry under cache"))
-            && write(&mut temp).is_ok()
-        {
-            let _ = temp.persist(&self.file);
-        }
     }
 }

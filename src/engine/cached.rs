@@ -88,7 +88,7 @@ pub(super) fn write(
 /// apart from the lines of definitions. Compare all the facts at their previous lines,
 /// after caching the new ones. A difference in serialization order just costs a miss.
 fn edited_lines(cache: &Cache, path: &Path, old: u64, key: &mut u64) -> Option<BTreeMap<u32, u32>> {
-    let before = cache.entry(path, old).read_bytes()?;
+    let before = cache.source(path, old)?;
     let mut facts = analyze_file(path, Some((cache, key))).ok()?;
     let previous = postcard::from_bytes::<FileFacts>(&before).ok()?;
     // The interface hash includes the new lines. Compare the underlying facts below.
