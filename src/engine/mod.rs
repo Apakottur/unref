@@ -33,7 +33,7 @@ use crate::resolver::Resolver;
 use crate::symbols::ModuleSymbols;
 use crate::timings::Timings;
 
-use class_members::Classes;
+use class_members::{Classes, Inheritance};
 use findings::{MODULE_LINE, findings, transitive_findings};
 use graph::{Graph, Reachable};
 use imports::{import_siblings, is_external, is_external_import, missing_packages, search_path};
@@ -191,7 +191,13 @@ pub(crate) fn find_unused(
         definition_files.extend(std::iter::repeat_n(index, file_definitions.len()));
         definitions.extend(file_definitions);
     }
-    let mut project = Project {
+    // The reads that only the uses are found from are taken out of the facts, which are kept for the
+    // whole check, so that those of each file are freed once its uses are found.
+    let mut reads: Vec<FileReads> = facts
+        .iter_mut()
+        .map(|file_facts| std::mem::take(&mut file_facts.reads))
+        .collect();
+    let project = Project {
         files,
         sources,
         facts,
@@ -218,21 +224,7 @@ pub(crate) fn find_unused(
         .collect();
     let resolver = Resolver::new(modules, project.files_by_name.clone(), external);
     let hierarchy = ClassHierarchy::new(resolver);
-    // The hierarchy resolves the bases of each class when first asked, so the time to do it lands in
-    // whichever of the phases below asks first.
-    timings.end("symbols and class hierarchy");
-    let classes = Classes::new(&project, &hierarchy);
-    let mut facts = std::mem::take(&mut project.facts);
-    expand_name_patterns(&mut facts, &project, &classes);
-    // The reads that only the uses are found from are taken out of the facts, which are kept for the
-    // whole check, so that those of each file are freed once its uses are found.
-    let reads: Vec<FileReads> = facts
-        .iter_mut()
-        .map(|file_facts| std::mem::take(&mut file_facts.reads))
-        .collect();
-    project.facts = facts;
-    timings.end("TypedDict and enum attributes, classes");
-
+    timings.end("symbols");
     let file_definitions: Vec<ProjectFile> = (0..project.files.len())
         .map(|index| ProjectFile {
             path: &project.files[index],
@@ -250,19 +242,31 @@ pub(crate) fn find_unused(
         .iter()
         .map(|file| resolve(file))
         .collect();
-    let rules = FrameworkRules::new(
-        &enabled,
-        &file_definitions,
-        &project.names,
-        &project.root_names,
-        &hierarchy,
-        &Settings {
-            sphinx_configuration: sphinx_configuration.as_ref(),
-            django_setting_files: &django_settings,
-            django_setting_modules: &options.pytest_django_settings,
+    let inheritance = Inheritance::new(&project, &hierarchy);
+    timings.end("class hierarchy");
+    // The frameworks do not need the members of the classes, and neither keeps every thread busy.
+    let (classes, rules) = rayon::join(
+        || {
+            let classes = Classes::new(&project, &hierarchy, inheritance);
+            expand_name_patterns(&mut reads, &project, &classes);
+            classes
+        },
+        || {
+            FrameworkRules::new(
+                &enabled,
+                &file_definitions,
+                &project.names,
+                &project.root_names,
+                &hierarchy,
+                &Settings {
+                    sphinx_configuration: sphinx_configuration.as_ref(),
+                    django_setting_files: &django_settings,
+                    django_setting_modules: &options.pytest_django_settings,
+                },
+            )
         },
     );
-    timings.end("framework rules");
+    timings.end("class members and framework rules");
     let reveals = project
         .facts
         .iter()
@@ -296,7 +300,15 @@ pub(crate) fn find_unused(
         Some(_) => Vec::new(),
         None => kept.iter().map(|(id, _)| *id).collect(),
     };
-    let mut graph = Graph::new(&project, &uses, classes, reveals, reachable);
+    let (mut graph, (missing, overloads)) = rayon::join(
+        || Graph::new(&project, &uses, classes, reveals, reachable),
+        || {
+            rayon::join(
+                || missing_packages(&project, hierarchy.resolver()),
+                || overload_groups(&project),
+            )
+        },
+    );
 
     // An ignore comment is needed for a module that does not run without it, or for a definition that
     // is unused without it. Such a module then runs, such a definition is used, and so is what they
@@ -315,7 +327,6 @@ pub(crate) fn find_unused(
     let needed: Vec<DefinitionId> = ignored.into_iter().filter(|id| !kept_used[*id]).collect();
     let mut all_used = graph.use_definitions(needed.iter().copied());
     share_used(&project, &mut all_used);
-    let overloads = overload_groups(&project);
     share_overloads(&overloads, &mut all_used);
     let unused: Vec<DefinitionId> = (0..project.definitions.len())
         .filter(|id| !all_used[*id])
@@ -329,7 +340,6 @@ pub(crate) fn find_unused(
 
     let revealer =
         reveals.then(|| Revealer::new(&project, &graph, &all_used, &rules, &kept, &needed));
-    let missing = missing_packages(&project, hierarchy.resolver());
     let mut findings = findings(
         &project,
         &missing,

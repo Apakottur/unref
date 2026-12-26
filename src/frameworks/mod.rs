@@ -208,18 +208,10 @@ fn make(framework: Framework, context: &Context, settings: &Settings) -> Box<dyn
 }
 
 /// What a variable is first assigned the result of calling: its dotted name as it is written, and the
-/// dotted names that it resolves to, which are found once, when a framework first asks for them.
+/// dotted names that it resolves to.
 struct Call<'c> {
     written: &'c str,
-    resolved: OnceLock<Names>,
-}
-
-impl Call<'_> {
-    /// Get the dotted names that the call resolves to in a module.
-    fn resolved(&self, context: &Context, module: usize) -> &FxHashSet<String> {
-        self.resolved
-            .get_or_init(|| context.hierarchy.resolve(module, self.written))
-    }
+    resolved: Names,
 }
 
 /// The rules of the frameworks of a project.
@@ -259,24 +251,36 @@ impl<'a> FrameworkRules<'a> {
             .copied()
             .filter(|framework| frameworks.contains(framework))
             .collect();
+        // The classes and the variables assigned a call are few of the definitions, so they are found
+        // once for all the frameworks, which share what each call resolves to.
+        let learned: Vec<Vec<(&Definition, Option<Call>)>> = files
+            .par_iter()
+            .enumerate()
+            .map(|(module, file)| {
+                let definitions = file.definitions.iter();
+                definitions
+                    .filter_map(|definition| match definition.kind {
+                        Kind::Class => Some((definition, None)),
+                        Kind::Variable => definition.call().map(|written| {
+                            let resolved = hierarchy.resolve(module, written);
+                            (definition, Some(Call { written, resolved }))
+                        }),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect();
         // Each framework reads the definitions on its own, so the frameworks are served at once.
         let rules: Vec<Box<dyn Rules>> = enabled
             .par_iter()
             .map(|&framework| {
                 let mut rules = make(framework, &context, settings);
-                for (module, file) in files.iter().enumerate() {
+                for (module, definitions) in learned.iter().enumerate() {
                     rules.file(&context, module);
-                    for definition in file.definitions {
-                        if definition.kind == Kind::Class {
-                            rules.class(&context, module, definition);
-                        } else if definition.kind == Kind::Variable
-                            && let Some(written) = definition.call()
-                        {
-                            let call = Call {
-                                written,
-                                resolved: OnceLock::new(),
-                            };
-                            rules.variable_call(&context, module, definition, &call);
+                    for (definition, call) in definitions {
+                        match call {
+                            None => rules.class(&context, module, definition),
+                            Some(call) => rules.variable_call(&context, module, definition, call),
                         }
                     }
                 }

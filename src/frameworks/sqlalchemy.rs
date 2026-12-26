@@ -105,11 +105,11 @@ impl Rules for Sqlalchemy {
         variable: &Definition,
         call: &Call,
     ) {
-        if SQLALCHEMY_BASE_FUNCTIONS.matches(call.resolved(context, module)) {
+        if SQLALCHEMY_BASE_FUNCTIONS.matches(&call.resolved) {
             self.made
                 .insert(context.dotted_name(module, &variable.qualified_name));
         }
-        if SQLALCHEMY_REGISTRIES.matches(call.resolved(context, module)) {
+        if SQLALCHEMY_REGISTRIES.matches(&call.resolved) {
             self.registries
                 .insert(context.dotted_name(module, &variable.qualified_name));
         }

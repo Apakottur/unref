@@ -1,12 +1,15 @@
 //! The names that a name built when the code runs can stand for, as `getattr(self, f"visit_{kind}")`
 //! reads.
 
-use ruff_python_ast::name::Name;
-use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::Arc;
 
-use crate::files::FileFacts;
-use crate::references::{ImportedRead, ModulePattern, NAME_GAP, Read, Receiver};
+use rayon::prelude::*;
+use ruff_python_ast::name::Name;
+use rustc_hash::FxHashSet;
+
+use crate::references::{FileReads, ImportedRead, ModulePattern, NAME_GAP, Read, Receiver};
 use crate::resolver::{imported_name, join};
+use crate::sync::Memo;
 
 use super::{Classes, Project};
 
@@ -17,9 +20,10 @@ use super::{Classes, Project};
 /// matches only the members of the classes that a read of a literal name would find. A chain of
 /// attributes whose name matches none is read up to that name.
 ///
-/// `facts` are the facts of the files of the project, taken out of it.
-pub(super) fn expand_name_patterns(facts: &mut [FileFacts], project: &Project, classes: &Classes) {
-    if !facts
+/// `reads` are the reads of the files of the project, taken out of their facts.
+pub(super) fn expand_name_patterns(reads: &mut [FileReads], project: &Project, classes: &Classes) {
+    if !project
+        .facts
         .iter()
         .any(|file_facts| file_facts.references.has_name_patterns)
     {
@@ -32,103 +36,105 @@ pub(super) fn expand_name_patterns(facts: &mut [FileFacts], project: &Project, c
             by_first[usize::from(first)].push(name);
         }
     }
-    let mut matcher = Matcher {
+    let matcher = Matcher {
         by_first,
-        found: FxHashMap::default(),
+        found: Memo::default(),
     };
-    for (file, file_facts) in facts.iter_mut().enumerate() {
-        if !file_facts.references.has_name_patterns {
-            continue;
-        }
-        let references = &mut file_facts.reads;
-        let module = &project.names[file].name;
-        let reads: Vec<Read> = references
-            .reads
-            .extract_if(.., |read| {
-                is_pattern(&read.root) || has_pattern(&read.attributes, read.called.as_ref())
-            })
-            .collect();
-        for read in reads {
-            let roots = if is_pattern(&read.root) {
-                matcher.matches(&read.root).to_vec()
-            } else {
-                vec![read.root.clone()]
-            };
-            for root in roots {
-                let start = join(module, &root);
-                let chains =
-                    matcher.chains(classes, &start, &read.attributes, read.called.as_ref());
-                for (attributes, called) in chains {
-                    references.reads.push(Read {
-                        root: root.clone(),
+    reads
+        .par_iter_mut()
+        .enumerate()
+        .for_each(|(file, references)| {
+            if !project.facts[file].references.has_name_patterns {
+                return;
+            }
+            let module = &project.names[file].name;
+            let reads: Vec<Read> = references
+                .reads
+                .extract_if(.., |read| {
+                    is_pattern(&read.root) || has_pattern(&read.attributes, read.called.as_ref())
+                })
+                .collect();
+            for read in reads {
+                let roots = if is_pattern(&read.root) {
+                    matcher.matches(&read.root).to_vec()
+                } else {
+                    vec![read.root.clone()]
+                };
+                for root in roots {
+                    let start = join(module, &root);
+                    let chains =
+                        matcher.chains(classes, &start, &read.attributes, read.called.as_ref());
+                    for (attributes, called) in chains {
+                        references.reads.push(Read {
+                            root: root.clone(),
+                            attributes,
+                            called,
+                            ..read.clone()
+                        });
+                    }
+                }
+            }
+            let reads: Vec<ImportedRead> = references
+                .imported_reads
+                .extract_if(.., |read| {
+                    has_pattern(&read.attributes, read.called.as_ref())
+                })
+                .collect();
+            for read in reads {
+                let start = imported_name(&project.names[file], &read.binding).unwrap_or_default();
+                for (attributes, called) in
+                    matcher.chains(classes, &start, &read.attributes, read.called.as_ref())
+                {
+                    references.imported_reads.push(ImportedRead {
                         attributes,
                         called,
                         ..read.clone()
                     });
                 }
             }
-        }
-        let reads: Vec<ImportedRead> = references
-            .imported_reads
-            .extract_if(.., |read| {
-                has_pattern(&read.attributes, read.called.as_ref())
-            })
-            .collect();
-        for read in reads {
-            let start = imported_name(&project.names[file], &read.binding).unwrap_or_default();
-            for (attributes, called) in
-                matcher.chains(classes, &start, &read.attributes, read.called.as_ref())
-            {
-                references.imported_reads.push(ImportedRead {
-                    attributes,
-                    called,
-                    ..read.clone()
-                });
-            }
-        }
-        let first = project.first_definition[file];
-        let members: Vec<_> = references
-            .members
-            .extract_if(.., |(_, _, name)| is_pattern(name))
-            .collect();
-        for (owner, receiver, name) in members {
-            let (Receiver::Own(class) | Receiver::Super(class)) = receiver;
-            let is_super = matches!(receiver, Receiver::Super(_));
-            let class = first + class.get();
-            for name in matcher.matches(&name) {
-                if classes
-                    .read_from_own(class, name, is_super)
-                    .is_some_and(|found| !found.is_empty())
-                {
-                    references
-                        .members
-                        .push((owner, receiver.clone(), name.clone()));
+            let first = project.first_definition[file];
+            let members: Vec<_> = references
+                .members
+                .extract_if(.., |(_, _, name)| is_pattern(name))
+                .collect();
+            for (owner, receiver, name) in members {
+                let (Receiver::Own(class) | Receiver::Super(class)) = receiver;
+                let is_super = matches!(receiver, Receiver::Super(_));
+                let class = first + class.get();
+                for name in matcher.matches(&name).iter() {
+                    if classes
+                        .read_from_own(class, name, is_super)
+                        .is_some_and(|found| !found.is_empty())
+                    {
+                        references
+                            .members
+                            .push((owner, receiver.clone(), name.clone()));
+                    }
                 }
             }
-        }
-        let attributes: Vec<_> = references
-            .attributes
-            .extract_if(.., |(_, name)| is_pattern(name))
-            .collect();
-        for (owner, name) in attributes {
-            let names = matcher.matches(&name);
-            references
+            let attributes: Vec<_> = references
                 .attributes
-                .extend(names.iter().map(|name| (owner, name.clone())));
-        }
-        let pattern_reads: Vec<_> = references
-            .pattern_reads
-            .extract_if(.., |(_, _, name)| is_pattern(name))
-            .collect();
-        for (owner, pattern, name) in pattern_reads {
-            let names = matcher.matches(&name);
-            references.pattern_reads.extend(
-                names
-                    .iter()
-                    .map(|name| (owner, pattern.clone(), name.clone())),
-            );
-        }
-    }
+                .extract_if(.., |(_, name)| is_pattern(name))
+                .collect();
+            for (owner, name) in attributes {
+                let names = matcher.matches(&name);
+                references
+                    .attributes
+                    .extend(names.iter().map(|name| (owner, name.clone())));
+            }
+            let pattern_reads: Vec<_> = references
+                .pattern_reads
+                .extract_if(.., |(_, _, name)| is_pattern(name))
+                .collect();
+            for (owner, pattern, name) in pattern_reads {
+                let names = matcher.matches(&name);
+                references.pattern_reads.extend(
+                    names
+                        .iter()
+                        .map(|name| (owner, pattern.clone(), name.clone())),
+                );
+            }
+        });
 }
 
 fn is_pattern(name: &Name) -> bool {
@@ -143,27 +149,29 @@ fn has_pattern(attributes: &[Name], called: Option<&Name>) -> bool {
 /// matches. A scan of the names of one byte is much faster than sorting them all.
 struct Matcher<'a> {
     by_first: Vec<Vec<&'a str>>,
-    found: FxHashMap<Name, Vec<Name>>,
+    found: Memo<Name, Arc<[Name]>>,
 }
 
 impl Matcher<'_> {
     /// Get the names of the definitions that a pattern matches.
-    fn matches(&mut self, pattern: &Name) -> &[Name] {
-        let by_first = &self.by_first;
-        self.found.entry(pattern.clone()).or_insert_with(|| {
-            let parts: Vec<String> = pattern.split(NAME_GAP).map(str::to_string).collect();
-            let candidates: &[Vec<&str>] = match parts[0].as_bytes().first() {
-                Some(&first) => std::slice::from_ref(&by_first[usize::from(first)]),
-                None => by_first,
-            };
-            let names: FxHashSet<&str> = candidates
-                .iter()
-                .flatten()
-                .copied()
-                .filter(|name| ModulePattern::matches(&parts, name))
-                .collect();
-            names.into_iter().map(Name::new).collect()
-        })
+    fn matches(&self, pattern: &Name) -> Arc<[Name]> {
+        if let Some(found) = self.found.get(pattern) {
+            return found;
+        }
+        let parts: Vec<String> = pattern.split(NAME_GAP).map(str::to_string).collect();
+        let candidates: &[Vec<&str>] = match parts[0].as_bytes().first() {
+            Some(&first) => std::slice::from_ref(&self.by_first[usize::from(first)]),
+            None => &self.by_first,
+        };
+        let names: FxHashSet<&str> = candidates
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|name| ModulePattern::matches(&parts, name))
+            .collect();
+        let found: Arc<[Name]> = names.into_iter().map(Name::new).collect();
+        self.found.insert(pattern.clone(), found.clone());
+        found
     }
 
     /// Get the chains of attributes that a chain read from a dotted name stands for, each with the
@@ -171,7 +179,7 @@ impl Matcher<'_> {
     /// pattern read from a class of the project matches only the members of the class. A chain is cut
     /// before a pattern that matches no name.
     fn chains(
-        &mut self,
+        &self,
         classes: &Classes,
         start: &str,
         attributes: &[Name],

@@ -5,7 +5,10 @@
 //! TypedDicts that the fields of its models and dataclasses are annotated with, and those given to
 //! `TypeAdapter`.
 
+use rayon::prelude::*;
+
 use crate::definitions::{Definition, Kind};
+use crate::references::Owner;
 
 use super::decorators::Decorators;
 use super::members::{Dotted, Members, Names};
@@ -90,31 +93,37 @@ impl Rules for Pydantic {
     /// Get the TypedDicts that the fields of the models and Pydantic dataclasses are annotated with,
     /// and those given to `TypeAdapter`.
     fn typed_dict_reads<'a>(&self, context: &'a Context, reads: &mut TypedDictReads<'a>) {
-        for (module, file) in context.files.iter().enumerate() {
-            for (owner, called, types) in &file.hints.type_adapters {
-                if context.resolves_to(module, called, &TYPE_ADAPTERS) {
-                    reads
-                        .entry(module)
-                        .or_default()
-                        .extend(types.iter().map(|name| (*owner, name.as_str())));
+        let found: Vec<Vec<(Owner, &str)>> = context
+            .files
+            .par_iter()
+            .enumerate()
+            .map(|(module, file)| {
+                let mut found: Vec<(Owner, &str)> = Vec::new();
+                for (owner, called, types) in &file.hints.type_adapters {
+                    if context.resolves_to(module, called, &TYPE_ADAPTERS) {
+                        found.extend(types.iter().map(|name| (*owner, name.as_str())));
+                    }
                 }
-            }
-            for (index, types) in &file.references.field_types {
-                let definition = &file.definitions[*index];
-                let Some(class) = definition.class else {
-                    continue;
-                };
-                let class = &file.definitions[class.get()];
-                let validated = (!definition.name.starts_with('_')
-                    && context.is_field(definition, module)
-                    && is_model(context, module, &class.qualified_name))
-                    || context.is_decorated(class, module, &PYDANTIC_DATACLASS);
-                if validated {
-                    reads
-                        .entry(module)
-                        .or_default()
-                        .extend(types.iter().map(|name| (definition.owner, name.as_str())));
+                for (index, types) in &file.references.field_types {
+                    let definition = &file.definitions[*index];
+                    let Some(class) = definition.class else {
+                        continue;
+                    };
+                    let class = &file.definitions[class.get()];
+                    let validated = (!definition.name.starts_with('_')
+                        && context.is_field(definition, module)
+                        && is_model(context, module, &class.qualified_name))
+                        || context.is_decorated(class, module, &PYDANTIC_DATACLASS);
+                    if validated {
+                        found.extend(types.iter().map(|name| (definition.owner, name.as_str())));
+                    }
                 }
+                found
+            })
+            .collect();
+        for (module, found) in found.into_iter().enumerate() {
+            if !found.is_empty() {
+                reads.entry(module).or_default().extend(found);
             }
         }
     }
