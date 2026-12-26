@@ -1,4 +1,5 @@
-//! The wall time of each phase of the check, which the hidden `--timings` option prints.
+//! The wall time of each phase of the check, which the hidden `--timings` option prints. Users share it
+//! in issues, so it never names their files, code or packages.
 
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -9,6 +10,8 @@ pub(crate) struct Timings {
     start: Option<Instant>,
     /// Each phase that ended, with its wall time.
     phases: Vec<(&'static str, Duration)>,
+    /// What the time depends on, such as the number of files.
+    notes: Vec<String>,
 }
 
 impl Timings {
@@ -17,6 +20,7 @@ impl Timings {
         Self {
             start: enabled.then(Instant::now),
             phases: Vec::new(),
+            notes: Vec::new(),
         }
     }
 
@@ -29,7 +33,13 @@ impl Timings {
         }
     }
 
-    /// Print the wall time of each phase, and their total, in milliseconds, if they were measured.
+    /// Add to what is printed above the phases.
+    pub(crate) fn note(&mut self, note: impl Into<String>) {
+        self.notes.push(note.into());
+    }
+
+    /// Print the notes, and the wall time of each phase and their total, in milliseconds, if they were
+    /// measured.
     pub(crate) fn print(&self) {
         if self.start.is_none() {
             return;
@@ -41,6 +51,7 @@ impl Timings {
             .max()
             .unwrap_or(0);
         let mut stderr = std::io::stderr().lock();
+        let _ = writeln!(stderr, "{}", self.notes.join(", "));
         for (phase, time) in &self.phases {
             let _ = writeln!(stderr, "{phase:<width$} {:>10.1} ms", milliseconds(*time));
         }

@@ -108,10 +108,30 @@ def test_edit_with_same_facts(tmp_path: Path) -> None:
         expected = run(cwd=tmp_path)
         hit = run(cwd=tmp_path, cache=True, timings=True)
         assert "cached findings" in hit.stderr
-        assert hit.stdout == expected.stdout
         assert run(cwd=tmp_path, cache=True) == expected
         # The JSON format has the ends of the findings too.
         assert run(cwd=tmp_path, cache=True, output_format="json") == run(cwd=tmp_path, output_format="json")
+
+
+def test_timings_notes(tmp_path: Path) -> None:
+    """The timings tell how much of the cache a check can reuse, without naming any file."""
+    source = tmp_path / "example.py"
+    source.write_text("def unused(): pass\n")
+
+    def notes() -> str:
+        return (
+            run(cwd=tmp_path, cache=True, timings=True)
+            .stderr.splitlines()[0]
+            .split("files: ")[1]
+            .split(", findings")[0]
+        )
+
+    assert notes() == "1, no earlier check to reuse"
+    assert notes() == "1, changed: 0"
+    source.write_text("def other(): pass\n")
+    assert notes() == "1, changed: 1"
+    (tmp_path / "added.py").touch()
+    assert notes() == "2, files added or removed"
 
 
 def test_edits_with_same_facts(tmp_path: Path) -> None:
@@ -127,7 +147,7 @@ def test_edits_with_same_facts(tmp_path: Path) -> None:
     assert "module_2.py:4:5: unused-function 'unused'" in expected.stdout
     hit = run(cwd=tmp_path, cache=True, timings=True)
     assert "cached findings" in hit.stderr
-    assert hit.stdout == expected.stdout
+    assert run(cwd=tmp_path, cache=True) == expected
 
     sources[0].write_text("# comment\n" + sources[0].read_text())
     sources[1].write_text(sources[1].read_text().replace("\nused()", "\nunused()"))
@@ -148,7 +168,7 @@ def test_moved_definitions_keep_uses(tmp_path: Path) -> None:
     assert expected.stdout == ""
     hit = run(cwd=tmp_path, cache=True, timings=True)
     assert "cached uses" in hit.stderr
-    assert hit.stdout == expected.stdout
+    assert run(cwd=tmp_path, cache=True) == expected
 
 
 def test_moved_definition_with_ignore(tmp_path: Path) -> None:
@@ -191,7 +211,6 @@ def test_changed_caller(tmp_path: Path) -> None:
     assert "unused-function 'one'" in expected.stdout
     hit = run(cwd=tmp_path, cache=True, timings=True)
     assert "cached uses" in hit.stderr
-    assert hit.stdout == expected.stdout
     assert run(cwd=tmp_path, cache=True) == expected
 
     caller.write_text("def broken(\n")
@@ -218,7 +237,7 @@ def test_cached_uses(tmp_path: Path, jobs: int) -> None:
     assert "unused-function 'one'" not in expected.stdout
     hit = run(cwd=tmp_path, cache=True, timings=True)
     assert "cached uses" in hit.stderr
-    assert hit.stdout == expected.stdout
+    assert run(cwd=tmp_path, cache=True) == expected
 
     bridge.write_text("from library import two as target\n")
     expected = run(cwd=tmp_path)
@@ -253,7 +272,7 @@ def test_damaged_uses(tmp_path: Path) -> None:
     caller.write_text("import library\nlibrary.two()\n")
     hit = run(cwd=tmp_path, cache=True, timings=True)
     assert "cached uses" in hit.stderr
-    assert hit.stdout == run(cwd=tmp_path).stdout
+    assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
 
 
 def test_changed_framework_files(tmp_path: Path) -> None:
@@ -313,8 +332,8 @@ def test_reuse_findings(tmp_path: Path) -> None:
     hit = run(cwd=tmp_path, cache=True, timings=True, exit_zero=True)
     assert "cached findings" in hit.stderr
     assert "parse and walk" not in hit.stderr
-    assert hit.stdout == expected.stdout
     assert hit.exit_code == 0
+    assert run(cwd=tmp_path, cache=True, exit_zero=True).stdout == expected.stdout
     assert run(cwd=tmp_path, cache=True, output_format="github") == run(cwd=tmp_path, output_format="github")
     assert run(cwd=tmp_path, cache=True, output_format="json") == run(cwd=tmp_path, output_format="json")
 
@@ -376,7 +395,7 @@ def test_unselected_package_marker(tmp_path: Path) -> None:
     assert run(*paths, cwd=tmp_path, cache=True) == expected
 
 
-def test_retargeted_link(tmp_path: Path) -> None:
+def test_changed_link_target(tmp_path: Path) -> None:
     """Two identical modules share uses with a link only while it points to them."""
     for name in ("first.py", "second.py"):
         (tmp_path / name).write_text("def run(): pass\n")

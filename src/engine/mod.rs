@@ -89,8 +89,12 @@ pub(crate) fn find_unused(
     exits: bool,
 ) -> Vec<Finding> {
     // Write the cache while the check continues, but finish every write before returning.
-    let (findings, phase) = rayon::scope(|writes| check(options, paths, timings, exits, writes));
-    timings.end(phase);
+    let (findings, background) =
+        rayon::scope(|writes| check(options, paths, timings, exits, writes));
+    // The writes overlap the other phases. Only the wait at the end adds to the total.
+    if background {
+        timings.end("wait for cache writes");
+    }
     findings
 }
 
@@ -100,7 +104,7 @@ fn check(
     timings: &mut Timings,
     exits: bool,
     writes: &rayon::Scope<'_>,
-) -> (Vec<Finding>, &'static str) {
+) -> (Vec<Finding>, bool) {
     let enabled: FxHashSet<Framework> = Framework::ALL
         .iter()
         .copied()
@@ -119,6 +123,9 @@ fn check(
         })
         .unzip();
     timings.end("discovery");
+    timings.note(concat!("unref ", env!("CARGO_PKG_VERSION")));
+    timings.note(format!("threads: {}", rayon::current_num_threads()));
+    timings.note(format!("files: {}", discovered.len()));
     // Only a directory can have a namespace package under it. A hook of prek or pre-commit gives every
     // file of the project, and checking each directory against each of them takes quadratic time.
     let roots: Vec<PathBuf> = paths
@@ -131,24 +138,32 @@ fn check(
         .as_ref()
         .filter(|_| discovery.errors.is_empty())
         .and_then(|cache| cached::entry(cache, options));
+    if cache.is_none() {
+        timings.note("no cache");
+    }
     let mut keys = Vec::new();
     if let (Some(opened), Some(entry)) = (&cache, &entry)
-        && let Some(findings) =
-            cached::read(entry, opened, &roots, &discovered, &all_sources, &mut keys)
+        && let Some(findings) = cached::read(
+            entry,
+            opened,
+            &roots,
+            &discovered,
+            &all_sources,
+            &mut keys,
+            timings,
+        )
     {
         if let Some(cache) = cache {
             cache.save();
         }
-        return (findings, "cached findings");
+        timings.end("cached findings");
+        return (findings, false);
     }
     let mut syntax_errors: FxHashMap<Arc<Path>, Finding> = FxHashMap::default();
     let mut files = Vec::new();
     let mut facts = Vec::new();
     let mut sources = Vec::new();
     let results = analyze_files(&discovered, cache.as_ref(), &mut keys);
-    if let Some(cache) = cache {
-        schedule(writes, move || cache.save());
-    }
     for ((path, source), result) in discovered.iter().zip(all_sources).zip(results) {
         match result {
             Ok(file_facts) => {
@@ -162,6 +177,13 @@ fn check(
         }
     }
     timings.end("parse and walk");
+    let background = cache.is_some() && rayon::current_num_threads() > 1;
+    if let Some(cache) = cache {
+        schedule(writes, move || cache.save());
+        if !background {
+            timings.end("write sources to the cache");
+        }
+    }
 
     // Naming a module reads the directories above it, which takes most of the time of this phase.
     let directories = Directories::default();
@@ -386,6 +408,7 @@ fn check(
             (&left.path, left.line, left.column).cmp(&(&right.path, right.line, right.column))
         });
     }
+    timings.end("findings");
     if let Some(entry) = entry
         && !syntax_errors
             .values()
@@ -396,6 +419,7 @@ fn check(
             external.include(previous);
         }
         cached::write(&entry, keys, &discovered, &project, external, &findings);
+        timings.end("write findings to the cache");
     }
 
     release(graph, exits);
@@ -405,7 +429,7 @@ fn check(
     release(hierarchy, exits);
     release(project, exits);
 
-    (findings, "findings")
+    (findings, background)
 }
 
 /// Drop a part of the check, unless the process exits after it. The system then frees its memory at

@@ -18,6 +18,7 @@ use crate::models::{Finding, Rule};
 use crate::modules::{Directories, ModuleName, module_name, resolve};
 use crate::references::{FileReads, Owner};
 use crate::resolver::Resolver;
+use crate::timings::Timings;
 
 use super::{Project, Uses, search_path};
 
@@ -125,16 +126,24 @@ pub(super) fn read(
     files: &[Arc<Path>],
     sources: &[PathBuf],
     keys: &mut Vec<u64>,
+    timings: &mut Timings,
 ) -> Option<Vec<Finding>> {
-    let bytes = entry.read_bytes()?;
+    let Some(bytes) = entry.read_bytes() else {
+        timings.note("no earlier check to reuse");
+        return None;
+    };
     let (previous, rest) = postcard::take_from_bytes::<Vec<u64>>(&bytes).ok()?;
     if previous.len() != files.len() {
+        timings.note("files added or removed");
         return None;
     }
     *keys = files
         .par_iter()
         .map(|path| Some(cache.source_key(path, &std::fs::read(path).ok()?)))
         .collect::<Option<_>>()?;
+
+    let changed = previous.iter().zip(&*keys).filter(|(old, new)| old != new);
+    timings.note(format!("changed: {}", changed.count()));
 
     // The first edit that changes the facts of its file stops the rest. The facts that were found
     // by then are in the cache for the full check.
