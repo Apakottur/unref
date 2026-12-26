@@ -74,6 +74,25 @@ def test_reuse_and_repair(tmp_path: Path) -> None:
     assert entry.read_bytes() == data
 
 
+def test_many_sources(tmp_path: Path) -> None:
+    """Sources share the files of the cache, and an edit keeps the entries of the others."""
+    for index in range(300):
+        (tmp_path / f"module_{index}.py").write_text(f"def function_{index}(): pass\n")
+    assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
+    (findings,) = (tmp_path / ".unref_cache").rglob("findings")
+    before = {path: path.read_bytes() for path in findings.parent.glob("sources-*")}
+    assert len(before) <= 64
+
+    edited = tmp_path / "module_7.py"
+    edited.write_text("def changed(): pass\n")
+    assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
+    assert sum(path.read_bytes() != data for path, data in before.items()) == 1
+
+    edited.write_text("def function_7(): pass\n")
+    assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
+    assert {path: path.read_bytes() for path in before} == before
+
+
 def test_edit_with_same_facts(tmp_path: Path) -> None:
     """Reuse the analysis through a local rename and comments that move definitions."""
     source = tmp_path / "example.py"

@@ -108,9 +108,12 @@ pub(crate) fn find_unused(
         .filter(|_| discovery.errors.is_empty())
         .and_then(|cache| cached::entry(cache, options));
     let mut keys = Vec::new();
-    if let (Some(cache), Some(entry)) = (&cache, &entry)
-        && let Some(findings) = cached::read(entry, cache, &roots, &discovered, &mut keys)
+    if let (Some(opened), Some(entry)) = (&cache, &entry)
+        && let Some(findings) = cached::read(entry, opened, &roots, &discovered, &mut keys)
     {
+        if let Some(cache) = cache {
+            cache.save();
+        }
         timings.end("cached findings");
         return findings;
     }
@@ -131,6 +134,9 @@ pub(crate) fn find_unused(
                 syntax_errors.insert(path.clone(), finding);
             }
         }
+    }
+    if let Some(cache) = cache {
+        cache.save();
     }
     timings.end("parse and walk");
 

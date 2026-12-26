@@ -11,7 +11,7 @@ use ruff_text_size::Ranged;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
-use crate::cache::{Cache, Entry};
+use crate::cache::Cache;
 use crate::definitions::{Definition, Kind};
 use crate::ignores::{IgnoreComment, find_ignore_comments};
 use crate::models::{Finding, Rule};
@@ -75,7 +75,7 @@ pub(crate) fn analyze_files(
         .par_iter()
         .zip(keys.par_iter_mut())
         .map(|(path, key)| {
-            if hashed && let Some(facts) = cache.entry(path, *key).read() {
+            if hashed && let Some(facts) = cache.facts(path, *key) {
                 return Ok(facts);
             }
             analyze_file(path, Some((cache, key)))
@@ -97,11 +97,11 @@ pub(crate) fn analyze_file(
         code: Rule::IoError,
         ..syntax_error(1, 1, error.to_string())
     })?;
-    let entry = cache.map(|(cache, key)| {
+    let cache = cache.map(|(cache, key)| {
         *key = cache.source_key(path, &bytes);
-        cache.entry(path, *key)
+        (cache, *key)
     });
-    if let Some(facts) = entry.as_ref().and_then(Entry::read) {
+    if let Some(facts) = cache.and_then(|(cache, key)| cache.facts(path, key)) {
         return Ok(facts);
     }
 
@@ -121,7 +121,7 @@ pub(crate) fn analyze_file(
     let (reveal_comments, reveal_findings) =
         find_reveal_comments(&text, parsed.tokens(), &positions, path);
     let lazy = Arc::new(lazy_imports(&parsed, &positions, &definitions, &references));
-    let interface = entry.as_ref().and_then(|_| {
+    let interface = cache.and_then(|_| {
         let bytes = postcard::to_allocvec(&(&definitions, &references, &lazy)).ok()?;
         Some(twox_hash::XxHash3_64::oneshot(&bytes))
     });
@@ -138,8 +138,8 @@ pub(crate) fn analyze_file(
         lazy,
         is_script: is_script(parsed.syntax()),
     };
-    if let Some(entry) = entry {
-        entry.write(&facts);
+    if let Some((cache, key)) = cache {
+        cache.keep(path, key, &facts);
     }
     Ok(facts)
 }
