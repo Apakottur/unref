@@ -179,6 +179,7 @@ fn check(
     timings.end("parse and walk");
     let background = cache.is_some() && rayon::current_num_threads() > 1;
     let externals = cache.as_ref().map(|cache| cache.externals.clone());
+    let contents = cache.as_ref().map(|cache| cache.contents.clone());
     if let Some(cache) = cache {
         schedule(writes, move || cache.save());
         if !background {
@@ -322,7 +323,14 @@ fn check(
             .iter()
             .zip(&keys)
             .filter_map(|(path, &key)| (!syntax_errors.contains_key(path)).then_some(key));
-        cached::CachedUses::new(entry, &project, &siblings, &framework_reads, sources)
+        cached::CachedUses::new(
+            entry,
+            &project,
+            &siblings,
+            &framework_reads,
+            sources,
+            contents?,
+        )
     });
     let (uses, reused) = find_uses(
         &project,

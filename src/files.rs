@@ -11,6 +11,7 @@ use ruff_python_parser::Parsed;
 use ruff_text_size::Ranged;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
+use twox_hash::XxHash3_64;
 
 use crate::cache::Cache;
 use crate::definitions::{Definition, Kind};
@@ -94,17 +95,29 @@ pub(crate) fn analyze_file(
     };
     // A file that cannot be read, such as a given path that does not exist, has its own code,
     // `io-error`. A file that is read but cannot be decoded is a syntax error, as in Python.
-    let bytes = std::fs::read(path).map_err(|error| Finding {
+    let io_error = |error: std::io::Error| Finding {
         code: Rule::IoError,
         ..syntax_error(1, 1, error.to_string())
-    })?;
-    let cache = cache.map(|(cache, key)| {
-        *key = cache.source_key(path, &bytes);
-        (cache, *key)
-    });
-    if let Some(facts) = cache.and_then(|(cache, key)| cache.facts(path, key)) {
-        return Ok(facts);
-    }
+    };
+    let (bytes, cache) = match cache {
+        None => (std::fs::read(path).map_err(io_error)?, None),
+        Some((cache, key)) => {
+            let (contents, bytes) = cache.contents.hash(path).map_err(io_error)?;
+            *key = cache.source_key(path, contents);
+            if let Some(facts) = cache.facts(path, *key) {
+                return Ok(facts);
+            }
+            // The facts were not kept. The file can have changed since, so its key is that of what is read.
+            let bytes = if let Some(bytes) = bytes {
+                bytes
+            } else {
+                let bytes = std::fs::read(path).map_err(io_error)?;
+                *key = cache.source_key(path, XxHash3_64::oneshot(&bytes));
+                bytes
+            };
+            (bytes, Some((cache, *key)))
+        }
+    };
 
     let text = decode_source(&bytes)
         .map_err(|error| syntax_error(error.line, error.column, error.message))?;
@@ -158,7 +171,7 @@ fn interface(
         definition.line = line;
         definition.column = column;
     }
-    Some(twox_hash::XxHash3_64::oneshot(&bytes.ok()?))
+    Some(XxHash3_64::oneshot(&bytes.ok()?))
 }
 
 /// What a module outside the project defines and imports, which its symbols are made of.

@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use twox_hash::XxHash3_64;
 
-use crate::cache::Table;
+use crate::cache::{Contents, Table};
 use crate::files::analyze_symbols;
 use crate::modules::{ModuleName, resolve};
 use crate::symbols::ModuleSymbols;
@@ -262,16 +262,14 @@ impl ExternalInputs {
         self.sources.dedup();
     }
 
-    pub(crate) fn unchanged(&self) -> bool {
+    pub(crate) fn unchanged(&self, contents: &Contents) -> bool {
         self.directories
             .par_iter()
             .all(|(path, hash)| listing_hash(&read_listing(path)) == *hash)
-            && self.sources.par_iter().all(|(path, hash)| {
-                std::fs::read(path)
-                    .ok()
-                    .map(|bytes| XxHash3_64::oneshot(&bytes))
-                    == *hash
-            })
+            && self
+                .sources
+                .par_iter()
+                .all(|(path, hash)| contents.hash(path).ok().map(|(hash, _)| hash) == *hash)
     }
 }
 

@@ -63,7 +63,9 @@ def test_reuse_and_repair(tmp_path: Path) -> None:
     assert not cache.exists()
     assert run(cwd=tmp_path, cache=True) == expected
     (findings,) = cache.rglob("findings")
-    (entry,) = (path for path in findings.parent.iterdir() if path.name not in {".gitignore", "findings", "uses"})
+    (entry,) = (
+        path for path in findings.parent.iterdir() if path.name not in {".gitignore", "contents", "findings", "uses"}
+    )
     findings.unlink()
     os.utime(entry, (1, 1))
     stamp = entry.stat().st_mtime_ns
@@ -427,3 +429,17 @@ def test_cached_external_module(tmp_path: Path) -> None:
     main = tmp_path / "main.py"
     main.write_text(main.read_text() + "\n\ndef added():\n    pass\n")
     assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not give the time of the last change of a file")
+def test_changes_seen_without_reading(tmp_path: Path) -> None:
+    """Files that look the same are not read again, but every change to them is seen."""
+    source = tmp_path / "example.py"
+    source.write_text("def one(): pass\n")
+    assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
+    assert list((tmp_path / ".unref_cache").rglob("contents"))
+
+    stat = source.stat()
+    source.write_text("def six(): pass\n")
+    os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert "'six'" in run(cwd=tmp_path, cache=True).stdout
