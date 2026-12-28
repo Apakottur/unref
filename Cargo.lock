@@ -338,9 +338,9 @@ dependencies = [
 
 [[package]]
 name = "fancy-regex"
-version = "0.21.0"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4c0c707940e9d2a4b631e00c38ca68e562893adadfb411ec81e4dad22e052f2"
+checksum = "1996b6de38a7c9efb92dddfc0f5da1a909aa1bee8a91641da1372caa861157b7"
 dependencies = [
  "bit-set",
  "regex-automata",
@@ -874,8 +874,8 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "ruff_cache"
-version = "0.0.24"
-source = "git+https://github.com/astral-sh/ruff?tag=0.17.7#68ee7e86ace3143d849d0b76b1e62da668a8dc91"
+version = "0.0.25"
+source = "git+https://github.com/astral-sh/ruff?tag=0.17.8#9c57bfb5156c57d704518ceee4fbbc39545a5ace"
 dependencies = [
  "char_str",
  "filetime",
@@ -888,8 +888,8 @@ dependencies = [
 
 [[package]]
 name = "ruff_python_ast"
-version = "0.0.24"
-source = "git+https://github.com/astral-sh/ruff?tag=0.17.7#68ee7e86ace3143d849d0b76b1e62da668a8dc91"
+version = "0.0.25"
+source = "git+https://github.com/astral-sh/ruff?tag=0.17.8#9c57bfb5156c57d704518ceee4fbbc39545a5ace"
 dependencies = [
  "aho-corasick",
  "arrayvec",
@@ -911,8 +911,8 @@ dependencies = [
 
 [[package]]
 name = "ruff_python_parser"
-version = "0.0.24"
-source = "git+https://github.com/astral-sh/ruff?tag=0.17.7#68ee7e86ace3143d849d0b76b1e62da668a8dc91"
+version = "0.0.25"
+source = "git+https://github.com/astral-sh/ruff?tag=0.17.8#9c57bfb5156c57d704518ceee4fbbc39545a5ace"
 dependencies = [
  "bitflags 2.13.2",
  "bstr",
@@ -933,8 +933,8 @@ dependencies = [
 
 [[package]]
 name = "ruff_python_stdlib"
-version = "0.0.24"
-source = "git+https://github.com/astral-sh/ruff?tag=0.17.7#68ee7e86ace3143d849d0b76b1e62da668a8dc91"
+version = "0.0.25"
+source = "git+https://github.com/astral-sh/ruff?tag=0.17.8#9c57bfb5156c57d704518ceee4fbbc39545a5ace"
 dependencies = [
  "bitflags 2.13.2",
  "unicode-ident",
@@ -942,8 +942,8 @@ dependencies = [
 
 [[package]]
 name = "ruff_python_trivia"
-version = "0.0.24"
-source = "git+https://github.com/astral-sh/ruff?tag=0.17.7#68ee7e86ace3143d849d0b76b1e62da668a8dc91"
+version = "0.0.25"
+source = "git+https://github.com/astral-sh/ruff?tag=0.17.8#9c57bfb5156c57d704518ceee4fbbc39545a5ace"
 dependencies = [
  "bstr",
  "itertools",
@@ -957,8 +957,8 @@ dependencies = [
 
 [[package]]
 name = "ruff_source_file"
-version = "0.0.24"
-source = "git+https://github.com/astral-sh/ruff?tag=0.17.7#68ee7e86ace3143d849d0b76b1e62da668a8dc91"
+version = "0.0.25"
+source = "git+https://github.com/astral-sh/ruff?tag=0.17.8#9c57bfb5156c57d704518ceee4fbbc39545a5ace"
 dependencies = [
  "memchr",
  "ruff_text_size",
@@ -966,8 +966,8 @@ dependencies = [
 
 [[package]]
 name = "ruff_text_size"
-version = "0.0.24"
-source = "git+https://github.com/astral-sh/ruff?tag=0.17.7#68ee7e86ace3143d849d0b76b1e62da668a8dc91"
+version = "0.0.25"
+source = "git+https://github.com/astral-sh/ruff?tag=0.17.8#9c57bfb5156c57d704518ceee4fbbc39545a5ace"
 dependencies = [
  "get-size2",
  "serde",
@@ -975,8 +975,8 @@ dependencies = [
 
 [[package]]
 name = "ruff_unicode_names2"
-version = "0.0.24"
-source = "git+https://github.com/astral-sh/ruff?tag=0.17.7#68ee7e86ace3143d849d0b76b1e62da668a8dc91"
+version = "0.0.25"
+source = "git+https://github.com/astral-sh/ruff?tag=0.17.8#9c57bfb5156c57d704518ceee4fbbc39545a5ace"
 dependencies = [
  "phf",
  "ruff_unicode_names2_generator",
@@ -984,8 +984,8 @@ dependencies = [
 
 [[package]]
 name = "ruff_unicode_names2_generator"
-version = "0.0.24"
-source = "git+https://github.com/astral-sh/ruff?tag=0.17.7#68ee7e86ace3143d849d0b76b1e62da668a8dc91"
+version = "0.0.25"
+source = "git+https://github.com/astral-sh/ruff?tag=0.17.8#9c57bfb5156c57d704518ceee4fbbc39545a5ace"
 dependencies = [
  "phf_codegen",
  "rand",
