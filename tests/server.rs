@@ -231,7 +231,7 @@ fn save_changes_other_files() {
 
 #[test]
 fn watched_files() {
-    let project = project(&[("main.py", "print(1)\n")]);
+    let project = project(&[("main.py", "def unused():\n    pass\n")]);
     let mut editor = Editor::start(json!({
         "capabilities": {"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}},
         "workspaceFolders": [folder(project.path())],
@@ -243,6 +243,11 @@ fn watched_files() {
     assert_eq!(
         request.params["registrations"][0]["registerOptions"]["watchers"][0]["globPattern"],
         "**/*.py"
+    );
+    // The first check is over before the new file is written, or it could find the file too.
+    assert_eq!(
+        editor.published_messages(),
+        (project.path().join("main.py"), unused("unused"))
     );
 
     let new = project.path().join("new.py");
