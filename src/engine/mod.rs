@@ -111,7 +111,8 @@ fn check(
         .filter(|framework| options.frameworks.get(framework).copied().unwrap_or(true))
         .collect();
 
-    let discovery = discover(paths, options);
+    let cache = options.cache_dir.as_deref().and_then(Cache::open);
+    let discovery = discover(paths, options, cache.as_ref());
     // Walking a directory already followed its links. Only files given directly may still
     // need resolving, which a pre-commit hook can give by the thousands.
     let (discovered, all_sources): (Vec<Arc<Path>>, Vec<PathBuf>) = discovery
@@ -133,7 +134,6 @@ fn check(
         .filter(|root| root.is_dir())
         .map(|path| resolve(path))
         .collect();
-    let cache = options.cache_dir.as_deref().and_then(Cache::open);
     let entry = cache
         .as_ref()
         .filter(|_| discovery.errors.is_empty())

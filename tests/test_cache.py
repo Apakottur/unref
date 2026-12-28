@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._cli._files import write_config
+from tests._cli._files import CASES_DIR, write_config
 from tests._unref import run
 
 
@@ -63,9 +63,7 @@ def test_reuse_and_repair(tmp_path: Path) -> None:
     assert not cache.exists()
     assert run(cwd=tmp_path, cache=True) == expected
     (findings,) = cache.rglob("findings")
-    (entry,) = (
-        path for path in findings.parent.iterdir() if path.name not in {".gitignore", "contents", "findings", "uses"}
-    )
+    (entry,) = cache.rglob("sources-*")
     findings.unlink()
     os.utime(entry, (1, 1))
     stamp = entry.stat().st_mtime_ns
@@ -422,7 +420,7 @@ def test_changed_link_target(tmp_path: Path) -> None:
 
 def test_cached_external_module(tmp_path: Path) -> None:
     """An edit uses the symbols of the modules outside the project that the check before it read."""
-    shutil.copytree(Path(__file__).parent / "cases" / "external_base_class", tmp_path, dirs_exist_ok=True)
+    shutil.copytree(CASES_DIR / "external_base_class", tmp_path, dirs_exist_ok=True)
     assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
     assert list((tmp_path / ".unref_cache").rglob("externals"))
 
@@ -436,10 +434,50 @@ def test_changes_seen_without_reading(tmp_path: Path) -> None:
     """Files that look the same are not read again, but every change to them is seen."""
     source = tmp_path / "example.py"
     source.write_text("def one(): pass\n")
-    assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
+    # A stamp is kept only if the file changed before the cached check, so the other check comes first.
+    expected = run(cwd=tmp_path)
+    assert run(cwd=tmp_path, cache=True) == expected
     assert list((tmp_path / ".unref_cache").rglob("contents"))
 
     stat = source.stat()
     source.write_text("def six(): pass\n")
     os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
     assert "'six'" in run(cwd=tmp_path, cache=True).stdout
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not give the time of the last change of a directory")
+def test_changed_directories(tmp_path: Path) -> None:
+    """Directories that look the same are not listed again, but every change to what they select is seen."""
+    shutil.copytree(CASES_DIR / "gitignore", tmp_path, dirs_exist_ok=True)
+    (tmp_path / ".git").mkdir()
+    package = tmp_path / "package"
+    (package / "nested").mkdir(parents=True)
+    module = package / "nested" / "module.py"
+    shutil.copy(CASES_DIR / "function" / "main.py", module)
+
+    def is_checked(exclude: list[str] | None = None) -> bool:
+        expected = run(cwd=tmp_path, exclude=exclude)
+        assert run(cwd=tmp_path, exclude=exclude, cache=True) == expected
+        # The second check uses the listings that the first one kept.
+        assert run(cwd=tmp_path, exclude=exclude, cache=True) == expected
+        return "module.py" in expected.stdout
+
+    assert is_checked()
+    assert list((tmp_path / ".unref_cache").rglob("listings"))
+
+    # An ignore file changes what is selected in the directories below it, which do not change.
+    ignore = package / ".gitignore"
+    ignore.write_text("module.py\n")
+    assert not is_checked()
+    ignore.unlink()
+    assert is_checked()
+
+    assert not is_checked(["package/nested/module.py"])
+    assert is_checked()
+
+    module.rename(package / "nested" / "module.txt")
+    assert not is_checked()
+    (package / "nested" / "module.txt").rename(module)
+    assert is_checked()
+    shutil.rmtree(package)
+    assert not is_checked()
