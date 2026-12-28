@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use twox_hash::XxHash3_64;
 
-use crate::cache::{Cache, Entry, schedule};
+use crate::cache::{Cache, Contents, Entry, schedule};
 use crate::config::Config;
 use crate::external::ExternalInputs;
 use crate::files::{FileFacts, analyze_file};
@@ -139,7 +139,7 @@ pub(super) fn read(
     }
     *keys = files
         .par_iter()
-        .map(|path| Some(cache.source_key(path, &std::fs::read(path).ok()?)))
+        .map(|path| Some(cache.source_key(path, cache.contents.hash(path).ok()?.0)))
         .collect::<Option<_>>()?;
 
     let changed = previous.iter().zip(&*keys).filter(|(old, new)| old != new);
@@ -168,7 +168,7 @@ pub(super) fn read(
         return None;
     }
     let (external, rest) = postcard::take_from_bytes::<ExternalInputs>(rest).ok()?;
-    if !external.unchanged() {
+    if !external.unchanged(&cache.contents) {
         return None;
     }
     let mut findings: Vec<Finding> = postcard::from_bytes(rest).ok()?;
@@ -199,6 +199,7 @@ pub(super) fn read(
 pub(super) struct CachedUses {
     entry: Entry,
     keys: Vec<u64>,
+    contents: Arc<Contents>,
 }
 
 type Owners = Vec<(Owner, Uses)>;
@@ -210,6 +211,7 @@ impl CachedUses {
         siblings: &FxHashSet<usize>,
         framework: &TypedDictReads,
         sources: impl Iterator<Item = u64>,
+        contents: Arc<Contents>,
     ) -> Option<Self> {
         let mut hash = XxHash3_64::new();
         project.files.hash(&mut hash);
@@ -229,6 +231,7 @@ impl CachedUses {
         Some(Self {
             entry: entry.uses(hash.finish()),
             keys,
+            contents,
         })
     }
 
@@ -281,7 +284,10 @@ impl CachedUses {
     fn records<'a>(&self, bytes: &'a [u8]) -> Option<(ExternalInputs, Vec<Option<&'a [u8]>>)> {
         let ((external, keys, sizes), mut data) =
             postcard::take_from_bytes::<(ExternalInputs, Vec<u64>, Vec<usize>)>(bytes).ok()?;
-        if keys.len() != self.keys.len() || sizes.len() != keys.len() || !external.unchanged() {
+        if keys.len() != self.keys.len()
+            || sizes.len() != keys.len()
+            || !external.unchanged(&self.contents)
+        {
             return None;
         }
         let mut saved = Vec::with_capacity(keys.len());

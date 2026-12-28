@@ -102,6 +102,7 @@ mypy
 mysite
 nitpicky
 noqa
+nsec
 openlibrary
 orelse
 pathlib

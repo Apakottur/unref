@@ -3,11 +3,12 @@
 //! findings of the last check.
 
 use std::fs;
-use std::hash::Hasher;
+use std::hash::{Hash, Hasher};
 use std::io::{self, BufWriter, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use rustc_hash::FxHashMap;
 use serde::Serialize;
@@ -42,6 +43,7 @@ pub(crate) struct Cache {
     shards: Vec<Table>,
     /// The symbols of the modules outside the project, which seldom change and share one file.
     pub(crate) externals: Arc<Table>,
+    pub(crate) contents: Arc<Contents>,
 }
 
 impl Cache {
@@ -68,11 +70,16 @@ impl Cache {
             .map(|index| Table::new(directory.join(format!("sources-{index:02x}")), build))
             .collect();
         let externals = Arc::new(Table::new(directory.join("externals"), build));
+        let contents = Arc::new(Contents {
+            table: Table::new(directory.join("contents"), build),
+            opened: SystemTime::now(),
+        });
         Some(Self {
             directory,
             build,
             shards,
             externals,
+            contents,
         })
     }
 
@@ -85,10 +92,9 @@ impl Cache {
         }
     }
 
-    /// Even an edit that preserves both length and modification time can change a finding.
-    pub(crate) fn source_key(&self, path: &Path, source: &[u8]) -> u64 {
-        let name = XxHash3_64::oneshot(path.as_os_str().as_encoded_bytes());
-        XxHash3_64::oneshot_with_seed(self.build ^ name, source)
+    /// The key of a source, by the hash of its contents.
+    pub(crate) fn source_key(&self, path: &Path, contents: u64) -> u64 {
+        XxHash3_64::oneshot_with_seed(self.build ^ path_hash(path), &contents.to_le_bytes())
     }
 
     /// The facts of a source, encoded, if they were kept with this key.
@@ -115,13 +121,73 @@ impl Cache {
         for shard in &self.shards {
             shard.save();
         }
+        self.contents.table.save();
     }
 
     /// The shard of a source, and its name in it.
     fn shard_of(&self, path: &Path) -> (&Table, u64) {
-        let name = XxHash3_64::oneshot(path.as_os_str().as_encoded_bytes());
+        let name = path_hash(path);
         let index = usize::try_from(name % SHARDS as u64).unwrap_or(0);
         (&self.shards[index], name)
+    }
+}
+
+fn path_hash(path: &Path) -> u64 {
+    XxHash3_64::oneshot(path.as_os_str().as_encoded_bytes())
+}
+
+/// How long ago a file must have changed for its stamp to be kept. Another change in the same tick of the
+/// clock of the file system would leave the stamp as it is, the problem that git calls "racy".
+const SETTLED: Duration = Duration::from_secs(2);
+
+/// The hash of the contents of each file that a check read, by a stamp of the file, so that a file with the
+/// same stamp is not read again.
+pub(crate) struct Contents {
+    table: Table,
+    opened: SystemTime,
+}
+
+impl Contents {
+    /// Get the hash of the contents of a file, with the contents if they had to be read.
+    pub(crate) fn hash(&self, path: &Path) -> io::Result<(u64, Option<Vec<u8>>)> {
+        let name = path_hash(path);
+        // Taken before the read, as a change during the read gives the file another stamp.
+        let stamp = fs::metadata(path)
+            .ok()
+            .and_then(|metadata| self.stamp(&metadata));
+        if let Some((stamp, _)) = stamp
+            && let Some(hash) = self.table.get(name, stamp)
+        {
+            return Ok((hash, None));
+        }
+        let contents = fs::read(path)?;
+        let hash = XxHash3_64::oneshot(&contents);
+        if let Some((stamp, true)) = stamp {
+            self.table.keep(name, stamp, &hash);
+        }
+        Ok((hash, Some(contents)))
+    }
+
+    /// The stamp of a file, and whether it is old enough to be kept. An edit can preserve the size and the
+    /// modification time of a file, but not the time of its last change, which only the system sets.
+    #[cfg(unix)]
+    fn stamp(&self, metadata: &fs::Metadata) -> Option<(u64, bool)> {
+        use std::os::unix::fs::MetadataExt;
+        let changed = Duration::new(
+            metadata.ctime().try_into().ok()?,
+            metadata.ctime_nsec().try_into().ok()?,
+        );
+        let mut hash = XxHash3_64::new();
+        (metadata.dev(), metadata.ino(), metadata.size(), changed).hash(&mut hash);
+        (metadata.mtime(), metadata.mtime_nsec()).hash(&mut hash);
+        let age = self.opened.duration_since(SystemTime::UNIX_EPOCH + changed);
+        Some((hash.finish(), age.is_ok_and(|age| age > SETTLED)))
+    }
+
+    /// Other systems do not give the time of the last change, so every file is read.
+    #[cfg(not(unix))]
+    fn stamp(&self, _: &fs::Metadata) -> Option<(u64, bool)> {
+        None
     }
 }
 
