@@ -26,7 +26,7 @@ import statistics
 import sys
 import tempfile
 import time
-from collections.abc import Generator, Iterable
+from collections.abc import Callable, Generator, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,6 +66,8 @@ _PROJECTS: dict[str, tuple[str, str | None]] = {
 }
 # The project that the binaries are timed on.
 _TIMED_PROJECT = "cpython"
+# The file of that project that is edited before each run after an edit.
+_EDITED_FILE = "Lib/shlex.py"
 
 # The most that HEAD may add to a measure of BASE, as a fraction. A rise above its limit fails, and a drop larger than
 # it is shown as an improvement: a drop from unref doing less of its work changes the findings, which are compared.
@@ -259,15 +261,27 @@ def _timed(command: list[str], cwd: Path) -> float:
     return time.perf_counter() - start
 
 
-def _time(name: str, commands: list[list[str]], cwd: Path) -> _Time:
+@contextlib.contextmanager
+def _edits(file: Path) -> Generator[Callable[[int], object]]:
+    """Get a function that adds a new function to a file for a turn, and restore the file afterwards."""
+    original = file.read_bytes()
+    try:
+        yield lambda turn: file.write_bytes(original + f"\n\ndef added_{turn}():\n    pass\n".encode())
+    finally:
+        file.write_bytes(original)
+
+
+def _time(name: str, commands: list[list[str]], cwd: Path, edit: Callable[[int], object] | None = None) -> _Time:
     """
-    Run the two commands in turns and take the median time of each.
+    Run the two commands in turns and take the median time of each, after an edit in each turn if one is given.
 
     The first turn warms the file system cache and, with --cache-dir, populates each binary's cache.
     The order swaps each turn, as the later run of a turn is otherwise a few percent slower.
     """
     times: list[list[float]] = [[], []]
     for turn in range(_TIME_RUNS + 1):
+        if edit is not None:
+            edit(turn)
         for index in (0, 1) if turn % 2 == 0 else (1, 0):
             times[index].append(_timed(commands[index], cwd))
     base, head = (statistics.median(command_times[1:]) for command_times in times)
@@ -275,20 +289,21 @@ def _time(name: str, commands: list[list[str]], cwd: Path) -> _Time:
 
 
 def _timings(base: Path, head: Path, cwd: Path) -> list[_Time]:
-    """Time each thread count with caching off and with a warm cache for each binary."""
+    """Time each thread count without a cache, and with a warm cache for each binary, unchanged and after an edit."""
     times = []
-    with tempfile.TemporaryDirectory() as temporary:
-        for cached in (False, True):
+    with tempfile.TemporaryDirectory() as temporary, _edits(cwd / _EDITED_FILE) as edit:
+        # The runs after an edit are last, as they leave the file edited.
+        for kind in ("", " (cached)", " (cached, after an edit)"):
             for cores, options in (("single core", ["--jobs", "1"]), ("multi core", [])):
+                name = f"{cores}{kind}"
                 commands = [[str(binary), "check", *options] for binary in (base, head)]
                 for side, command in zip(("base", "head"), commands, strict=True):
-                    if cached:
-                        command.extend(["--cache-dir", str(Path(temporary) / cores / side)])
+                    if kind:
+                        command.extend(["--cache-dir", str(Path(temporary) / name / side)])
                     else:
                         command.append("--no-cache")
-                name = f"{cores} (cached)" if cached else cores
                 start = time.perf_counter()
-                times.append(_time(name, commands, cwd))
+                times.append(_time(name, commands, cwd, edit if "edit" in kind else None))
                 print(f"Timed {name} in {time.perf_counter() - start:.0f}s")
     return times
 
@@ -481,7 +496,7 @@ def _checks(
             (
                 _icon([change], _TIME_LIMIT),
                 name,
-                f"{timed.base:.2f}s → {timed.head:.2f}s, {_percent(change, None, 1)}",
+                f"{timed.base * 1000:,.1f} ms → {timed.head * 1000:,.1f} ms, {_percent(change, None, 1)}",
                 limit,
             )
         )
