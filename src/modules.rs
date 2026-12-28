@@ -2,12 +2,14 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::sync::Memo;
 
 const INIT: &str = "__init__.py";
 
 /// The name that a Python file is imported by.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct ModuleName {
     /// The dotted name, such as `package.module`. The `__init__.py` of a package has the name of the
     /// package.

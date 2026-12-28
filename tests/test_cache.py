@@ -1,6 +1,7 @@
 """Check that cached and uncached checks give the same findings."""
 
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -415,3 +416,14 @@ def test_changed_link_target(tmp_path: Path) -> None:
     second = run(cwd=tmp_path, cache=True)
     assert second.stdout == "first.py:1:5: unused-function 'run'\n"
     assert second == run(cwd=tmp_path)
+
+
+def test_cached_external_module(tmp_path: Path) -> None:
+    """An edit uses the symbols of the modules outside the project that the check before it read."""
+    shutil.copytree(Path(__file__).parent / "cases" / "external_base_class", tmp_path, dirs_exist_ok=True)
+    assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
+    assert list((tmp_path / ".unref_cache").rglob("externals"))
+
+    main = tmp_path / "main.py"
+    main.write_text(main.read_text() + "\n\ndef added():\n    pass\n")
+    assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)

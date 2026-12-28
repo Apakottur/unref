@@ -10,6 +10,7 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use twox_hash::XxHash3_64;
 
+use crate::cache::Table;
 use crate::files::analyze_symbols;
 use crate::modules::{ModuleName, resolve};
 use crate::symbols::ModuleSymbols;
@@ -30,6 +31,7 @@ pub(crate) struct ExternalModule {
     symbols: OnceLock<Option<Arc<ModuleSymbols>>>,
     /// Hash the exact bytes read, even if they did not parse.
     source_hash: OnceLock<u64>,
+    cache: Option<Arc<Table>>,
 }
 
 impl ExternalModule {
@@ -40,8 +42,22 @@ impl ExternalModule {
         let read = || {
             let (file, is_package) = self.source.clone()?;
             let bytes = std::fs::read(&file).ok()?;
-            let _ = self.source_hash.set(XxHash3_64::oneshot(&bytes));
-            read_source(name, file, is_package, &bytes).map(Arc::new)
+            let source_hash = XxHash3_64::oneshot(&bytes);
+            let _ = self.source_hash.set(source_hash);
+            // A file can be imported by several names, which its relative imports resolve from.
+            let mut hash = XxHash3_64::new();
+            (&file, name, is_package).hash(&mut hash);
+            let record = hash.finish();
+            if let Some(cache) = &self.cache
+                && let Some(symbols) = cache.get(record, source_hash)
+            {
+                return Some(Arc::new(symbols));
+            }
+            let symbols = read_source(name, file, is_package, &bytes)?;
+            if let Some(cache) = &self.cache {
+                cache.keep(record, source_hash, &symbols);
+            }
+            Some(Arc::new(symbols))
         };
         self.symbols.get_or_init(read).clone()
     }
@@ -57,6 +73,8 @@ pub(crate) struct ExternalModules {
     search_path: Vec<PathBuf>,
     /// How many of the first directories of the search path are those of the project.
     project_directories: usize,
+    /// The symbols that the last checks read.
+    cache: Option<Arc<Table>>,
     modules: FxHashMap<String, Arc<ExternalModule>>,
     found: FxHashMap<String, Located>,
     /// The entries of each directory that was looked in, each with whether it is a directory.
@@ -64,10 +82,15 @@ pub(crate) struct ExternalModules {
 }
 
 impl ExternalModules {
-    pub(crate) fn new(search_path: Vec<PathBuf>, project_directories: usize) -> Self {
+    pub(crate) fn new(
+        search_path: Vec<PathBuf>,
+        project_directories: usize,
+        cache: Option<Arc<Table>>,
+    ) -> Self {
         Self {
             search_path,
             project_directories,
+            cache,
             modules: FxHashMap::default(),
             found: FxHashMap::default(),
             listings: FxHashMap::default(),
@@ -103,6 +126,7 @@ impl ExternalModules {
             source,
             symbols: OnceLock::new(),
             source_hash: OnceLock::new(),
+            cache: self.cache.clone(),
         });
         self.modules.insert(name.to_string(), module.clone());
         module

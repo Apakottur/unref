@@ -178,6 +178,7 @@ fn check(
     }
     timings.end("parse and walk");
     let background = cache.is_some() && rayon::current_num_threads() > 1;
+    let externals = cache.as_ref().map(|cache| cache.externals.clone());
     if let Some(cache) = cache {
         schedule(writes, move || cache.save());
         if !background {
@@ -216,7 +217,7 @@ fn check(
         }
     }
     let (search_path, project_directories) = search_path(import_roots, options.python.as_deref());
-    let mut external = ExternalModules::new(search_path, project_directories);
+    let mut external = ExternalModules::new(search_path, project_directories, externals.clone());
     let siblings = import_siblings(&mut facts, &names, &files_by_name, &mut external);
     timings.end("module names and sibling imports");
 
@@ -409,6 +410,9 @@ fn check(
         });
     }
     timings.end("findings");
+    if let Some(externals) = externals {
+        schedule(writes, move || externals.save());
+    }
     if let Some(entry) = entry
         && !syntax_errors
             .values()

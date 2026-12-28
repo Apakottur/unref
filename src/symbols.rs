@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
 
 use crate::definitions::{Definition, Kind};
 use crate::modules::ModuleName;
@@ -11,7 +12,7 @@ use crate::references::{Binding, Bindings, References};
 
 /// What a module defines, at its top level or not, and imports, as the base classes
 /// and decorators of its classes are followed through it, whether it is a module of the project or one outside it.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct ModuleSymbols {
     /// The file of the module.
     pub path: Arc<Path>,
