@@ -8,7 +8,7 @@ use std::io::{self, BufWriter, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use rustc_hash::FxHashMap;
 use serde::Serialize;
@@ -70,9 +70,13 @@ impl Cache {
             .map(|index| Table::new(directory.join(format!("sources-{index:02x}")), build))
             .collect();
         let externals = Arc::new(Table::new(directory.join("externals"), build));
+        // A file made now has the time of the file system, which the times of the sources are compared with.
+        let clock = NamedTempFile::new_in(&directory)
+            .ok()
+            .and_then(|file| change_of(&file.as_file().metadata().ok()?));
         let contents = Arc::new(Contents {
             table: Table::new(directory.join("contents"), build),
-            opened: SystemTime::now(),
+            clock,
         });
         Some(Self {
             directory,
@@ -136,15 +140,45 @@ fn path_hash(path: &Path) -> u64 {
     XxHash3_64::oneshot(path.as_os_str().as_encoded_bytes())
 }
 
-/// How long ago a file must have changed for its stamp to be kept. Another change in the same tick of the
-/// clock of the file system would leave the stamp as it is, the problem that git calls "racy".
-const SETTLED: Duration = Duration::from_secs(2);
-
 /// The hash of the contents of each file that a check read, by a stamp of the file, so that a file with the
 /// same stamp is not read again.
 pub(crate) struct Contents {
     table: Table,
-    opened: SystemTime,
+    /// The change of a file made when the check started.
+    clock: Option<Change>,
+}
+
+/// The last change of a file, and its stamp.
+#[cfg_attr(not(unix), allow(dead_code, reason = "only made on Unix"))]
+struct Change {
+    device: u64,
+    time: Duration,
+    stamp: u64,
+}
+
+/// An edit can preserve the size and the modification time of a file, but not the time of its last change,
+/// which only the system sets.
+#[cfg(unix)]
+fn change_of(metadata: &fs::Metadata) -> Option<Change> {
+    use std::os::unix::fs::MetadataExt;
+    let time = Duration::new(
+        metadata.ctime().try_into().ok()?,
+        metadata.ctime_nsec().try_into().ok()?,
+    );
+    let mut hash = XxHash3_64::new();
+    (metadata.dev(), metadata.ino(), metadata.size(), time).hash(&mut hash);
+    (metadata.mtime(), metadata.mtime_nsec()).hash(&mut hash);
+    Some(Change {
+        device: metadata.dev(),
+        time,
+        stamp: hash.finish(),
+    })
+}
+
+/// Other systems do not give the time of the last change, so every file is read.
+#[cfg(not(unix))]
+fn change_of(_: &fs::Metadata) -> Option<Change> {
+    None
 }
 
 impl Contents {
@@ -168,26 +202,17 @@ impl Contents {
         Ok((hash, Some(contents)))
     }
 
-    /// The stamp of a file, and whether it is old enough to be kept. An edit can preserve the size and the
-    /// modification time of a file, but not the time of its last change, which only the system sets.
-    #[cfg(unix)]
+    /// The stamp of a file, and whether it can be kept. A file that changed in the same tick of the clock of
+    /// the file system as the start of the check could change again with the same stamp, the problem that git
+    /// calls "racy", so only a file that changed in an earlier tick is kept. A file on another file system
+    /// can have ticks of another length, so it is not kept.
     fn stamp(&self, metadata: &fs::Metadata) -> Option<(u64, bool)> {
-        use std::os::unix::fs::MetadataExt;
-        let changed = Duration::new(
-            metadata.ctime().try_into().ok()?,
-            metadata.ctime_nsec().try_into().ok()?,
-        );
-        let mut hash = XxHash3_64::new();
-        (metadata.dev(), metadata.ino(), metadata.size(), changed).hash(&mut hash);
-        (metadata.mtime(), metadata.mtime_nsec()).hash(&mut hash);
-        let age = self.opened.duration_since(SystemTime::UNIX_EPOCH + changed);
-        Some((hash.finish(), age.is_ok_and(|age| age > SETTLED)))
-    }
-
-    /// Other systems do not give the time of the last change, so every file is read.
-    #[cfg(not(unix))]
-    fn stamp(&self, _: &fs::Metadata) -> Option<(u64, bool)> {
-        None
+        let change = change_of(metadata)?;
+        let is_settled = self
+            .clock
+            .as_ref()
+            .is_some_and(|clock| clock.device == change.device && change.time < clock.time);
+        Some((change.stamp, is_settled))
     }
 }
 
