@@ -377,17 +377,20 @@ impl<'a> Visitor<'a> for Walker<'_, '_> {
             }
             Pattern::MatchMapping(mapping) => {
                 // A mapping pattern reads its keys.
-                for key in &mapping.keys {
-                    self.add_key(key);
-                }
-                if let Some(rest) = &mapping.rest {
-                    self.bind(&rest.id);
+                for item in &mapping.items {
+                    match item {
+                        ast::MappingPatternItem::KeyPatternPair { key, .. } => self.add_key(key),
+                        ast::MappingPatternItem::Rest(rest) => self.bind(&rest.id),
+                    }
                 }
             }
             Pattern::MatchClass(class) => {
                 // A read of each attribute that a class pattern matches by keyword (`Class(name=pattern)`).
-                let names = class.arguments.keywords.iter();
-                self.add_attributes(names.map(|keyword| keyword.attr.id.clone()));
+                let names = class.arguments.items.iter().filter_map(|item| match item {
+                    ast::PatternOrKeyword::Keyword(keyword) => Some(keyword.attr.id.clone()),
+                    ast::PatternOrKeyword::Pattern(_) => None,
+                });
+                self.add_attributes(names);
             }
             _ => {}
         }
