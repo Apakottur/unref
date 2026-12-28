@@ -415,3 +415,21 @@ def test_changed_link_target(tmp_path: Path) -> None:
     second = run(cwd=tmp_path, cache=True)
     assert second.stdout == "first.py:1:5: unused-function 'run'\n"
     assert second == run(cwd=tmp_path)
+
+
+def test_cached_external_module(tmp_path: Path) -> None:
+    """An edit uses the symbols of the modules outside the project that the check before it read."""
+    write_config(tmp_path, '[tool.unref]\nexclude = ["library.py"]\n', "pyproject.toml")
+    (tmp_path / "library.py").write_text("class Base:\n    def method(self): pass\n")
+    source = tmp_path / "example.py"
+    text = (
+        "from library import Base\nclass Child(Base):\n    def method(self): pass\n    def other(self): pass\nChild()\n"
+    )
+    source.write_text(text)
+    assert run(cwd=tmp_path, cache=True) == run(cwd=tmp_path)
+
+    source.write_text(text + "def added(): pass\n")
+    result = run(cwd=tmp_path, cache=True)
+    assert result == run(cwd=tmp_path)
+    assert "unused-method 'other'" in result.stdout
+    assert "'method'" not in result.stdout
