@@ -63,9 +63,7 @@ def test_reuse_and_repair(tmp_path: Path) -> None:
     assert not cache.exists()
     assert run(cwd=tmp_path, cache=True) == expected
     (findings,) = cache.rglob("findings")
-    (entry,) = (
-        path for path in findings.parent.iterdir() if path.name not in {".gitignore", "contents", "findings", "uses"}
-    )
+    (entry,) = cache.rglob("sources-*")
     findings.unlink()
     os.utime(entry, (1, 1))
     stamp = entry.stat().st_mtime_ns
