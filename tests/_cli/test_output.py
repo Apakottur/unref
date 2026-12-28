@@ -76,32 +76,21 @@ def test_output_format_github_escaped(tmp_path: Path) -> None:
     )
 
 
-def test_output_format_github_end(tmp_path: Path) -> None:
+def test_output_format_github_end() -> None:
     # A finding ends just after the name that it is at, counted in characters, or else after the code or
     # the ignore comment that it is about.
-    (tmp_path / "main.py").write_text(
-        "def caf\u00e9():\n"
-        "    pass\n"
-        "\n"
-        "\n"
-        "def function():  # unref: ignore[unused-class, unknown]\n"
-        "    pass\n"
-        "\n"
-        "\n"
-        "variable = 1  # unref: ignore[unused-function]\n",
-        encoding="utf-8",
-    )
+    case = CASES_DIR / "finding_ends"
 
-    result = run(tmp_path, output_format="github")
+    result = run(case, output_format="github")
 
     assert result.exit_code == 1
     assert [line.split("::")[1] for line in result.stdout.splitlines()] == [
-        f"error title=unref (unused-function),file={tmp_path}/main.py,line=1,col=5,endLine=1,endColumn=9",
-        f"error title=unref (unused-function),file={tmp_path}/main.py,line=5,col=5,endLine=5,endColumn=13",
-        f"error title=unref (unused-ignore-comment),file={tmp_path}/main.py,line=5,col=34,endLine=5,endColumn=46",
-        f"error title=unref (ignore-comment-unknown-rule),file={tmp_path}/main.py,line=5,col=48,endLine=5,endColumn=55",
-        f"error title=unref (unused-variable),file={tmp_path}/main.py,line=9,col=1,endLine=9,endColumn=9",
-        f"error title=unref (unused-ignore-comment),file={tmp_path}/main.py,line=9,col=15,endLine=9,endColumn=47",
+        f"error title=unref (unused-function),file={case}/main.py,line=1,col=5,endLine=1,endColumn=9",
+        f"error title=unref (unused-function),file={case}/main.py,line=5,col=5,endLine=5,endColumn=13",
+        f"error title=unref (unused-ignore-comment),file={case}/main.py,line=5,col=34,endLine=5,endColumn=46",
+        f"error title=unref (ignore-comment-unknown-rule),file={case}/main.py,line=5,col=48,endLine=5,endColumn=55",
+        f"error title=unref (unused-variable),file={case}/main.py,line=9,col=1,endLine=9,endColumn=9",
+        f"error title=unref (unused-ignore-comment),file={case}/main.py,line=9,col=15,endLine=9,endColumn=47",
     ]
 
 
@@ -141,19 +130,17 @@ def test_output_format_json() -> None:
     ]
 
 
-def test_output_format_json_relative(tmp_path: Path) -> None:
+def test_output_format_json_relative() -> None:
     # A file given relative to the current directory is absolute in the output.
-    (tmp_path / "main.py").write_text("def function():\n    pass\n")
+    case = CASES_DIR / "function"
 
-    result = run("main.py", cwd=tmp_path, output_format="json")
+    result = run("main.py", cwd=case, output_format="json")
 
-    assert [finding["filename"] for finding in json.loads(result.stdout)] == [str(tmp_path / "main.py")]
+    assert [finding["filename"] for finding in json.loads(result.stdout)] == [str(case / "main.py")]
 
 
-def test_output_format_json_empty(tmp_path: Path) -> None:
-    (tmp_path / "main.py").write_text("print(1)\n")
-
-    result = run(tmp_path, output_format="json")
+def test_output_format_json_empty() -> None:
+    result = run(CASES_DIR / "empty_file", output_format="json")
 
     assert result.exit_code == 0
     assert result.stdout == "[]\n"
