@@ -44,6 +44,7 @@ pub(crate) struct Cache {
     /// The symbols of the modules outside the project, which seldom change and share one file.
     pub(crate) externals: Arc<Table>,
     pub(crate) contents: Arc<Contents>,
+    listings: Table,
 }
 
 impl Cache {
@@ -74,6 +75,7 @@ impl Cache {
         let clock = NamedTempFile::new_in(&directory)
             .ok()
             .and_then(|file| change_of(&file.as_file().metadata().ok()?));
+        let listings = Table::new(directory.join("listings"), build);
         let contents = Arc::new(Contents {
             table: Table::new(directory.join("contents"), build),
             clock,
@@ -84,6 +86,7 @@ impl Cache {
             shards,
             externals,
             contents,
+            listings,
         })
     }
 
@@ -126,6 +129,29 @@ impl Cache {
             shard.save();
         }
         self.contents.table.save();
+        self.listings.save();
+    }
+
+    /// Get what some patterns select in a directory, from the last check if the directory did not change
+    /// since. `list` also tells whether what it finds depends on nothing outside the directory.
+    pub(crate) fn listing<T: Serialize + DeserializeOwned>(
+        &self,
+        directory: &Path,
+        patterns: u64,
+        list: impl FnOnce() -> (T, bool),
+    ) -> T {
+        let Some((stamp, is_settled)) = self.contents.stamp(directory) else {
+            return list().0;
+        };
+        let (name, key) = (path_hash(directory), stamp ^ patterns);
+        if let Some(listing) = self.listings.get(name, key) {
+            return listing;
+        }
+        let (listing, is_own) = list();
+        if is_settled && is_own {
+            self.listings.keep(name, key, &listing);
+        }
+        listing
     }
 
     /// The shard of a source, and its name in it.
@@ -186,9 +212,7 @@ impl Contents {
     pub(crate) fn hash(&self, path: &Path) -> io::Result<(u64, Option<Vec<u8>>)> {
         let name = path_hash(path);
         // Taken before the read, as a change during the read gives the file another stamp.
-        let stamp = fs::metadata(path)
-            .ok()
-            .and_then(|metadata| self.stamp(&metadata));
+        let stamp = self.stamp(path);
         if let Some((stamp, _)) = stamp
             && let Some(hash) = self.table.get(name, stamp)
         {
@@ -202,12 +226,12 @@ impl Contents {
         Ok((hash, Some(contents)))
     }
 
-    /// The stamp of a file, and whether it can be kept. A file that changed in the same tick of the clock of
-    /// the file system as the start of the check could change again with the same stamp, the problem that git
-    /// calls "racy", so only a file that changed in an earlier tick is kept. A file on another file system
+    /// The stamp of a file or directory, and whether it can be kept. One that changed in the same tick of the
+    /// clock of the file system as the start of the check could change again with the same stamp, the problem
+    /// that git calls "racy", so only one that changed in an earlier tick is kept. One on another file system
     /// can have ticks of another length, so it is not kept.
-    fn stamp(&self, metadata: &fs::Metadata) -> Option<(u64, bool)> {
-        let change = change_of(metadata)?;
+    fn stamp(&self, path: &Path) -> Option<(u64, bool)> {
+        let change = change_of(&fs::metadata(path).ok()?)?;
         let is_settled = self
             .clock
             .as_ref()
