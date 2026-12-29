@@ -278,6 +278,30 @@ def test_edit_changes_uses_of_other_files(tmp_path: Path, file: str, old: str, n
     assert run(cwd=tmp_path, cache=True) == before
 
 
+@pytest.mark.parametrize("jobs", [1, 4])
+def test_script_imports_sibling(tmp_path: Path, jobs: int) -> None:
+    """Resolve the imports that a cached script reads from the modules beside it, and those of the modules in turn."""
+    write_config(tmp_path)
+    scripts = tmp_path / "package" / "scripts"
+    scripts.mkdir(parents=True)
+    (tmp_path / "package" / "__init__.py").touch()
+    (scripts / "__init__.py").touch()
+    (scripts / "run.py").write_text('import helpers\nif __name__ == "__main__":\n    helpers.start()\n')
+    (scripts / "helpers.py").write_text("import steps\ndef start(): steps.first()\ndef stop(): pass\n")
+    (scripts / "steps.py").write_text("def first(): pass\ndef second(): pass\n")
+    other = tmp_path / "other.py"
+    other.write_text("")
+    assert run(cwd=tmp_path, cache=True, jobs=jobs) == run(cwd=tmp_path)
+
+    other.write_text("def added(): pass\n")
+    expected = run(cwd=tmp_path)
+    assert "unused-function 'stop'" in expected.stdout
+    assert "unused-function 'second'" in expected.stdout
+    assert "'start'" not in expected.stdout
+    assert "'first'" not in expected.stdout
+    assert run(cwd=tmp_path, cache=True, jobs=jobs) == expected
+
+
 def test_reordered_methods(tmp_path: Path) -> None:
     """A cached read of a method by index must not start using a different method."""
     library = tmp_path / "library.py"
