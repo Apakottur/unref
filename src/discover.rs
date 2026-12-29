@@ -160,7 +160,7 @@ fn discover_files(
             _ => discovery.files.push((Arc::from(path), source)),
         }
     }
-    discovery.files.sort_by(|a, b| a.0.cmp(&b.0));
+    discovery.files.par_sort_by(|a, b| a.0.cmp(&b.0));
     discovery.files.dedup_by(|a, b| a.0 == b.0);
     discovery
         .errors
