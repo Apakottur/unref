@@ -15,11 +15,12 @@ use twox_hash::XxHash3_64;
 
 use crate::cache::Cache;
 use crate::definitions::{Definition, Kind};
-use crate::ignores::{IgnoreComment, find_ignore_comments};
+use crate::directives::{Directives, find_directives};
+use crate::ignores::IgnoreComment;
 use crate::models::{Finding, Rule};
 use crate::positions::{SourcePositions, to_u32};
 use crate::references::{Binding, Hints, Index, LazyReads, References, walk_module};
-use crate::reveals::{RevealComment, find_reveal_comments};
+use crate::reveals::RevealComment;
 
 /// The encoding declaration of a module (PEP 263), on one of its first two lines.
 static CODING: LazyLock<Regex> = LazyLock::new(|| {
@@ -164,10 +165,12 @@ pub(crate) fn analyze_file(
 
     let (definitions, mut references, hints) = walk_module(parsed.syntax(), &positions, false);
     let reads = references.take_reads();
-    let (ignore_comments, ignore_findings) =
-        find_ignore_comments(&text, parsed.tokens(), &positions, path);
-    let (reveal_comments, reveal_findings) =
-        find_reveal_comments(&text, parsed.tokens(), &positions, path);
+    let Directives {
+        ignore_comments,
+        ignore_findings,
+        reveal_comments,
+        reveal_findings,
+    } = find_directives(&text, parsed.tokens(), &positions, path);
     let lazy = Arc::new(lazy_imports(&parsed, &positions, &definitions, &references));
     let interface = cache.map(|_| interface(&definitions, &references, &lazy));
     let facts = FileFacts {
