@@ -16,7 +16,7 @@ use crate::files::{FileFacts, analyze_file};
 use crate::frameworks::{TypedDictReads, alembic};
 use crate::models::{Finding, Rule};
 use crate::modules::{Directories, ModuleName, module_name, resolve};
-use crate::references::{FileReads, Owner};
+use crate::references::{FileReads, LazyReads, Owner};
 use crate::resolver::Resolver;
 use crate::timings::Timings;
 
@@ -239,7 +239,8 @@ impl CachedUses {
     /// the rest. Keep the original table until the shared inputs change.
     pub(super) fn resolve(
         self,
-        reads: Vec<FileReads>,
+        reads: Vec<LazyReads>,
+        project: &Project,
         resolver: &Resolver,
         resolve: impl Fn((usize, FileReads)) -> Owners + Sync + Send,
         writes: &rayon::Scope<'_>,
@@ -252,11 +253,11 @@ impl CachedUses {
                 .enumerate()
                 .map(|(file, reads)| {
                     if let Some(data) = saved[file]
-                        && let Ok(owners) = postcard::from_bytes(data)
+                        && let Some(owners) = decode(project, data)
                     {
                         return owners;
                     }
-                    resolve((file, reads))
+                    resolve((file, reads.into_reads()))
                 })
                 .collect();
             return (found, Some(external));
@@ -265,9 +266,9 @@ impl CachedUses {
         let (found, parts): (Vec<_>, Vec<_>) = reads
             .into_par_iter()
             .enumerate()
-            .map(|input| {
-                let owners = resolve(input);
-                let bytes = postcard::to_allocvec(&owners).unwrap_or_default();
+            .map(|(file, reads)| {
+                let owners = resolve((file, reads.into_reads()));
+                let bytes = encode(project, &owners);
                 (owners, bytes)
             })
             .unzip();
@@ -298,4 +299,51 @@ impl CachedUses {
         }
         Some((external, saved))
     }
+}
+
+/// The uses of an owner, with each definition as its file and its index in the file, which do not depend
+/// on the definitions of the other files.
+type Stored<N, A, E> = (Owner, N, A, Vec<(u32, u32)>, E);
+
+fn encode(project: &Project, owners: &Owners) -> Vec<u8> {
+    let number = |value: usize| u32::try_from(value).expect("fewer definitions than u32::MAX");
+    let stored: Vec<Stored<_, _, _>> = owners
+        .iter()
+        .map(|(owner, uses)| {
+            let definitions = uses.definitions.iter().map(|&id| {
+                let file = project.definition_files[id];
+                (number(file), number(id - project.first_definition[file]))
+            });
+            (
+                *owner,
+                &uses.names,
+                &uses.attributes,
+                definitions.collect(),
+                &uses.extra,
+            )
+        })
+        .collect();
+    postcard::to_allocvec(&stored).unwrap_or_default()
+}
+
+fn decode(project: &Project, data: &[u8]) -> Option<Owners> {
+    let stored: Vec<Stored<_, _, _>> = postcard::from_bytes(data).ok()?;
+    stored
+        .into_iter()
+        .map(|(owner, names, attributes, definitions, extra)| {
+            let definitions = definitions
+                .into_iter()
+                .map(|(file, index)| {
+                    Some(project.first_definition.get(file as usize)? + index as usize)
+                })
+                .collect::<Option<_>>()?;
+            let uses = Uses {
+                names,
+                attributes,
+                definitions,
+                extra,
+            };
+            Some((owner, uses))
+        })
+        .collect()
 }

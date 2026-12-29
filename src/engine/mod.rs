@@ -28,7 +28,7 @@ use crate::frameworks::{FrameworkRules, ProjectFile, Settings};
 use crate::ignores::ignored_codes;
 use crate::models::{Finding, Framework, Rule};
 use crate::modules::{Directories, ModuleName, import_root, module_name, resolve, root_name};
-use crate::references::{FileReads, Index, ModulePattern, Owner};
+use crate::references::{Index, LazyReads, ModulePattern, Owner};
 use crate::resolver::Resolver;
 use crate::symbols::ModuleSymbols;
 use crate::timings::Timings;
@@ -236,7 +236,7 @@ fn check(
     }
     // The reads that only the uses are found from are taken out of the facts, which are kept for the
     // whole check, so that those of each file are freed once its uses are found.
-    let mut reads: Vec<FileReads> = facts
+    let mut reads: Vec<LazyReads> = facts
         .iter_mut()
         .map(|file_facts| std::mem::take(&mut file_facts.reads))
         .collect();

@@ -257,6 +257,58 @@ pub(crate) struct FileReads {
     pub namespace_reads: FxHashSet<Owner>,
 }
 
+/// The reads of a file, which are decoded from the cache only if its uses have to be found again.
+#[derive(Debug)]
+pub(crate) enum LazyReads {
+    Encoded(Vec<u8>),
+    Decoded(Box<FileReads>),
+}
+
+impl LazyReads {
+    pub(crate) fn get_mut(&mut self) -> &mut FileReads {
+        if let Self::Encoded(encoded) = self {
+            *self = Self::Decoded(Box::new(Self::decode(encoded)));
+        }
+        match self {
+            Self::Decoded(reads) => reads,
+            Self::Encoded(_) => unreachable!("the reads were just decoded"),
+        }
+    }
+
+    pub(crate) fn into_reads(self) -> FileReads {
+        match self {
+            Self::Encoded(encoded) => Self::decode(&encoded),
+            Self::Decoded(reads) => *reads,
+        }
+    }
+
+    fn decode(encoded: &[u8]) -> FileReads {
+        postcard::from_bytes(encoded).expect("the cache verified the facts that hold the reads")
+    }
+}
+
+impl Default for LazyReads {
+    fn default() -> Self {
+        Self::Decoded(Box::default())
+    }
+}
+
+impl Serialize for LazyReads {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Encoded(encoded) => serializer.serialize_bytes(encoded),
+            Self::Decoded(reads) => serializer
+                .serialize_bytes(&postcard::to_allocvec(reads).map_err(serde::ser::Error::custom)?),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for LazyReads {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::Encoded(<&[u8]>::deserialize(deserializer)?.to_vec()))
+    }
+}
+
 impl References {
     /// Take the reads that only the uses are found from out of the references, which keep the rest.
     pub(crate) fn take_reads(&mut self) -> FileReads {

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::definitions::property_name;
 use crate::external::ExternalInputs;
 use crate::frameworks::TypedDictReads;
-use crate::references::{FileReads, Owner, Receiver, WholeRead};
+use crate::references::{FileReads, LazyReads, Owner, Receiver, WholeRead};
 use crate::resolver::{Resolver, imported_name, join};
 use crate::sync::Memo;
 
@@ -18,7 +18,6 @@ use super::cached::CachedUses;
 use super::{Classes, CodeId, DefinitionId, Project, is_external, is_external_import};
 
 /// What the code of an owner uses, in the order the graph follows it.
-#[derive(Serialize, Deserialize)]
 pub(super) struct Uses {
     /// The names of the modules of the project that the code uses, each with its module.
     pub(super) names: Box<[(usize, Name)]>,
@@ -149,7 +148,7 @@ impl FileUses {
 pub(super) fn find_uses(
     project: &Project,
     classes: &Classes,
-    reads: Vec<FileReads>,
+    reads: Vec<LazyReads>,
     framework_reads: &TypedDictReads,
     cache: Option<CachedUses>,
     writes: &rayon::Scope<'_>,
@@ -439,10 +438,14 @@ pub(super) fn find_uses(
             .collect()
     };
     let (found, reused) = if let Some(cache) = cache {
-        cache.resolve(reads, resolver, file_uses, writes)
+        cache.resolve(reads, project, resolver, file_uses, writes)
     } else {
         (
-            reads.into_par_iter().enumerate().map(file_uses).collect(),
+            reads
+                .into_par_iter()
+                .enumerate()
+                .map(|(file, reads)| file_uses((file, reads.into_reads())))
+                .collect(),
             None,
         )
     };

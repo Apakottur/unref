@@ -171,7 +171,7 @@ fn import_relative(
             import
         })
         .collect();
-    for read in &mut file_facts.reads.imported_reads {
+    for read in &mut file_facts.reads.get_mut().imported_reads {
         if is_sibling(read.binding.module.as_deref(), read.binding.level) {
             read.binding.level = 1;
         }

@@ -18,7 +18,7 @@ use crate::definitions::{Definition, Kind};
 use crate::ignores::{IgnoreComment, find_ignore_comments};
 use crate::models::{Finding, Rule};
 use crate::positions::{SourcePositions, to_u32};
-use crate::references::{Binding, FileReads, Hints, Index, References, walk_module};
+use crate::references::{Binding, Hints, Index, LazyReads, References, walk_module};
 use crate::reveals::{RevealComment, find_reveal_comments};
 
 /// The encoding declaration of a module (PEP 263), on one of its first two lines.
@@ -38,7 +38,7 @@ pub(crate) struct FileFacts {
     pub references: References,
     /// The reads of the file that only the uses of its code are found from, which are taken once
     /// they are found.
-    pub reads: FileReads,
+    pub reads: LazyReads,
     /// What the file reveals that only the rules of frameworks read.
     pub hints: Hints,
     /// The ignore comments of the file that parse.
@@ -140,7 +140,7 @@ pub(crate) fn analyze_file(
         interface,
         definitions,
         references,
-        reads,
+        reads: LazyReads::Decoded(Box::new(reads)),
         hints,
         ignore_comments,
         ignore_findings,
