@@ -20,7 +20,6 @@ use crate::frameworks::{TypedDictReads, alembic};
 use crate::models::{Finding, Rule};
 use crate::modules::{Directories, ModuleName, module_name, resolve};
 use crate::references::{FileReads, LazyReads, Owner, References};
-use crate::resolver::Resolver;
 use crate::timings::Timings;
 
 use super::class_members::ClassKey;
@@ -122,6 +121,16 @@ fn edited_lines(cache: &Cache, path: &Path, old: u64, key: &mut u64) -> Option<B
     Some(lines)
 }
 
+/// The key of the source of each file, now and in the last check. `read` leaves both empty if there is
+/// no last check, if it had another number of files, or if a file cannot be read.
+#[derive(Default)]
+pub(super) struct SourceKeys {
+    pub(super) current: Vec<u64>,
+    pub(super) previous: Vec<u64>,
+}
+
+/// Get the findings of the last check if they still hold.
+///
 /// Keep the source keys for the per-file lookups even when the whole check cannot be reused.
 pub(super) fn read(
     entry: &Entry,
@@ -129,34 +138,61 @@ pub(super) fn read(
     roots: &[PathBuf],
     files: &[Arc<Path>],
     sources: &[PathBuf],
-    keys: &mut Vec<u64>,
-    previous_keys: &mut Vec<u64>,
     timings: &mut Timings,
-) -> Option<Vec<Finding>> {
+) -> (SourceKeys, Option<Vec<Finding>>) {
     let Some(bytes) = entry.read_bytes() else {
         timings.note("no earlier check to reuse");
-        return None;
+        return (SourceKeys::default(), None);
     };
-    let (previous, rest) = postcard::take_from_bytes::<Vec<u64>>(&bytes).ok()?;
+    let Some((mut keys, rest)) = source_keys(&bytes, cache, files, timings) else {
+        return (SourceKeys::default(), None);
+    };
+    let findings = reused_findings(entry, cache, roots, files, sources, &mut keys, rest);
+    (keys, findings)
+}
+
+/// Get the source keys of the last check and of now, with the rest of what the last check wrote.
+fn source_keys<'a>(
+    bytes: &'a [u8],
+    cache: &Cache,
+    files: &[Arc<Path>],
+    timings: &mut Timings,
+) -> Option<(SourceKeys, &'a [u8])> {
+    let (previous, rest) = postcard::take_from_bytes::<Vec<u64>>(bytes).ok()?;
     if previous.len() != files.len() {
         timings.note("files added or removed");
         return None;
     }
-    *keys = files
+    let current: Vec<u64> = files
         .par_iter()
         .map(|path| Some(cache.source_key(path, cache.contents.hash(path).ok()?.0)))
         .collect::<Option<_>>()?;
 
-    previous_keys.clone_from(&previous);
-    let changed = previous.iter().zip(&*keys).filter(|(old, new)| old != new);
+    let changed = previous
+        .iter()
+        .zip(&current)
+        .filter(|(old, new)| old != new);
     timings.note(format!("changed: {}", changed.count()));
+    Some((SourceKeys { current, previous }, rest))
+}
 
+/// Get the findings of the last check, at their new lines, if the edits since then cannot change them.
+/// Update the key of each file that is analyzed again.
+fn reused_findings(
+    entry: &Entry,
+    cache: &Cache,
+    roots: &[PathBuf],
+    files: &[Arc<Path>],
+    sources: &[PathBuf],
+    keys: &mut SourceKeys,
+    rest: &[u8],
+) -> Option<Vec<Finding>> {
     // The first edit that changes the facts of its file stops the rest. The facts that were found
     // by then are in the cache for the full check.
     let edits: FxHashMap<&Path, BTreeMap<u32, u32>> = files
         .par_iter()
-        .zip(&previous)
-        .zip(keys.par_iter_mut())
+        .zip(&keys.previous)
+        .zip(keys.current.par_iter_mut())
         .filter(|((_, previous), key)| *previous != &**key)
         .map(|((path, previous), key)| Some((&**path, edited_lines(cache, path, *previous, key)?)))
         .collect::<Option<_>>()?;
@@ -194,7 +230,7 @@ pub(super) fn read(
                 finding.end_line = finding.line;
             }
         }
-        entry.write(&(keys, names, external, &findings));
+        entry.write(&(&keys.current, names, external, &findings));
     }
     Some(findings)
 }
@@ -207,11 +243,10 @@ const MAX_EDITED: usize = 200;
 pub(super) fn facts_before(
     cache: &Cache,
     files: &[Arc<Path>],
-    previous_keys: &[u64],
-    keys: &[u64],
+    keys: &SourceKeys,
 ) -> FxHashMap<Arc<Path>, FileFacts> {
-    let edited: Vec<usize> = (0..previous_keys.len().min(keys.len()))
-        .filter(|&index| previous_keys[index] != keys[index])
+    let edited: Vec<usize> = (0..keys.previous.len())
+        .filter(|&index| keys.previous[index] != keys.current[index])
         .collect();
     if edited.len() > MAX_EDITED {
         return FxHashMap::default();
@@ -219,7 +254,7 @@ pub(super) fn facts_before(
     edited
         .into_par_iter()
         .filter_map(|index| {
-            let facts = cache.facts(&files[index], previous_keys[index])?;
+            let facts = cache.facts(&files[index], keys.previous[index])?;
             Some((files[index].clone(), facts))
         })
         .collect()
@@ -311,7 +346,6 @@ impl CachedUses {
         project: &Project,
         classes: &Classes,
         shared: u64,
-        resolver: &Resolver,
         resolve: impl Fn((FileId, FileReads)) -> Owners + Sync + Send,
         writes: &rayon::Scope<'_>,
     ) -> (Vec<Owners>, Option<ExternalInputs>) {
@@ -355,7 +389,7 @@ impl CachedUses {
         let (found, parts): (Vec<_>, Vec<_>) = found.into_iter().unzip();
         let reused = saved.map(|(header, _, _)| header.external);
         if !is_current {
-            let mut external = resolver.external_inputs();
+            let mut external = classes.hierarchy.resolver().external_inputs();
             if let Some(previous) = &reused {
                 external.include(previous.clone());
             }
