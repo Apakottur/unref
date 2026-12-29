@@ -15,7 +15,8 @@ const UNITTEST_FILES: &str = "test*.py";
 const PACKAGE_FILE: &str = "__init__.py";
 /// `unittest.TestCase` as `unittest` gives it out, and where it is defined.
 const UNITTEST_TEST_CASES: [&str; 2] = ["unittest.TestCase", "unittest.case.TestCase"];
-const UNITTEST_MODULE_FUNCTIONS: [&str; 3] = ["setUpModule", "tearDownModule", "load_tests"];
+const LOAD_TESTS: &str = "load_tests";
+const UNITTEST_MODULE_FUNCTIONS: [&str; 3] = ["setUpModule", "tearDownModule", LOAD_TESTS];
 const UNITTEST_METHODS: [&str; 7] = [
     "runTest",
     "setUp",
@@ -72,6 +73,16 @@ impl Rules for Unittest {
         }
     }
 
+    /// `discover` imports the files that match `test*.py`. A file counts only if it has a test case or a
+    /// `load_tests` function, since the name also matches files without tests, such as `testing.py`.
+    fn runs(&self, context: &Context, module: usize) -> bool {
+        fnmatch(file_name(context.path(module)), UNITTEST_FILES)
+            && context.files[module].definitions.iter().any(|definition| {
+                (definition.kind == Kind::Class || definition.name == LOAD_TESTS)
+                    && self.uses(context, definition, module)
+            })
+    }
+
     /// Check whether unittest finds and calls a definition by itself.
     fn uses(&self, context: &Context, definition: &Definition, module: usize) -> bool {
         // unittest finds the test cases and the functions of a module, not those in a function. The
@@ -114,7 +125,7 @@ impl Rules for Unittest {
 /// Check whether unittest calls a module function of a test file, or of the `__init__.py` of a
 /// package, which only has its `load_tests` called.
 fn calls(name: &str, is_test: bool) -> bool {
-    UNITTEST_MODULE_FUNCTIONS.contains(&name) && (is_test || name == "load_tests")
+    UNITTEST_MODULE_FUNCTIONS.contains(&name) && (is_test || name == LOAD_TESTS)
 }
 
 /// Check whether a class of a module is a subclass of `unittest.TestCase`.

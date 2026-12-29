@@ -1,0 +1,5 @@
+[tool.unref]
+strict-entry-points = true
+
+[tool.unref.frameworks]
+unittest = false
