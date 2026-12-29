@@ -26,8 +26,8 @@ _CPYTHON_TAG = "v3.15.0"
 _TOOLS = {
     "unref": ("unref==0.9.3", ["check", "--no-cache"]),
     "vulture": ("vulture==2.16", ["."]),
-    "deadcode": ("deadcode==2.6.3", ["."]),
-    "skylos": ("skylos==5.6.0", [".", "--no-upload", "--no-cache"]),
+    "deadcode": ("deadcode==2.7.0", ["."]),
+    "skylos": ("skylos==5.13.0", [".", "--no-upload", "--no-cache"]),
 }
 _RUNS = 5
 _TIME_LIMIT = 30.0
