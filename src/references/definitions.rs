@@ -39,7 +39,7 @@ impl<'a> Walker<'_, '_> {
                 reads_object: false,
                 ..read.clone()
             });
-            self.references.reads.insert(read);
+            self.reads.reads.insert(read);
         }
     }
 

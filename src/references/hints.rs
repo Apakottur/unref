@@ -53,6 +53,9 @@ const TYPE_ADAPTER: &str = "TypeAdapter";
 /// zope.interface, in `frameworks/zope_interface.rs`, check what each call resolves to.
 const INTERFACE_DECORATORS: [&str; 3] = ["implementer", "implementer_only", "provider"];
 const INTERFACE_FUNCTIONS: [&str; 2] = ["classImplements", "classImplementsOnly"];
+/// A hint for frameworks: the method of an application of Celery that imports the modules of tasks,
+/// which the rules of Celery, in `frameworks/celery.rs`, take as run.
+pub(super) const AUTODISCOVER_TASKS: &str = "autodiscover_tasks";
 
 impl Walker<'_, '_> {
     /// Add a call of a function or method whose string arguments frameworks read, with its leading
@@ -372,7 +375,7 @@ impl Walker<'_, '_> {
             && let Expr::StringLiteral(key) = &*subscript.slice
         {
             for value in self.value_types(&subscript.value, false) {
-                self.references.whole_reads.insert(WholeRead {
+                self.reads.whole_reads.insert(WholeRead {
                     owner: self.owner,
                     value,
                     key: Some(key.value.to_str().to_string()),
@@ -413,7 +416,7 @@ impl Walker<'_, '_> {
                 .push((attribute, read(String::new())));
         }
         for value in types {
-            self.references.whole_reads.insert(read(value));
+            self.reads.whole_reads.insert(read(value));
         }
     }
 
@@ -471,7 +474,7 @@ impl Walker<'_, '_> {
             return;
         }
         if let Expr::StringLiteral(literal) = key {
-            self.references
+            self.reads
                 .keys
                 .insert((self.owner, literal.value.to_str().to_string()));
         }

@@ -288,7 +288,7 @@ impl<'a> Walker<'_, '_> {
                 .then(|| element_types.get(&attribute))
                 .flatten();
             for value in types.get(&attribute).into_iter().chain(elements).flatten() {
-                self.references.whole_reads.insert(WholeRead {
+                self.reads.whole_reads.insert(WholeRead {
                     value: value.clone(),
                     ..read.clone()
                 });
