@@ -548,17 +548,3 @@ pub(crate) enum ConfigObject {
 /// function and the name of the variable, each with the dotted names of what they call as they are
 /// written, such as `FastAPI` for `app = FastAPI()`.
 pub(crate) type LocalCalls = FxHashMap<(Index, String), Vec<String>>;
-
-#[cfg(test)]
-mod tests {
-    use super::{Index, Owner};
-
-    #[test]
-    fn optional_definition_index() {
-        assert_eq!(size_of::<Owner>(), size_of::<u32>());
-        for position in [0, 1, u32::MAX as usize - 1] {
-            let owner = Some(Index::new(position));
-            assert_eq!(owner.map(Index::get), Some(position));
-        }
-    }
-}

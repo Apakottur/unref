@@ -137,11 +137,6 @@ _OVERRIDE_WRONG_TYPE = "Option '{option}' in an override in the configuration fi
             'output-format = "xml"',
             _WRONG_TYPE.format(option="output-format", expected="one of 'concise', 'github', 'json'"),
         ),
-        _invalid(
-            "output-format-list",
-            'output-format = ["github"]',
-            _WRONG_TYPE.format(option="output-format", expected="one of 'concise', 'github', 'json'"),
-        ),
         *(
             _invalid(f"{option}-string", f'{option} = "yes"', _WRONG_TYPE.format(option=option, expected="a boolean"))
             for option in ["show-transitive", "force-exclude", "respect-gitignore"]

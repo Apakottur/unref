@@ -3,8 +3,6 @@ import json
 import shutil
 from pathlib import Path
 
-import pytest
-
 from tests._cli._files import CASES_DIR, write_config
 from tests._unref import run
 
@@ -213,16 +211,12 @@ def test_output_format_option_over_config(tmp_path: Path) -> None:
     assert result.stdout == f"{case}/main.py:1:5: unused-function 'function'\n"
 
 
-# The option or the configuration file shows the methods of the unused class, which are reached only from it.
-@pytest.mark.parametrize(
-    ("show_transitive", "content"),
-    [pytest.param(True, "", id="option"), pytest.param(None, "show-transitive = true\n", id="config")],
-)
-def test_show_transitive(tmp_path: Path, show_transitive: bool | None, content: str) -> None:  # noqa: FBT001
-    config = write_config(tmp_path, content)
+def test_show_transitive_config(tmp_path: Path) -> None:
+    # The methods of the unused class are reached only from it. The cases are run with the option.
+    config = write_config(tmp_path, "show-transitive = true\n")
     case = CASES_DIR / "method"
 
-    result = run(case, config=config, show_transitive=show_transitive)
+    result = run(case, config=config)
 
     assert result.exit_code == 1
     assert result.stdout == (
