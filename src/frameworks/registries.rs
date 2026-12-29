@@ -309,26 +309,35 @@ impl Context<'_> {
         mut groups: Instances,
         makes_group: impl Fn(&Definition, usize, &Instances) -> bool,
     ) -> Instances {
+        let mut candidates: Vec<_> = self
+            .files
+            .iter()
+            .enumerate()
+            .flat_map(|(module, file)| {
+                file.definitions
+                    .iter()
+                    .filter(|definition| {
+                        definition.kind == Kind::Function && !definition.decorators.is_empty()
+                    })
+                    .map(move |definition| (module, definition))
+            })
+            .collect();
         loop {
-            let mut found = Instances::default();
-            for (module, file) in self.files.iter().enumerate() {
-                for definition in file.definitions {
-                    if definition.kind != Kind::Function
-                        || !makes_group(definition, module, &groups)
-                    {
-                        continue;
-                    }
-                    let name = definition.name.clone();
-                    match definition.owner {
-                        None => found.variables.insert(self.dotted_name(module, &name)),
-                        Some(function) => found.locals.insert((module, function, name)),
-                    };
+            let mut changed = false;
+            candidates.retain(|&(module, definition)| {
+                if !makes_group(definition, module, &groups) {
+                    return true;
                 }
-            }
-            let count = groups.variables.len() + groups.locals.len();
-            groups.variables.extend(found.variables);
-            groups.locals.extend(found.locals);
-            if groups.variables.len() + groups.locals.len() == count {
+                // Groups only accumulate, so a resolved definition never needs checking again.
+                // Keep separate definitions of the same name until each resolves.
+                let name = definition.name.clone();
+                changed |= match definition.owner {
+                    None => groups.variables.insert(self.dotted_name(module, &name)),
+                    Some(function) => groups.locals.insert((module, function, name)),
+                };
+                false
+            });
+            if !changed || candidates.is_empty() {
                 return groups;
             }
         }
