@@ -246,6 +246,38 @@ def test_cached_uses(tmp_path: Path, jobs: int) -> None:
     assert run(cwd=tmp_path, cache=True) == expected
 
 
+@pytest.mark.parametrize(
+    ("file", "old", "new"),
+    [
+        pytest.param("library.py", "target = one", "target = two", id="variable"),
+        pytest.param("library.py", "import first as chosen", "import second as chosen", id="renamed-import"),
+        pytest.param("library.py", "def one", "def added(): pass\ndef one", id="added-before"),
+        pytest.param("library.py", "class Child(Base)", "class Child(Mixin, Base)", id="base-class"),
+        pytest.param("library.py", "    size = 1", "    size = 1\n    def step(self): pass", id="override"),
+        pytest.param("library.py", "def fetch", "def close", id="renamed-method"),
+        pytest.param("library.py", "    name: str", "    name: str\n    other: int", id="typed-dict"),
+        pytest.param("shared.py", "import third", "import fourth", id="star-import"),
+        pytest.param("shared.py", "from", "__all__ = []\nfrom", id="star-import-all"),
+    ],
+)
+def test_edit_changes_uses_of_other_files(tmp_path: Path, file: str, old: str, new: str) -> None:
+    """An edit changes what the files that were not edited use, or where it is."""
+    shutil.copytree(CASES_DIR / "uses_of_other_files", tmp_path, dirs_exist_ok=True)
+    before = run(cwd=tmp_path)
+    assert run(cwd=tmp_path, cache=True) == before
+
+    edited = tmp_path / file
+    source = edited.read_text()
+    edited.write_text(source.replace(old, new, 1))
+    expected = run(cwd=tmp_path)
+    assert expected != before
+    assert run(cwd=tmp_path, cache=True) == expected
+
+    # The uses that the edit left are kept for the next one.
+    edited.write_text(source)
+    assert run(cwd=tmp_path, cache=True) == before
+
+
 def test_reordered_methods(tmp_path: Path) -> None:
     """A cached read of a method by index must not start using a different method."""
     library = tmp_path / "library.py"

@@ -275,6 +275,14 @@ impl LazyReads {
         }
     }
 
+    /// The encoded reads, which hold each name as it is written, or None if they are decoded.
+    pub(crate) fn encoded(&self) -> Option<&[u8]> {
+        match self {
+            Self::Encoded(encoded) => Some(encoded),
+            Self::Decoded(_) => None,
+        }
+    }
+
     pub(crate) fn into_reads(self) -> FileReads {
         match self {
             Self::Encoded(encoded) => Self::decode(&encoded),

@@ -245,7 +245,7 @@ impl ExternalModules {
 }
 
 /// Everything the resolver observed outside the checked files.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct ExternalInputs {
     directories: Vec<(PathBuf, u64)>,
     sources: Vec<(PathBuf, Option<u64>)>,
