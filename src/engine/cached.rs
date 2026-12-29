@@ -24,7 +24,7 @@ use crate::resolver::Resolver;
 use crate::timings::Timings;
 
 use super::class_members::ClassKey;
-use super::{Classes, Project, Uses, search_path};
+use super::{Classes, FileId, Project, Uses, search_path};
 
 /// Include the resolved targets of configured paths since their links can change.
 pub(super) fn entry(cache: &Cache, options: &Config) -> Option<Entry> {
@@ -259,7 +259,7 @@ struct Changes {
     /// The files whose uses are found again.
     is_affected: Vec<bool>,
     /// The new index of each definition of an edited file, or None if it is gone.
-    moved: FxHashMap<usize, Vec<Option<usize>>>,
+    moved: FxHashMap<FileId, Vec<Option<usize>>>,
 }
 
 /// The encoded uses of a file: those of the last check, or new ones.
@@ -272,7 +272,7 @@ impl CachedUses {
     pub(super) fn new(
         entry: &Entry,
         project: &Project,
-        siblings: &FxHashSet<usize>,
+        siblings: &FxHashSet<FileId>,
         framework: &TypedDictReads,
         sources: impl Iterator<Item = u64>,
         contents: Arc<Contents>,
@@ -284,6 +284,7 @@ impl CachedUses {
         project.names.hash(&mut hash);
         let mut interfaces = Vec::with_capacity(project.files.len());
         for (file, facts) in project.facts.iter().enumerate() {
+            let file = FileId::new(file);
             interfaces.push(facts.interface?);
             // Only scripts and the siblings they import can have imports rewritten.
             siblings.contains(&file).hash(&mut hash);
@@ -311,7 +312,7 @@ impl CachedUses {
         classes: &Classes,
         shared: u64,
         resolver: &Resolver,
-        resolve: impl Fn((usize, FileReads)) -> Owners + Sync + Send,
+        resolve: impl Fn((FileId, FileReads)) -> Owners + Sync + Send,
         writes: &rayon::Scope<'_>,
     ) -> (Vec<Owners>, Option<ExternalInputs>) {
         let class_keys = classes.lineage_keys(project);
@@ -328,13 +329,14 @@ impl CachedUses {
             .par_iter_mut()
             .enumerate()
             .map(|(file, reads)| {
+                let file = FileId::new(file);
                 if let Some((_, ranges, changes)) = &saved
-                    && !changes.is_affected[file]
+                    && !changes.is_affected[file.get()]
                     && let Some((owners, is_same)) =
-                        decode(project, &bytes[ranges[file].clone()], &changes.moved)
+                        decode(project, &bytes[ranges[file.get()].clone()], &changes.moved)
                 {
                     let part = if is_same {
-                        Part::Kept(ranges[file].clone())
+                        Part::Kept(ranges[file.get()].clone())
                     } else {
                         Part::New(encode(project, &owners))
                     };
@@ -419,14 +421,15 @@ impl CachedUses {
             moved: FxHashMap::default(),
         };
         let mut names: FxHashSet<String> = FxHashSet::default();
-        let mut has_other_exports: FxHashSet<usize> = FxHashSet::default();
+        let mut has_other_exports: FxHashSet<FileId> = FxHashSet::default();
         for (file, facts) in project.facts.iter().enumerate() {
-            if header.interfaces[file] == self.interfaces[file] {
+            let file = FileId::new(file);
+            if header.interfaces[file.get()] == self.interfaces[file.get()] {
                 continue;
             }
-            let before = self.before.get(&project.files[file])?;
+            let before = self.before.get(&project.files[file.get()])?;
             let (old, new) = (&before.references, &facts.references);
-            if before.interface != Some(header.interfaces[file])
+            if before.interface != Some(header.interfaces[file.get()])
                 || before.lazy != facts.lazy
                 || stars(old) != stars(new)
             {
@@ -467,14 +470,15 @@ impl CachedUses {
             .enumerate()
             .map(|(file, facts)| {
                 let mut bound = facts.references.bindings.keys();
-                has_other_exports.contains(&file) || bound.any(|name| names.contains(name))
+                has_other_exports.contains(&FileId::new(file))
+                    || bound.any(|name| names.contains(name))
             })
             .collect();
-        let can_change = |file: usize| {
-            let references = &project.facts[file].references;
+        let can_change = |file: FileId| {
+            let references = &project.facts[file.get()].references;
             // Any name can match a name that is built when the code runs.
             references.has_name_patterns
-                || reads[file]
+                || reads[file.get()]
                     .encoded()
                     .is_none_or(|encoded| !names.is_empty() && pattern.is_match(encoded))
                 || references
@@ -482,17 +486,19 @@ impl CachedUses {
                     .iter()
                     .filter(|import| import.name == "*")
                     .filter_map(|import| {
-                        project.names[file].resolve(import.module.as_deref(), import.level)
+                        project.names[file.get()].resolve(import.module.as_deref(), import.level)
                     })
                     .filter_map(|module| project.files_by_name.get(&module))
                     .flatten()
-                    .any(|&module| gives_out[module])
+                    .any(|&module| gives_out[module.get()])
         };
         changes
             .is_affected
             .par_iter_mut()
             .enumerate()
-            .for_each(|(file, is_affected)| *is_affected = *is_affected || can_change(file));
+            .for_each(|(file, is_affected)| {
+                *is_affected = *is_affected || can_change(FileId::new(file));
+            });
         Some(changes)
     }
 }
@@ -618,10 +624,10 @@ fn encode(project: &Project, owners: &Owners) -> Vec<u8> {
         .iter()
         .map(|(owner, uses)| {
             let definitions = uses.definitions.iter().map(|&id| {
-                let file = project.definition_files[id];
-                let index = id - project.first_definition[file];
+                let file = project.definition_files[id.get()];
+                let index = project.local_index(id).get();
                 (
-                    u32::try_from(file).expect("fewer files than u32::MAX"),
+                    u32::try_from(file.get()).expect("fewer files than u32::MAX"),
                     u32::try_from(index).expect("fewer definitions than u32::MAX"),
                 )
             });
@@ -642,7 +648,7 @@ fn encode(project: &Project, owners: &Owners) -> Vec<u8> {
 fn decode(
     project: &Project,
     data: &[u8],
-    moved: &FxHashMap<usize, Vec<Option<usize>>>,
+    moved: &FxHashMap<FileId, Vec<Option<usize>>>,
 ) -> Option<(Owners, bool)> {
     let stored: Vec<Stored<_, _, _>> = postcard::from_bytes(data).ok()?;
     let mut is_same = true;
@@ -652,13 +658,13 @@ fn decode(
             let definitions = definitions
                 .into_iter()
                 .map(|(file, old)| {
-                    let (file, old) = (file as usize, old as usize);
+                    let (file, old) = (FileId::new(file as usize), old as usize);
                     let index = match moved.get(&file) {
                         Some(indices) => (*indices.get(old)?)?,
                         None => old,
                     };
                     is_same &= index == old;
-                    Some(project.first_definition.get(file)? + index)
+                    project.restored_id(file, index)
                 })
                 .collect::<Option<_>>()?;
             let uses = Uses {
@@ -671,4 +677,55 @@ fn decode(
         })
         .collect::<Option<_>>()?;
     Some((owners, is_same))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::tests::project;
+    use crate::references::Index;
+
+    #[test]
+    fn stored_definitions_survive_global_offsets_and_local_moves() {
+        let before = project(&[
+            "def first(): pass\n",
+            "def target(): pass\ndef other(): pass\n",
+        ]);
+        let file = FileId::new(1);
+        let owners = vec![(
+            Some(Index::new(0)),
+            Uses {
+                names: Box::default(),
+                attributes: Box::default(),
+                definitions: Box::new([before.id(file, Index::new(0))]),
+                extra: None,
+            },
+        )];
+        let encoded = encode(&before, &owners);
+        // Adding a definition to an earlier file changes global ids, but not stored pairs.
+        let after = project(&[
+            "def first(): pass\ndef added(): pass\n",
+            "def target(): pass\ndef other(): pass\n",
+        ]);
+        let (decoded, same) = decode(&after, &encoded, &FxHashMap::default()).unwrap();
+        assert!(same);
+        assert_eq!(decoded[0].0, owners[0].0);
+        assert_eq!(decoded[0].1.definitions[0], after.id(file, Index::new(0)));
+        assert_ne!(decoded[0].1.definitions[0], owners[0].1.definitions[0]);
+        assert_eq!(encode(&after, &decoded), encoded);
+
+        let reordered = project(&["", "def other(): pass\ndef target(): pass\n"]);
+        let moved = FxHashMap::from_iter([(file, vec![Some(1), Some(0)])]);
+        let (decoded, same) = decode(&reordered, &encoded, &moved).unwrap();
+        assert!(!same);
+        assert_eq!(
+            decoded[0].1.definitions[0],
+            reordered.id(file, Index::new(1))
+        );
+
+        let removed = FxHashMap::from_iter([(file, vec![None, Some(0)])]);
+        assert!(decode(&after, &encoded, &removed).is_none());
+        assert!(decode(&project(&[""]), &encoded, &FxHashMap::default()).is_none());
+        assert!(decode(&project(&["", ""]), &encoded, &FxHashMap::default()).is_none());
+    }
 }

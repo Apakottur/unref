@@ -12,7 +12,7 @@ use crate::resolver::join;
 
 use super::class_members::ClassId;
 use super::uses::imported_names;
-use super::{AllUses, Classes, CodeId, DefinitionId, Project};
+use super::{AllUses, Classes, CodeId, DefinitionId, FileId, Project};
 
 /// The definitions of a project and what the code of each module and function uses.
 ///
@@ -23,19 +23,19 @@ pub(super) struct Graph<'a> {
     uses: &'a AllUses,
     /// The members of each enum of the project, by its file and its name in the module, with their
     /// names.
-    enums: FxHashMap<(usize, String), (Vec<DefinitionId>, FxHashSet<String>)>,
+    enums: FxHashMap<(FileId, String), (Vec<DefinitionId>, FxHashSet<String>)>,
     /// The definitions of each module itself, by its file and their name.
     by_name: Vec<FxHashMap<Name, Vec<DefinitionId>>>,
     /// The definitions that the names in each uses stand for, by the position of the uses.
     read_by_name: Vec<Box<[DefinitionId]>>,
     /// The names of each module, as `by_name` holds them, for the modules that are read as objects.
-    module_names: FxHashMap<usize, Vec<(Name, DefinitionId)>>,
+    module_names: FxHashMap<FileId, Vec<(Name, DefinitionId)>>,
     /// The definitions that `by_name` holds, by their name only, for the names read from a module
     /// that is imported by a string.
     module_level: FxHashMap<Name, Vec<DefinitionId>>,
     by_attribute: FxHashMap<Name, Vec<(ClassId, DefinitionId)>>,
     by_key: FxHashMap<String, Vec<DefinitionId>>,
-    public: FxHashMap<usize, Vec<DefinitionId>>,
+    public: FxHashMap<FileId, Vec<DefinitionId>>,
     /// The implementations of each abstract method, each with the definition of its class. An
     /// implementation is used once both the abstract method and its class are.
     implementations: FxHashMap<DefinitionId, Vec<(DefinitionId, DefinitionId)>>,
@@ -51,19 +51,19 @@ pub(super) struct Graph<'a> {
     /// it is found, so the reasons lead back to a root by a shortest chain.
     reasons: Option<Vec<Option<Reason>>>,
     /// The project files that the code of each module and function imports, with their packages.
-    imports: FxHashMap<CodeId, Vec<usize>>,
+    imports: FxHashMap<CodeId, Vec<FileId>>,
     /// Whether the code of each module is followed already.
     live: Vec<bool>,
     /// The roots that only count once their module is followed, by their file.
-    deferred: FxHashMap<usize, Vec<DefinitionId>>,
+    deferred: FxHashMap<FileId, Vec<DefinitionId>>,
 }
 
 /// The modules whose code runs, when only those reached from the roots by imports count.
 pub(super) struct Reachable {
     /// The files whose code runs whatever imports them.
-    pub(super) roots: Vec<usize>,
+    pub(super) roots: Vec<FileId>,
     /// The roots that only count once their module is followed, by their file.
-    pub(super) deferred: FxHashMap<usize, Vec<DefinitionId>>,
+    pub(super) deferred: FxHashMap<FileId, Vec<DefinitionId>>,
 }
 
 /// What first made a definition used.
@@ -111,10 +111,10 @@ pub(super) enum ReadKind {
 struct Seen {
     attributes: FxHashSet<Name>,
     keys: FxHashSet<String>,
-    objects: FxHashSet<(usize, Vec<Name>)>,
-    stars: FxHashSet<usize>,
+    objects: FxHashSet<(FileId, Vec<Name>)>,
+    stars: FxHashSet<FileId>,
     patterns: FxHashSet<(Vec<String>, Name)>,
-    escaped: FxHashSet<usize>,
+    escaped: FxHashSet<FileId>,
     /// The names of the modules read as objects, which any read of an attribute can stand for.
     loose: FxHashMap<Name, Vec<DefinitionId>>,
 }
@@ -129,7 +129,7 @@ struct Kept<'a> {
 impl Extend<DefinitionId> for Kept<'_> {
     fn extend<T: IntoIterator<Item = DefinitionId>>(&mut self, ids: T) {
         self.found
-            .extend(ids.into_iter().filter_map(|id| self.position[id]));
+            .extend(ids.into_iter().filter_map(|id| self.position[id.get()]));
     }
 }
 
@@ -154,6 +154,7 @@ impl<'a> Graph<'a> {
         }
         let by_name: Vec<FxHashMap<Name, Vec<DefinitionId>>> = (0..project.files.len())
             .into_par_iter()
+            .map(FileId::new)
             .map(|file| {
                 let mut names: FxHashMap<Name, Vec<DefinitionId>> = FxHashMap::default();
                 for (id, definition) in module_level_definitions(project, file) {
@@ -171,7 +172,7 @@ impl<'a> Graph<'a> {
             .map(|uses| {
                 let names = uses.names.iter();
                 names
-                    .filter_map(|(file, name)| by_name[*file].get(name))
+                    .filter_map(|(file, name)| by_name[file.get()].get(name))
                     .flatten()
                     .copied()
                     .collect()
@@ -180,7 +181,7 @@ impl<'a> Graph<'a> {
         // A field of a TypedDict is read as a key.
         let mut by_key: FxHashMap<String, Vec<DefinitionId>> = FxHashMap::default();
         for &id in classes.typed_dicts().flat_map(|(_, fields)| fields) {
-            let name = project.definitions[id].name.clone();
+            let name = project.definitions[id.get()].name.clone();
             by_key.entry(name).or_default().push(id);
         }
         for fields in by_key.values_mut() {
@@ -190,7 +191,7 @@ impl<'a> Graph<'a> {
         // every public name of the module if there is no `__all__`.
         let public = star_imports
             .into_iter()
-            .filter(|&file| !project.facts[file].references.has_all)
+            .filter(|&file| !project.facts[file.get()].references.has_all)
             .map(|file| {
                 let names = module_level_definitions(project, file)
                     .filter(|(_, definition)| !definition.name.starts_with('_'))
@@ -203,20 +204,20 @@ impl<'a> Graph<'a> {
             .map(|(class, members)| {
                 let names = members
                     .iter()
-                    .map(|id| project.definitions[*id].name.clone())
+                    .map(|id| project.definitions[id.get()].name.clone())
                     .collect();
                 let key = (
-                    project.definition_files[class],
-                    project.definitions[class].qualified_name.clone(),
+                    project.definition_files[class.get()],
+                    project.definitions[class.get()].qualified_name.clone(),
                 );
                 (key, (members.to_vec(), names))
             })
             .collect();
 
-        let mut module_names: FxHashMap<usize, Vec<(Name, DefinitionId)>> = FxHashMap::default();
+        let mut module_names: FxHashMap<FileId, Vec<(Name, DefinitionId)>> = FxHashMap::default();
         let mut module_level: FxHashMap<Name, Vec<DefinitionId>> = FxHashMap::default();
         for &file in &escaped {
-            let names = by_name[file].iter();
+            let names = by_name[file.get()].iter();
             let found = names.flat_map(|(name, ids)| ids.iter().map(|&id| (name.clone(), id)));
             module_names.entry(file).or_default().extend(found);
         }
@@ -232,7 +233,7 @@ impl<'a> Graph<'a> {
         for file in escaped {
             let names = imported_names(project, resolver, file);
             let found = names.into_iter().flat_map(|(name, (origin, original))| {
-                let ids = by_name[origin].get(&original).into_iter().flatten();
+                let ids = by_name[origin.get()].get(&original).into_iter().flatten();
                 ids.map(move |&id| (name.clone(), id))
             });
             module_names.entry(file).or_default().extend(found);
@@ -240,7 +241,7 @@ impl<'a> Graph<'a> {
 
         let (start, deferred, imports) = match reachable {
             None => (
-                (0..project.files.len()).collect(),
+                (0..project.files.len()).map(FileId::new).collect(),
                 FxHashMap::default(),
                 FxHashMap::default(),
             ),
@@ -276,17 +277,17 @@ impl<'a> Graph<'a> {
 
     /// Follow the code of a module, and of the packages that it is in, which run when it is imported,
     /// and use the roots that wait for it.
-    fn run_module(&mut self, file: usize) {
-        if self.live[file] {
+    fn run_module(&mut self, file: FileId) {
+        if self.live[file.get()] {
             return;
         }
-        self.live[file] = true;
-        self.pending.push_back(file);
+        self.live[file.get()] = true;
+        self.pending.push_back(self.project.module_code(file));
         if let Some(roots) = self.deferred.remove(&file) {
             self.add(roots, Reason::Root);
         }
-        let name = &self.project.names[file].name;
-        let packages: Vec<usize> = name
+        let name = &self.project.names[file.get()].name;
+        let packages: Vec<FileId> = name
             .match_indices('.')
             .filter_map(|(index, _)| self.project.files_by_name.get(&name[..index]))
             .flatten()
@@ -328,31 +329,31 @@ impl<'a> Graph<'a> {
     }
 
     /// Follow the code of more modules, as if a root imported them.
-    pub(super) fn run_modules(&mut self, files: impl IntoIterator<Item = usize>) {
+    pub(super) fn run_modules(&mut self, files: impl IntoIterator<Item = FileId>) {
         for file in files {
             self.run_module(file);
         }
     }
 
     /// Check whether the code of a module is followed.
-    pub(super) fn is_live(&self, file: usize) -> bool {
-        self.live[file]
+    pub(super) fn is_live(&self, file: FileId) -> bool {
+        self.live[file.get()]
     }
 
     /// Get the project files that the code of a module or function imports, when only the modules
     /// that are reached from the roots run.
-    pub(super) fn imported(&self, code: CodeId) -> &[usize] {
+    pub(super) fn imported(&self, code: CodeId) -> &[FileId] {
         self.imports.get(&code).map_or(&[], Vec::as_slice)
     }
 
     /// Find the definitions that the code of a module uses directly, as if it ran, among those that
     /// have a position, and get their positions.
-    pub(super) fn reached_by_module(&self, file: usize, position: &[Option<usize>]) -> Vec<usize> {
+    pub(super) fn reached_by_module(&self, file: FileId, position: &[Option<usize>]) -> Vec<usize> {
         let mut reached = Kept {
             position,
             found: Vec::new(),
         };
-        if let Some(uses_position) = self.uses.position(file) {
+        if let Some(uses_position) = self.uses.position(self.project.module_code(file)) {
             self.look_up(uses_position, None, &mut reached);
         }
         reached.found
@@ -369,7 +370,7 @@ impl<'a> Graph<'a> {
             position,
             found: Vec::new(),
         };
-        if !self.project.definitions[id].kind.is_function() {
+        if !self.project.definitions[id.get()].kind.is_function() {
             return reached.found;
         }
         let implementations = self.implementations.get(&id).into_iter().flatten();
@@ -475,7 +476,7 @@ impl<'a> Graph<'a> {
         let ids = self.module_level.get(name).into_iter().flatten();
         ids.copied().filter(move |&id| {
             self.project
-                .matches_pattern(self.project.definition_files[id], parts)
+                .matches_pattern(self.project.definition_files[id.get()], parts)
         })
     }
 
@@ -484,7 +485,7 @@ impl<'a> Graph<'a> {
     /// A member read as an attribute, as in `Color.RED`, is used by its name. Any other read of an enum,
     /// such as `Color(value)`, `list(Color)`, `Color.parse(text)` or an annotation, can reach any
     /// member, so it uses them all.
-    fn enums_read(&self, file: usize, parts: &[Name]) -> Vec<DefinitionId> {
+    fn enums_read(&self, file: FileId, parts: &[Name]) -> Vec<DefinitionId> {
         let mut found = Vec::new();
         for index in 1..=parts.len() {
             if let Some((members, names)) = self.enums.get(&(file, parts[..index].join(".")))
@@ -502,18 +503,18 @@ impl<'a> Graph<'a> {
         let mut queue: Vec<(DefinitionId, Reason)> =
             definitions.into_iter().map(|id| (id, reason)).collect();
         while let Some((id, reason)) = queue.pop() {
-            if self.used[id] {
+            if self.used[id.get()] {
                 continue;
             }
-            self.used[id] = true;
+            self.used[id.get()] = true;
             if let Some(reasons) = &mut self.reasons {
-                reasons[id] = Some(reason);
+                reasons[id.get()] = Some(reason);
             }
-            if self.project.definitions[id].kind.is_function() {
+            if self.project.definitions[id.get()].kind.is_function() {
                 self.pending.push_back(self.project.function_code(id));
             }
             for &(class, method) in self.implementations.get(&id).into_iter().flatten() {
-                if self.used[class] {
+                if self.used[class.get()] {
                     queue.push((method, Reason::Implements(id)));
                 } else {
                     self.waiting.entry(class).or_default().push((method, id));
@@ -534,10 +535,10 @@ impl<'a> Graph<'a> {
         self.implementations
             .iter()
             .filter(|(abstract_method, implementations)| {
-                used[**abstract_method]
+                used[abstract_method.get()]
                     && implementations
                         .iter()
-                        .any(|&(class, method)| method == id && used[class])
+                        .any(|&(class, method)| method == id && used[class.get()])
             })
             .map(|(abstract_method, _)| *abstract_method)
             .collect()
@@ -545,7 +546,7 @@ impl<'a> Graph<'a> {
 
     /// Get what first made a definition used, if the graph keeps it and the definition is used.
     pub(super) fn reason(&self, id: DefinitionId) -> Option<Reason> {
-        self.reasons.as_ref()?[id]
+        self.reasons.as_ref()?[id.get()]
     }
 
     /// Find the reads in the code of a module or function that can stand for a definition, as
@@ -555,7 +556,7 @@ impl<'a> Graph<'a> {
         let Some(uses) = self.uses.get(code) else {
             return reads;
         };
-        let definition = &self.project.definitions[id];
+        let definition = &self.project.definitions[id.get()];
         let mut add = |kind: ReadKind, text: &str| {
             let read = Read {
                 kind,
@@ -567,7 +568,7 @@ impl<'a> Graph<'a> {
         };
         let holds = |ids: Option<&Vec<DefinitionId>>| ids.is_some_and(|ids| ids.contains(&id));
         for (file, name) in &uses.names {
-            if holds(self.by_name[*file].get(name)) {
+            if holds(self.by_name[file.get()].get(name)) {
                 add(ReadKind::Name, name);
             }
         }
@@ -590,7 +591,7 @@ impl<'a> Graph<'a> {
                     .filter(|(name, _)| self.seen.attributes.contains(name))
                     .any(|(_, found)| *found == id)
                 {
-                    add(ReadKind::Module, &self.project.names[*module].name);
+                    add(ReadKind::Module, &self.project.names[module.get()].name);
                 }
             }
             for key in &extra.keys {
@@ -605,7 +606,7 @@ impl<'a> Graph<'a> {
             }
             for module in &extra.stars {
                 if holds(self.public.get(module)) {
-                    add(ReadKind::Star, &self.project.names[*module].name);
+                    add(ReadKind::Star, &self.project.names[module.get()].name);
                 }
             }
         }
@@ -621,28 +622,34 @@ impl<'a> Graph<'a> {
 /// read by their definition.
 fn module_level_definitions(
     project: &Project,
-    file: usize,
+    file: FileId,
 ) -> impl Iterator<Item = (DefinitionId, &Definition)> {
-    let local = &project.facts[file].references.local_definitions;
+    let local = &project.facts[file.get()].references.local_definitions;
     let definitions = project.file_definitions(file).iter().enumerate();
     definitions
         .filter(|(index, definition)| definition.class.is_none() && !local.contains(index))
-        .map(move |(index, definition)| (project.first_definition[file] + index, definition))
+        .map(move |(index, definition)| {
+            (
+                project.id(file, crate::references::Index::new(index)),
+                definition,
+            )
+        })
 }
 
 /// Find the project files that the code of each module and function imports: the module of each
 /// import, and the module that a name imported from it is, if it is one. A module that is imported
 /// runs the packages that it is in, which `run_module` follows.
-fn module_imports(project: &Project) -> FxHashMap<CodeId, Vec<usize>> {
-    let mut imports: FxHashMap<CodeId, Vec<usize>> = FxHashMap::default();
+fn module_imports(project: &Project) -> FxHashMap<CodeId, Vec<FileId>> {
+    let mut imports: FxHashMap<CodeId, Vec<FileId>> = FxHashMap::default();
     for (file, facts) in project.facts.iter().enumerate() {
+        let file = FileId::new(file);
         let references = &facts.references;
-        let module = &project.names[file];
+        let module = &project.names[file.get()];
         let mut add = |code: CodeId, binding: &Binding| {
             let Some(source) = module.resolve(binding.module.as_deref(), binding.level) else {
                 return;
             };
-            let mut found: Vec<usize> = Vec::new();
+            let mut found: Vec<FileId> = Vec::new();
             found.extend(project.files_by_name.get(&source).into_iter().flatten());
             if let Some(name) = &binding.name {
                 let dotted = join(&source, name);
@@ -653,7 +660,7 @@ fn module_imports(project: &Project) -> FxHashMap<CodeId, Vec<usize>> {
             }
         };
         for binding in references.bindings.values().flatten() {
-            add(file, binding);
+            add(project.module_code(file), binding);
         }
         for (function, bindings) in &references.local_bindings {
             let code = project.function_code(project.id(file, *function));
@@ -694,6 +701,7 @@ fn module_imports(project: &Project) -> FxHashMap<CodeId, Vec<usize>> {
             if let Some(first) = module.resolve(Some(&parts[0]), pattern.level) {
                 parts[0] = first;
                 let matching = (0..project.files.len())
+                    .map(FileId::new)
                     .filter(|&other| project.matches_pattern(other, &parts));
                 imports
                     .entry(project.code(file, *owner))
