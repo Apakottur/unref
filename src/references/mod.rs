@@ -30,7 +30,8 @@ use scopes::{Scope, ScopeKind, Target};
 
 pub(crate) use types::{
     Binding, Bindings, ClassString, ConfigObject, FileReads, Hints, Implementer, Import,
-    ImportedRead, Index, ModulePattern, NAME_GAP, Owner, Read, Receiver, References, WholeRead,
+    ImportedRead, Index, LazyReads, ModulePattern, NAME_GAP, Owner, Read, Receiver, References,
+    WholeRead,
 };
 
 /// A bare name or a name qualified by a single identifier, as in `typing.cast`.

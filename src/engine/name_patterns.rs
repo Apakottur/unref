@@ -7,7 +7,7 @@ use rayon::prelude::*;
 use ruff_python_ast::name::Name;
 use rustc_hash::FxHashSet;
 
-use crate::references::{FileReads, ImportedRead, ModulePattern, NAME_GAP, Read, Receiver};
+use crate::references::{ImportedRead, LazyReads, ModulePattern, NAME_GAP, Read, Receiver};
 use crate::resolver::{imported_name, join};
 use crate::sync::Memo;
 
@@ -21,7 +21,7 @@ use super::{Classes, Project};
 /// attributes whose name matches none is read up to that name.
 ///
 /// `reads` are the reads of the files of the project, taken out of their facts.
-pub(super) fn expand_name_patterns(reads: &mut [FileReads], project: &Project, classes: &Classes) {
+pub(super) fn expand_name_patterns(reads: &mut [LazyReads], project: &Project, classes: &Classes) {
     if !project
         .facts
         .iter()
@@ -47,6 +47,7 @@ pub(super) fn expand_name_patterns(reads: &mut [FileReads], project: &Project, c
             if !project.facts[file].references.has_name_patterns {
                 return;
             }
+            let references = references.get_mut();
             let module = &project.names[file].name;
             let reads: Vec<Read> = references
                 .reads
