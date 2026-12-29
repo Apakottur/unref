@@ -4,6 +4,7 @@ mod cache;
 mod classes;
 mod config;
 mod definitions;
+mod directives;
 mod discover;
 mod engine;
 mod external;
