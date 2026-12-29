@@ -13,7 +13,7 @@ use crate::definitions::Definition;
 use crate::frameworks::FrameworkRules;
 use crate::ignores::ignored_codes;
 use crate::models::{Override, fnmatch};
-use crate::modules::resolve;
+use crate::modules::{ModuleFiles, resolve};
 use crate::references::Index;
 
 use super::{DefinitionId, FileId, Project};
@@ -267,7 +267,7 @@ pub(super) fn entry_modules(project: &Project, options: &Config) -> Vec<FileId> 
 /// the method in it if there is one.
 fn entry_objects(
     entry_points: &[String],
-    files_by_name: &FxHashMap<String, Vec<FileId>>,
+    files_by_name: &ModuleFiles,
 ) -> FxHashMap<FileId, FxHashSet<String>> {
     let mut objects: FxHashMap<FileId, FxHashSet<String>> = FxHashMap::default();
     for reference in entry_points {

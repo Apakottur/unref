@@ -9,8 +9,7 @@ pub(super) fn project(sources: &[&str]) -> Project {
         sources: Vec::new(),
         facts: Vec::new(),
         names: Vec::new(),
-        root_names: Vec::new(),
-        files_by_name: FxHashMap::default(),
+        files_by_name: Arc::default(),
         definitions: Vec::new(),
         definition_files: Vec::new(),
         first_definition: Vec::new(),
@@ -33,7 +32,6 @@ pub(super) fn project(sources: &[&str]) -> Project {
         project.files.push(Arc::from(path.as_path()));
         project.sources.push(path);
         project.facts.push(facts);
-        project.root_names.push(None);
     }
     project
 }

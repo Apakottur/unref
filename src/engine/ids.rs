@@ -5,7 +5,7 @@ macro_rules! id {
         #[doc = $doc]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
         #[serde(transparent)]
-        pub(super) struct $name(u32);
+        pub(crate) struct $name(u32);
 
         // Keep the usize hash used by existing semantic cache keys.
         impl std::hash::Hash for $name {
@@ -15,11 +15,11 @@ macro_rules! id {
         }
 
         impl $name {
-            pub(super) fn new(index: usize) -> Self {
+            pub(crate) fn new(index: usize) -> Self {
                 Self(u32::try_from(index).expect("engine index fits in u32"))
             }
 
-            pub(super) fn get(self) -> usize {
+            pub(crate) fn get(self) -> usize {
                 self.0 as usize
             }
         }

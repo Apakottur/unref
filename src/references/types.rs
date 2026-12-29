@@ -8,6 +8,8 @@ use ruff_python_ast::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
+use crate::modules::ModuleName;
+
 /// A name that a module imports: the module it is imported from, as it is written, the number of
 /// leading dots, and the imported name. The name is None for `import module`, which binds the module
 /// itself.
@@ -118,6 +120,15 @@ impl ModulePattern {
             parts: vec![String::new(), String::new()],
             level: 0,
         }
+    }
+
+    /// Get the parts of the pattern with the first one resolved from the module that it is written in.
+    ///
+    /// Returns None if the pattern has more leading dots than there are packages.
+    pub(crate) fn resolve(&self, module: &ModuleName) -> Option<Vec<String>> {
+        let first = module.resolve(Some(&self.parts[0]), self.level)?;
+        let rest = self.parts[1..].iter().cloned();
+        Some(std::iter::once(first).chain(rest).collect())
     }
 
     /// Check whether the name of a module matches the pattern, once its first part is resolved.

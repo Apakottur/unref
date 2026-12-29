@@ -244,7 +244,7 @@ pub(super) fn find_uses(
             let mut first = 0;
             let mut end = dotted.len();
             for (index, attribute) in read.attributes.iter().enumerate() {
-                let module = project.files_by_name.contains_key(&dotted);
+                let module = project.files_by_name.contains(&dotted);
                 dotted.push('.');
                 dotted.push_str(attribute);
                 if module {
@@ -314,21 +314,17 @@ pub(super) fn find_uses(
             uses.entry(*owner).extra_mut().escaped.insert(file);
         }
         for (owner, pattern) in &reads.passed_patterns {
-            let mut parts = pattern.parts.clone();
-            if let Some(first) = project.names[file.get()].resolve(Some(&parts[0]), pattern.level) {
-                parts[0] = first;
+            if let Some(parts) = pattern.resolve(&project.names[file.get()]) {
                 let matching = (0..project.files.len())
                     .map(FileId::new)
-                    .filter(|&module| project.matches_pattern(module, &parts));
+                    .filter(|&module| project.names[module.get()].matches(&parts));
                 for module in matching {
                     uses.entry(*owner).extra_mut().escaped.insert(module);
                 }
             }
         }
         for (owner, pattern, name) in &reads.pattern_reads {
-            let mut parts = pattern.parts.clone();
-            if let Some(first) = project.names[file.get()].resolve(Some(&parts[0]), pattern.level) {
-                parts[0] = first;
+            if let Some(parts) = pattern.resolve(&project.names[file.get()]) {
                 uses.entry(*owner)
                     .extra_mut()
                     .patterns

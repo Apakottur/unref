@@ -10,7 +10,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::definitions::LOCALS;
 use crate::external::{ExternalInputs, ExternalModules};
-use crate::modules::ModuleName;
+use crate::modules::{ModuleFiles, ModuleName};
 use crate::references::Binding;
 use crate::symbols::ModuleSymbols;
 use crate::sync::{Memo, lock, read, write};
@@ -36,7 +36,7 @@ pub(crate) struct Resolver {
     project_count: usize,
     modules: RwLock<Vec<Arc<ModuleSymbols>>>,
     by_path: Mutex<FxHashMap<PathBuf, usize>>,
-    files_by_name: FxHashMap<String, Vec<usize>>,
+    files_by_name: Arc<ModuleFiles>,
     external: Mutex<ExternalModules>,
     project_aliases: Memo<String, Names>,
     star_imported: Memo<String, Arc<StarImport>>,
@@ -82,7 +82,7 @@ impl Resolver {
     /// files of the project by their module name, and the modules outside the project.
     pub(crate) fn new(
         modules: Vec<Arc<ModuleSymbols>>,
-        files_by_name: FxHashMap<String, Vec<usize>>,
+        files_by_name: Arc<ModuleFiles>,
         external: ExternalModules,
     ) -> Self {
         let by_path = modules
@@ -247,7 +247,7 @@ impl Resolver {
             }
             // A name that no module of the project holds is not looked for in the sources of the
             // modules outside it.
-            if trace.within_project && !self.holds(&name) {
+            if trace.within_project && !self.files_by_name.holds(&name) {
                 trace.names.insert(name);
                 continue;
             }
@@ -398,7 +398,10 @@ impl Resolver {
             .collect();
         for (module, rest) in &starts {
             if let Some(files) = self.files_by_name.get(module) {
-                return files.iter().map(|&file| (file, rest.clone())).collect();
+                return files
+                    .iter()
+                    .map(|file| (file.get(), rest.clone()))
+                    .collect();
             }
         }
         for (module, rest) in starts {
@@ -413,18 +416,11 @@ impl Resolver {
         Vec::new()
     }
 
-    /// Tell whether a dotted name is in a module of the project: whether a start of it, shorter than
-    /// the whole, is the name of one.
-    fn holds(&self, name: &str) -> bool {
-        name.match_indices('.')
-            .any(|(index, _)| self.files_by_name.contains_key(&name[..index]))
-    }
-
     /// Tell whether a dotted name can stand for a name of the project without the sources of the
     /// modules outside it being read: whether a module of the project holds it, or its first part is
     /// found where the modules of the project are imported from.
     pub(crate) fn may_hold(&self, name: &str) -> bool {
-        self.holds(name)
+        self.files_by_name.holds(name)
             || name.split_once('.').is_some_and(|(first, _)| {
                 self.in_project_directories.get(first).unwrap_or_else(|| {
                     let found = lock(&self.external).in_project_directories(first);
@@ -436,7 +432,7 @@ impl Resolver {
 
     /// Tell whether a module is found, in the project or outside it.
     pub(crate) fn exists(&self, name: &str) -> bool {
-        self.files_by_name.contains_key(name) || lock(&self.external).exists(name)
+        self.files_by_name.contains(name) || lock(&self.external).exists(name)
     }
 
     /// Get the module that is imported from outside the project by its name, and add its symbols to
