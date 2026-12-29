@@ -82,7 +82,7 @@ pub(crate) struct Definition {
 }
 
 /// What a framework can learn from the first assignment to a variable or attribute.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct Assignment {
     /// For a variable or an attribute that is first assigned with an annotation, the dotted name of
     /// the annotation as it is written, without its type arguments, such as `ClassVar` for
@@ -102,7 +102,58 @@ pub(crate) struct Assignment {
     pub wrapped_by: Option<String>,
 }
 
+/// Definition content independent of source positions and definition indices.
+/// Indices are compared separately for whole-file reuse and interface fingerprints.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DefinitionContent<'a> {
+    kind: &'a Kind,
+    name: &'a String,
+    qualified_name: &'a String,
+    decorators: &'a [String],
+    bases: &'a [String],
+    other_bases: &'a bool,
+    metaclass: &'a Option<String>,
+    unpacked: &'a bool,
+    assignment: &'a Option<Box<Assignment>>,
+}
+
 impl Definition {
+    pub(crate) fn content(&self) -> DefinitionContent<'_> {
+        let Self {
+            line: _,
+            column: _,
+            kind,
+            name,
+            qualified_name,
+            decorators,
+            class: _,
+            function: _,
+            owner: _,
+            merged_into: _,
+            bases,
+            other_bases,
+            metaclass,
+            unpacked,
+            assignment,
+        } = self;
+        DefinitionContent {
+            kind,
+            name,
+            qualified_name,
+            decorators,
+            bases,
+            other_bases,
+            metaclass,
+            unpacked,
+            assignment,
+        }
+    }
+
+    /// Relationships use file-local indices, whose order remains significant.
+    pub(crate) fn relationships(&self) -> [Option<Index>; 4] {
+        [self.class, self.function, self.owner, self.merged_into]
+    }
+
     pub(crate) fn annotation(&self) -> Option<&str> {
         self.assignment.as_ref()?.annotation.as_deref()
     }
