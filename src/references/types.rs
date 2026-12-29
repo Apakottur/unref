@@ -158,31 +158,12 @@ pub(crate) struct WholeRead {
     pub local_import: Option<Binding>,
 }
 
-/// What a Python module refers to, which the engine follows to find what is used.
+/// What a Python module refers to, which the engine follows to find what is used, without the reads
+/// that are in `FileReads`.
 ///
 /// Each reference is made from an owner: the function that it is in, or the module itself.
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct References {
-    /// The reads of the names of the module itself, without the local variables and parameters. A name
-    /// that is listed in `__all__` is read as a plain name. A read of a name that the module
-    /// imports, at its top level or declared `global`, also reads its own name, without the object,
-    /// such as a fallback definition in an `except ImportError`.
-    pub reads: FxHashSet<Read>,
-    /// The reads of the imported names, as for `reads`.
-    pub imported_reads: FxHashSet<ImportedRead>,
-    /// The names that are read as an attribute of something other than a name, such as a call
-    /// (`call().name`) or a local variable, and those that a class pattern matches by keyword.
-    pub attributes: FxHashSet<(Owner, Name)>,
-    /// The names that are read as a member of the class of a method, through its first parameter or
-    /// `super()`.
-    pub members: FxHashSet<(Owner, Receiver, Name)>,
-    /// The string keys that are read from a mapping: `value["name"]`, `value.get("name")`,
-    /// `"name" in value`, or a mapping pattern (`case {"name": ...}`).
-    pub keys: FxHashSet<(Owner, String)>,
-    /// The values that are read as a whole, or passed to a function: `{**value}`, `f(**value)`,
-    /// `for key in value`, `value.items()` or `f(value)`, when the value is the result of a call, or a
-    /// local variable that is assigned one.
-    pub whole_reads: FxHashSet<WholeRead>,
     /// The attributes of the class bodies that are annotated, by their index in the definitions of the
     /// module, each with the dotted names of the types of the annotation and of its elements as they
     /// are written, as `annotation_names` and `annotation_element_names` get them. A field of a
@@ -192,13 +173,6 @@ pub(crate) struct References {
     /// with the dotted names of the annotation as they are written, one for each side of a union. A call
     /// of one that is read whole reads a TypedDict among them whole.
     pub return_types: FxHashMap<Index, Vec<String>>,
-    /// The names that are read as attributes of a module imported by a string with values in it, as
-    /// `module.name` after `module = import_module(f"plugins.{name}")`, each with the modules that it
-    /// can be read from.
-    pub pattern_reads: FxHashSet<(Owner, ModulePattern, Name)>,
-    /// The modules whose names match a pattern that are passed on, as `return module` after
-    /// `module = import_module(f"plugins.{name}")`.
-    pub passed_patterns: FxHashSet<(Owner, ModulePattern)>,
     /// The modules that are imported by their dotted name without `as`, as `import package.module`,
     /// which binds only `package` but runs the module too.
     pub dotted_imports: FxHashSet<(Owner, Binding)>,
@@ -208,8 +182,6 @@ pub(crate) struct References {
     /// The modules whose names match a pattern that are imported by a string with values in it, as
     /// `import_module(f"plugins.{name}")`, without those of a string with no literal part.
     pub pattern_imports: FxHashSet<(Owner, ModulePattern)>,
-    /// The owners that pass on the module itself, as `sys.modules[__name__]`.
-    pub passed_self: FxHashSet<Owner>,
     /// The names that are imported from another module. A star import has the name `*`.
     pub imports: FxHashSet<Import>,
     /// Whether the module defines `__all__`.
@@ -226,17 +198,6 @@ pub(crate) struct References {
     /// The functions and classes that are local variables of a function, by their index in the
     /// definitions of the module. A read of their name elsewhere is not a reference to them.
     pub local_definitions: FxHashSet<usize>,
-    /// The reads of the functions and classes that are local variables of a function, and of the
-    /// members of a class in its class body, each with the index of the definition in the definitions
-    /// of the module.
-    pub local_reads: FxHashSet<(Owner, usize)>,
-    /// The reads of the objects of the functions and classes that are local variables of a function,
-    /// each with the index of the definition in the definitions of the module and the attributes read
-    /// from it, in order, as in `Color.parse` for an enum.
-    pub local_objects: FxHashSet<(Owner, usize, Vec<Name>)>,
-    /// The owners that read every name of the module through its namespace, as by iterating
-    /// `globals()` or passing it on.
-    pub namespace_reads: FxHashSet<Owner>,
     /// Whether the module reads a name built when the code runs, as `getattr(self, f"visit_{kind}")`,
     /// whose literal parts are joined by `NAME_GAP`.
     pub has_name_patterns: bool,
@@ -259,45 +220,24 @@ pub(crate) fn unordered_hash<T: Hash>(items: impl IntoIterator<Item = T>) -> Vec
 impl Hash for References {
     fn hash<H: Hasher>(&self, state: &mut H) {
         let Self {
-            reads,
-            imported_reads,
-            attributes,
-            members,
-            keys,
-            whole_reads,
             field_types,
             return_types,
-            pattern_reads,
-            passed_patterns,
             dotted_imports,
             string_imports,
             pattern_imports,
-            passed_self,
             imports,
             has_all,
             bindings,
             local_bindings,
             aliases,
             local_definitions,
-            local_reads,
-            local_objects,
-            namespace_reads,
             has_name_patterns,
         } = self;
-        unordered_hash(reads.iter()).hash(state);
-        unordered_hash(imported_reads.iter()).hash(state);
-        unordered_hash(attributes.iter()).hash(state);
-        unordered_hash(members.iter()).hash(state);
-        unordered_hash(keys.iter()).hash(state);
-        unordered_hash(whole_reads.iter()).hash(state);
         unordered_hash(field_types.iter()).hash(state);
         unordered_hash(return_types.iter()).hash(state);
-        unordered_hash(pattern_reads.iter()).hash(state);
-        unordered_hash(passed_patterns.iter()).hash(state);
         unordered_hash(dotted_imports.iter()).hash(state);
         unordered_hash(string_imports.iter()).hash(state);
         unordered_hash(pattern_imports.iter()).hash(state);
-        unordered_hash(passed_self.iter()).hash(state);
         unordered_hash(imports.iter()).hash(state);
         has_all.hash(state);
         unordered_hash(bindings.iter()).hash(state);
@@ -309,71 +249,87 @@ impl Hash for References {
         .hash(state);
         unordered_hash(aliases.iter()).hash(state);
         unordered_hash(local_definitions.iter()).hash(state);
-        unordered_hash(local_reads.iter()).hash(state);
-        unordered_hash(local_objects.iter()).hash(state);
-        unordered_hash(namespace_reads.iter()).hash(state);
         has_name_patterns.hash(state);
     }
 }
 
-/// The reads of a module that only the uses of its code are found from, taken out of its references
-/// so that they are freed once its uses are found. Each is as its field of `References`, in a list:
-/// the sets that they are gathered in hold room for more, which the lists that are kept do not.
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub(crate) struct FileReads {
-    pub reads: Vec<Read>,
-    pub imported_reads: Vec<ImportedRead>,
-    pub attributes: Vec<(Owner, Name)>,
-    pub members: Vec<(Owner, Receiver, Name)>,
-    pub keys: Vec<(Owner, String)>,
-    pub whole_reads: Vec<WholeRead>,
-    pub pattern_reads: Vec<(Owner, ModulePattern, Name)>,
-    pub passed_patterns: Vec<(Owner, ModulePattern)>,
-    pub passed_self: Vec<Owner>,
-    pub local_reads: Vec<(Owner, usize)>,
-    pub local_objects: Vec<(Owner, usize, Vec<Name>)>,
-    pub namespace_reads: FxHashSet<Owner>,
+/// Define `ReadSets`, which the walk gathers the reads of a module in, and `FileReads`, which keeps
+/// them, with the same fields: a set of each type in the first, and a list in the second.
+macro_rules! file_reads {
+    ($($(#[$doc:meta])* $field:ident: $read:ty,)*) => {
+        /// The reads of a module as the walk gathers them, each once.
+        #[derive(Debug, Default)]
+        pub(crate) struct ReadSets {
+            $($(#[$doc])* pub $field: FxHashSet<$read>,)*
+        }
+
+        /// The reads of a module that only the uses of its code are found from, apart from its
+        /// references so that they are freed once its uses are found. They are in lists, as the sets
+        /// that they are gathered in hold room for more.
+        #[derive(Debug, Default, Serialize, Deserialize)]
+        pub(crate) struct FileReads {
+            $($(#[$doc])* pub $field: Vec<$read>,)*
+        }
+
+        impl From<ReadSets> for FileReads {
+            fn from(sets: ReadSets) -> Self {
+                Self {
+                    $($field: sets.$field.into_iter().collect(),)*
+                }
+            }
+        }
+
+        impl PartialEq for FileReads {
+            fn eq(&self, other: &Self) -> bool {
+                // The lists are made from sets, so their order has no meaning.
+                $(self.$field.iter().collect::<FxHashSet<_>>()
+                    == other.$field.iter().collect::<FxHashSet<_>>())&&*
+            }
+        }
+    };
 }
 
-impl PartialEq for FileReads {
-    fn eq(&self, other: &Self) -> bool {
-        // These vectors were taken from sets; their storage order has no meaning.
-        let Self {
-            reads,
-            imported_reads,
-            attributes,
-            members,
-            keys,
-            whole_reads,
-            pattern_reads,
-            passed_patterns,
-            passed_self,
-            local_reads,
-            local_objects,
-            namespace_reads,
-        } = self;
-        reads.iter().collect::<FxHashSet<_>>() == other.reads.iter().collect::<FxHashSet<_>>()
-            && imported_reads.iter().collect::<FxHashSet<_>>()
-                == other.imported_reads.iter().collect::<FxHashSet<_>>()
-            && attributes.iter().collect::<FxHashSet<_>>()
-                == other.attributes.iter().collect::<FxHashSet<_>>()
-            && members.iter().collect::<FxHashSet<_>>()
-                == other.members.iter().collect::<FxHashSet<_>>()
-            && keys.iter().collect::<FxHashSet<_>>() == other.keys.iter().collect::<FxHashSet<_>>()
-            && whole_reads.iter().collect::<FxHashSet<_>>()
-                == other.whole_reads.iter().collect::<FxHashSet<_>>()
-            && pattern_reads.iter().collect::<FxHashSet<_>>()
-                == other.pattern_reads.iter().collect::<FxHashSet<_>>()
-            && passed_patterns.iter().collect::<FxHashSet<_>>()
-                == other.passed_patterns.iter().collect::<FxHashSet<_>>()
-            && passed_self.iter().collect::<FxHashSet<_>>()
-                == other.passed_self.iter().collect::<FxHashSet<_>>()
-            && local_reads.iter().collect::<FxHashSet<_>>()
-                == other.local_reads.iter().collect::<FxHashSet<_>>()
-            && local_objects.iter().collect::<FxHashSet<_>>()
-                == other.local_objects.iter().collect::<FxHashSet<_>>()
-            && namespace_reads == &other.namespace_reads
-    }
+file_reads! {
+    /// The reads of the names of the module itself, without the local variables and parameters. A name
+    /// that is listed in `__all__` is read as a plain name. A read of a name that the module
+    /// imports, at its top level or declared `global`, also reads its own name, without the object,
+    /// such as a fallback definition in an `except ImportError`.
+    reads: Read,
+    /// The reads of the imported names, as for `reads`.
+    imported_reads: ImportedRead,
+    /// The names that are read as an attribute of something other than a name, such as a call
+    /// (`call().name`) or a local variable, and those that a class pattern matches by keyword.
+    attributes: (Owner, Name),
+    /// The names that are read as a member of the class of a method, through its first parameter or
+    /// `super()`.
+    members: (Owner, Receiver, Name),
+    /// The string keys that are read from a mapping: `value["name"]`, `value.get("name")`,
+    /// `"name" in value`, or a mapping pattern (`case {"name": ...}`).
+    keys: (Owner, String),
+    /// The values that are read as a whole, or passed to a function: `{**value}`, `f(**value)`,
+    /// `for key in value`, `value.items()` or `f(value)`, when the value is the result of a call, or a
+    /// local variable that is assigned one.
+    whole_reads: WholeRead,
+    /// The names that are read as attributes of a module imported by a string with values in it, as
+    /// `module.name` after `module = import_module(f"plugins.{name}")`, each with the modules that it
+    /// can be read from.
+    pattern_reads: (Owner, ModulePattern, Name),
+    /// The modules whose names match a pattern that are passed on, as `return module` after
+    /// `module = import_module(f"plugins.{name}")`.
+    passed_patterns: (Owner, ModulePattern),
+    /// The owners that pass on the module itself, as `sys.modules[__name__]`.
+    passed_self: Owner,
+    /// The reads of the functions and classes that are local variables of a function, and of the
+    /// members of a class in its class body, each with the index of the definition in the definitions
+    /// of the module.
+    local_reads: (Owner, usize),
+    /// The reads of the objects of the functions and classes that are local variables of a function,
+    /// each with the index of the definition in the definitions of the module and the attributes read
+    /// from it, in order, as in `Color.parse` for an enum.
+    local_objects: (Owner, usize, Vec<Name>),
+    /// The owners that read every name of the module through its namespace, as by iterating
+    /// `globals()` or passing it on.
+    namespace_reads: Owner,
 }
 
 /// The reads of a file, which are decoded from the cache only if its uses have to be found again.
@@ -456,36 +412,6 @@ impl<'de> Deserialize<'de> for LazyReads {
     }
 }
 
-impl References {
-    /// Take the reads that only the uses are found from out of the references, which keep the rest.
-    pub(crate) fn take_reads(&mut self) -> FileReads {
-        FileReads {
-            reads: std::mem::take(&mut self.reads).into_iter().collect(),
-            imported_reads: std::mem::take(&mut self.imported_reads)
-                .into_iter()
-                .collect(),
-            attributes: std::mem::take(&mut self.attributes).into_iter().collect(),
-            members: std::mem::take(&mut self.members).into_iter().collect(),
-            keys: std::mem::take(&mut self.keys).into_iter().collect(),
-            whole_reads: std::mem::take(&mut self.whole_reads).into_iter().collect(),
-            pattern_reads: std::mem::take(&mut self.pattern_reads)
-                .into_iter()
-                .collect(),
-            passed_patterns: std::mem::take(&mut self.passed_patterns)
-                .into_iter()
-                .collect(),
-            passed_self: std::mem::take(&mut self.passed_self).into_iter().collect(),
-            local_reads: std::mem::take(&mut self.local_reads).into_iter().collect(),
-            local_objects: std::mem::take(&mut self.local_objects)
-                .into_iter()
-                .collect(),
-            namespace_reads: std::mem::take(&mut self.namespace_reads)
-                .into_iter()
-                .collect(),
-        }
-    }
-}
-
 /// What a Python module reveals about its values that only the rules of frameworks read, such as the
 /// variables that hold an application of a web framework, or the modules that Django names by a
 /// string. The walk finds them with the references, and the engine leaves them to the frameworks.
@@ -553,6 +479,9 @@ pub(crate) struct Hints {
     /// provides, each with the class, the dotted name of what it calls as it is written, such as
     /// `implementer`, and the dotted names of the interfaces as they are written.
     pub interface_declarations: FxHashSet<(Implementer, String, Vec<String>)>,
+    /// Whether the module reads an attribute named `autodiscover_tasks`, the method of an application
+    /// of Celery that imports the modules of tasks.
+    pub autodiscovers_tasks: bool,
 }
 
 impl Hints {

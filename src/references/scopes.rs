@@ -342,10 +342,8 @@ impl Walker<'_, '_> {
             .extend(defined.values().flatten().copied());
         if let Some(owner) = scope.locals_reader {
             for &index in defined.values().flatten() {
-                self.references.local_reads.insert((owner, index));
-                self.references
-                    .local_objects
-                    .insert((owner, index, Vec::new()));
+                self.reads.local_reads.insert((owner, index));
+                self.reads.local_objects.insert((owner, index, Vec::new()));
             }
         }
         let own_class = scope
@@ -372,7 +370,7 @@ impl Walker<'_, '_> {
                     || names.contains(read.root.as_str())
                     || read.root.contains(NAME_GAP)
                 {
-                    self.references.reads.insert(read);
+                    self.reads.reads.insert(read);
                 }
             }
         };
@@ -380,15 +378,13 @@ impl Walker<'_, '_> {
             let root = read.root.as_str();
             if let Some(pattern) = scope.module_patterns.get(root) {
                 if let Some(first) = read.attributes.first() {
-                    self.references.pattern_reads.insert((
-                        read.owner,
-                        pattern.clone(),
-                        first.clone(),
-                    ));
+                    self.reads
+                        .pattern_reads
+                        .insert((read.owner, pattern.clone(), first.clone()));
                 } else if read.passed && *pattern != ModulePattern::any() {
                     // A module that can be any module of the project is not passed on, as each of
                     // them would be.
-                    self.references
+                    self.reads
                         .passed_patterns
                         .insert((read.owner, pattern.clone()));
                 }
@@ -412,12 +408,12 @@ impl Walker<'_, '_> {
                 // its names are also read from any object.
                 if scope.string_imports.contains(root) {
                     let names = read.attributes.iter().chain(&read.called).cloned();
-                    self.references
+                    self.reads
                         .attributes
                         .extend(names.map(|name| (read.owner, name)));
                 }
                 for binding in bindings {
-                    self.references.imported_reads.insert(ImportedRead {
+                    self.reads.imported_reads.insert(ImportedRead {
                         owner: read.owner,
                         binding: binding.clone(),
                         attributes: read.attributes.clone(),
@@ -428,9 +424,9 @@ impl Walker<'_, '_> {
                 }
             } else if scope.is_local(root) {
                 for &index in defined.get(read.root.as_str()).into_iter().flatten() {
-                    self.references.local_reads.insert((read.owner, index));
+                    self.reads.local_reads.insert((read.owner, index));
                     if read.reads_object {
-                        self.references.local_objects.insert((
+                        self.reads.local_objects.insert((
                             read.owner,
                             index,
                             read.attributes.clone(),
@@ -447,12 +443,10 @@ impl Walker<'_, '_> {
                     && let Some(first) = attributes.next()
                 {
                     let receiver = Receiver::Own(class);
-                    self.references
-                        .members
-                        .insert((read.owner, receiver, first));
+                    self.reads.members.insert((read.owner, receiver, first));
                 }
                 let names = attributes.chain(read.called);
-                self.references
+                self.reads
                     .attributes
                     .extend(names.map(|name| (read.owner, name)));
             } else {

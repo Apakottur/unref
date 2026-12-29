@@ -23,8 +23,7 @@ const CELERY_CURRENT_APP: [&str; 3] = [
     "celery.app.current_app",
     "celery._state.current_app",
 ];
-/// The method of an application that imports the modules of tasks, and the name of such a module.
-const CELERY_AUTODISCOVER: &str = "autodiscover_tasks";
+/// The name of the modules of tasks that `autodiscover_tasks` imports.
 const CELERY_TASKS_MODULE: &str = "tasks";
 /// The decorator of an application that registers a task.
 const CELERY_TASK_DECORATORS: [&str; 1] = ["task"];
@@ -89,19 +88,7 @@ impl Rules for Celery {
     }
 
     fn file(&mut self, context: &Context, module: usize) {
-        let references = context.files[module].references;
-        let reads = references.reads.iter().map(|read| &read.attributes);
-        let imported = references
-            .imported_reads
-            .iter()
-            .map(|read| &read.attributes);
-        self.autodiscovers |= reads
-            .chain(imported)
-            .any(|attributes| attributes.iter().any(|name| name == CELERY_AUTODISCOVER))
-            || references
-                .attributes
-                .iter()
-                .any(|(_, name)| name == CELERY_AUTODISCOVER);
+        self.autodiscovers |= context.files[module].hints.autodiscovers_tasks;
     }
 
     fn members(&self) -> &'static [Members] {

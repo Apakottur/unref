@@ -687,14 +687,6 @@ fn module_imports(project: &Project) -> FxHashMap<CodeId, Vec<FileId>> {
         let patterns = references
             .pattern_imports
             .iter()
-            .chain(&references.passed_patterns)
-            .map(|(owner, pattern)| (owner, pattern))
-            .chain(
-                references
-                    .pattern_reads
-                    .iter()
-                    .map(|(owner, pattern, _)| (owner, pattern)),
-            )
             // Parts without a name, as in `f"{package}.{module}"`, match every module.
             .filter(|(_, pattern)| {
                 let mut characters = pattern.parts.iter().flat_map(|part| part.chars());

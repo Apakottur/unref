@@ -8,6 +8,7 @@ use crate::definitions::{Unwrap, dotted_name, setter_key};
 use crate::resolver::join;
 
 use super::dynamic_imports::string_name;
+use super::hints::AUTODISCOVER_TASKS;
 use super::scopes::ScopeKind;
 use super::type_strings::type_arguments;
 use super::{Index, NAME_GAP, Read, Receiver, Walker, simple_name};
@@ -74,6 +75,10 @@ impl<'a> Walker<'_, '_> {
         if self.symbols_only {
             return;
         }
+        self.hints.autodiscovers_tasks |= attributes
+            .iter()
+            .chain(&called)
+            .any(|name| name == AUTODISCOVER_TASKS);
         let scope = &self.scopes[self.scope];
         if scope.kind == ScopeKind::Class
             && scope.bound.contains(root.as_str())
@@ -82,7 +87,7 @@ impl<'a> Walker<'_, '_> {
         {
             let owner = self.owner;
             let members = scope.members.get(root.as_str()).into_iter().flatten();
-            self.references
+            self.reads
                 .local_reads
                 .extend(members.map(|&index| (owner, index)));
             self.add_attributes(attributes.into_iter().chain(called));
@@ -117,7 +122,7 @@ impl<'a> Walker<'_, '_> {
                 let first = attributes.remove(0);
                 self.add_attributes(attributes);
                 if let Some(class) = self.super_class(call) {
-                    self.references
+                    self.reads
                         .members
                         .insert((self.owner, Receiver::Super(class), first));
                     walk_expr(self, base);
@@ -210,7 +215,7 @@ impl<'a> Walker<'_, '_> {
             }
             _ => {
                 if self.is_own_module(value) {
-                    self.references.passed_self.insert(self.owner);
+                    self.reads.passed_self.insert(self.owner);
                 }
                 self.visit_expr(value);
             }
@@ -243,10 +248,10 @@ impl<'a> Walker<'_, '_> {
         if self.symbols_only {
             return;
         }
-        let owner = self.owner;
-        self.references
-            .attributes
-            .extend(names.into_iter().map(|name| (owner, name)));
+        for name in names {
+            self.hints.autodiscovers_tasks |= name == AUTODISCOVER_TASKS;
+            self.reads.attributes.insert((self.owner, name));
+        }
     }
 
     /// Add what a call refers to.
@@ -257,7 +262,7 @@ impl<'a> Walker<'_, '_> {
         self.add_string_import(call);
         // The namespace of the module, other than to look up a key in it, reads every name of it.
         if self.is_module_namespace_call(call) {
-            self.references.namespace_reads.insert(self.owner);
+            self.reads.namespace_reads.insert(self.owner);
         } else if self.is_builtin_call(call, "locals") {
             let (scope, owner) = (self.scope, self.owner);
             if self.scopes[scope].kind == ScopeKind::Function {

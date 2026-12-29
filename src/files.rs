@@ -163,8 +163,7 @@ pub(crate) fn analyze_file(
         syntax_error(line, column, error.error.to_string()).ending_at(end_line, end_column)
     })?;
 
-    let (definitions, mut references, hints) = walk_module(parsed.syntax(), &positions, false);
-    let reads = references.take_reads();
+    let (definitions, references, reads, hints) = walk_module(parsed.syntax(), &positions, false);
     let Directives {
         ignore_comments,
         ignore_findings,
@@ -223,7 +222,7 @@ pub(crate) fn analyze_symbols(bytes: &[u8]) -> Option<ModuleFacts> {
     let text = decode_source(bytes).ok()?;
     let positions = SourcePositions::new(&text);
     let parsed = ruff_python_parser::parse_module(&text).ok()?;
-    let (definitions, references, _) = walk_module(parsed.syntax(), &positions, true);
+    let (definitions, references, _, _) = walk_module(parsed.syntax(), &positions, true);
     let lazy = Arc::new(lazy_imports(&parsed, &positions, &definitions, &references));
     Some(ModuleFacts {
         definitions,
