@@ -1,20 +1,11 @@
 //! The `# unref: reveal` comments, which ask why the definitions of their line count as used.
 
 use std::path::Path;
-use std::sync::LazyLock;
 
-use regex::Regex;
-use ruff_python_ast::token::{TokenKind, Tokens};
-use ruff_text_size::Ranged;
 use serde::{Deserialize, Serialize};
 
+use crate::directives::Directive;
 use crate::models::{Finding, Rule};
-use crate::positions::{SourcePositions, to_u32};
-
-/// The start of a reveal comment, which is the start of a comment, or follows another comment on its
-/// line.
-static START: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"#\s*unref:\s*reveal").expect("valid pattern"));
 
 /// An `# unref: reveal` comment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,73 +16,56 @@ pub(crate) struct RevealComment {
     pub column: u32,
 }
 
-/// Find the `# unref: reveal` comments of a Python module.
+/// Parse a reveal directive and append its comment or diagnostic.
 ///
-/// `reveal` must be followed by the end of the comment, by spaces, or by another comment. Anything
-/// else, such as `# unref: reveal[x]` or `# unref: revealed`, makes the comment reveal nothing and is
-/// a finding.
-///
-/// Returns the comments that parse, and the findings about the others.
-pub(crate) fn find_reveal_comments(
-    text: &str,
-    tokens: &Tokens,
-    positions: &SourcePositions,
+/// Only whitespace or another comment may follow `reveal`.
+pub(crate) fn parse_reveal_comment(
+    directive: &Directive<'_>,
     path: &Path,
-) -> (Vec<RevealComment>, Vec<Finding>) {
-    let mut comments = Vec::new();
-    let mut findings = Vec::new();
-    // Most modules have no such comment.
-    if !text.contains("unref:") {
-        return (comments, findings);
-    }
-    for token in tokens
+    comments: &mut Vec<RevealComment>,
+    findings: &mut Vec<Finding>,
+) {
+    let rest = directive.characters[directive.end..]
         .iter()
-        .filter(|token| token.kind() == TokenKind::Comment)
-    {
-        let comment = &text[token.range()];
-        let (line, column) = positions.line_column(token.start());
-        // Offsets in the comment count characters, as columns do.
-        let character_offset = |byte: usize| to_u32(comment[..byte].chars().count());
-        for found in START.find_iter(comment) {
-            let rest = comment[found.end()..].trim_start();
-            if rest.is_empty() || rest.starts_with('#') {
-                comments.push(RevealComment {
-                    line,
-                    column: column + character_offset(found.start()),
-                });
-            } else {
-                findings.push(Finding::new(
-                    path.to_path_buf(),
-                    line,
-                    column + character_offset(found.end()),
-                    Rule::RevealedUsage,
-                    "invalid reveal comment: expected nothing after `reveal`".to_string(),
-                ));
-            }
-        }
+        .find(|character| !character.is_whitespace());
+    if rest.is_none() || rest == Some(&'#') {
+        comments.push(RevealComment {
+            line: directive.line,
+            column: directive.column(directive.start),
+        });
+    } else {
+        findings.push(Finding::new(
+            path.to_path_buf(),
+            directive.line,
+            directive.column(directive.end),
+            Rule::RevealedUsage,
+            "invalid reveal comment: expected nothing after `reveal`".to_string(),
+        ));
     }
-    (comments, findings)
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
-    use super::*;
+    use crate::directives::find_directives;
+    use crate::positions::SourcePositions;
 
     type Found = (Vec<(u32, u32)>, Vec<(u32, u32, String)>);
 
     fn find(source: &str) -> Found {
         let parsed = ruff_python_parser::parse_module(source).expect("valid source");
         let positions = SourcePositions::new(source);
-        let (comments, findings) =
-            find_reveal_comments(source, parsed.tokens(), &positions, &PathBuf::from("a.py"));
+        let directives =
+            find_directives(source, parsed.tokens(), &positions, &PathBuf::from("a.py"));
         (
-            comments
+            directives
+                .reveal_comments
                 .iter()
                 .map(|comment| (comment.line, comment.column))
                 .collect(),
-            findings
+            directives
+                .reveal_findings
                 .iter()
                 .map(|finding| (finding.line, finding.column, finding.name.clone()))
                 .collect(),

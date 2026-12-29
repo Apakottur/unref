@@ -1,5 +1,6 @@
 //! What a Python module refers to, as the walk of its syntax tree finds it.
 
+use std::hash::{Hash, Hasher};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -160,7 +161,7 @@ pub(crate) struct WholeRead {
 /// What a Python module refers to, which the engine follows to find what is used.
 ///
 /// Each reference is made from an owner: the function that it is in, or the module itself.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct References {
     /// The reads of the names of the module itself, without the local variables and parameters. A name
     /// that is listed in `__all__` is read as a plain name. A read of a name that the module
@@ -238,6 +239,78 @@ pub(crate) struct References {
     pub has_name_patterns: bool,
 }
 
+/// Feed unordered collections in a stable order, preserving element boundaries and counts.
+pub(crate) fn unordered_hash<T: Hash>(items: impl IntoIterator<Item = T>) -> Vec<u64> {
+    let mut hashes: Vec<_> = items
+        .into_iter()
+        .map(|item| {
+            let mut hash = twox_hash::XxHash3_64::new();
+            item.hash(&mut hash);
+            hash.finish()
+        })
+        .collect();
+    hashes.sort_unstable();
+    hashes
+}
+
+impl Hash for References {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let Self {
+            reads,
+            imported_reads,
+            attributes,
+            members,
+            keys,
+            whole_reads,
+            field_types,
+            return_types,
+            pattern_reads,
+            passed_patterns,
+            string_imports,
+            pattern_imports,
+            passed_self,
+            imports,
+            has_all,
+            bindings,
+            local_bindings,
+            aliases,
+            local_definitions,
+            local_reads,
+            local_objects,
+            namespace_reads,
+            has_name_patterns,
+        } = self;
+        unordered_hash(reads.iter()).hash(state);
+        unordered_hash(imported_reads.iter()).hash(state);
+        unordered_hash(attributes.iter()).hash(state);
+        unordered_hash(members.iter()).hash(state);
+        unordered_hash(keys.iter()).hash(state);
+        unordered_hash(whole_reads.iter()).hash(state);
+        unordered_hash(field_types.iter()).hash(state);
+        unordered_hash(return_types.iter()).hash(state);
+        unordered_hash(pattern_reads.iter()).hash(state);
+        unordered_hash(passed_patterns.iter()).hash(state);
+        unordered_hash(string_imports.iter()).hash(state);
+        unordered_hash(pattern_imports.iter()).hash(state);
+        unordered_hash(passed_self.iter()).hash(state);
+        unordered_hash(imports.iter()).hash(state);
+        has_all.hash(state);
+        unordered_hash(bindings.iter()).hash(state);
+        unordered_hash(
+            local_bindings
+                .iter()
+                .map(|(owner, bindings)| (owner, unordered_hash(bindings.iter()))),
+        )
+        .hash(state);
+        unordered_hash(aliases.iter()).hash(state);
+        unordered_hash(local_definitions.iter()).hash(state);
+        unordered_hash(local_reads.iter()).hash(state);
+        unordered_hash(local_objects.iter()).hash(state);
+        unordered_hash(namespace_reads.iter()).hash(state);
+        has_name_patterns.hash(state);
+    }
+}
+
 /// The reads of a module that only the uses of its code are found from, taken out of its references
 /// so that they are freed once its uses are found. Each is as its field of `References`, in a list:
 /// the sets that they are gathered in hold room for more, which the lists that are kept do not.
@@ -257,6 +330,47 @@ pub(crate) struct FileReads {
     pub namespace_reads: FxHashSet<Owner>,
 }
 
+impl PartialEq for FileReads {
+    fn eq(&self, other: &Self) -> bool {
+        // These vectors were taken from sets; their storage order has no meaning.
+        let Self {
+            reads,
+            imported_reads,
+            attributes,
+            members,
+            keys,
+            whole_reads,
+            pattern_reads,
+            passed_patterns,
+            passed_self,
+            local_reads,
+            local_objects,
+            namespace_reads,
+        } = self;
+        reads.iter().collect::<FxHashSet<_>>() == other.reads.iter().collect::<FxHashSet<_>>()
+            && imported_reads.iter().collect::<FxHashSet<_>>()
+                == other.imported_reads.iter().collect::<FxHashSet<_>>()
+            && attributes.iter().collect::<FxHashSet<_>>()
+                == other.attributes.iter().collect::<FxHashSet<_>>()
+            && members.iter().collect::<FxHashSet<_>>()
+                == other.members.iter().collect::<FxHashSet<_>>()
+            && keys.iter().collect::<FxHashSet<_>>() == other.keys.iter().collect::<FxHashSet<_>>()
+            && whole_reads.iter().collect::<FxHashSet<_>>()
+                == other.whole_reads.iter().collect::<FxHashSet<_>>()
+            && pattern_reads.iter().collect::<FxHashSet<_>>()
+                == other.pattern_reads.iter().collect::<FxHashSet<_>>()
+            && passed_patterns.iter().collect::<FxHashSet<_>>()
+                == other.passed_patterns.iter().collect::<FxHashSet<_>>()
+            && passed_self.iter().collect::<FxHashSet<_>>()
+                == other.passed_self.iter().collect::<FxHashSet<_>>()
+            && local_reads.iter().collect::<FxHashSet<_>>()
+                == other.local_reads.iter().collect::<FxHashSet<_>>()
+            && local_objects.iter().collect::<FxHashSet<_>>()
+                == other.local_objects.iter().collect::<FxHashSet<_>>()
+            && namespace_reads == &other.namespace_reads
+    }
+}
+
 /// The reads of a file, which are decoded from the cache only if its uses have to be found again.
 #[derive(Debug)]
 pub(crate) enum LazyReads {
@@ -265,6 +379,26 @@ pub(crate) enum LazyReads {
 }
 
 impl LazyReads {
+    /// Compare decoded facts, never the serialized collection order. A bad payload is a miss.
+    pub(crate) fn same_reads(&self, other: &Self) -> Option<bool> {
+        fn get(reads: &LazyReads) -> &FileReads {
+            match reads {
+                LazyReads::Decoded(reads) => reads,
+                LazyReads::Encoded(_) => unreachable!("encoded reads were decoded above"),
+            }
+        }
+        let decode = |reads: &Self| match reads {
+            Self::Encoded(bytes) => postcard::from_bytes::<FileReads>(bytes).map(Some).ok(),
+            Self::Decoded(_) => Some(None),
+        };
+        let left = decode(self)?;
+        let right = decode(other)?;
+        Some(
+            left.as_ref().unwrap_or_else(|| get(self))
+                == right.as_ref().unwrap_or_else(|| get(other)),
+        )
+    }
+
     pub(crate) fn get_mut(&mut self) -> &mut FileReads {
         if let Self::Encoded(encoded) = self {
             *self = Self::Decoded(Box::new(Self::decode(encoded)));
@@ -350,7 +484,7 @@ impl References {
 /// What a Python module reveals about its values that only the rules of frameworks read, such as the
 /// variables that hold an application of a web framework, or the modules that Django names by a
 /// string. The walk finds them with the references, and the engine leaves them to the frameworks.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Hints {
     /// The local variables of the functions that are assigned the result of a call.
     pub local_calls: LocalCalls,

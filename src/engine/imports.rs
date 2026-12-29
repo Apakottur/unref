@@ -62,12 +62,17 @@ pub(super) fn is_external_import(
 /// the environment of the project, if there is one, and then in the standard library.
 ///
 /// Returns the directories, with how many of the first of them are those of the project.
-pub(super) fn search_path(roots: Vec<PathBuf>, python: Option<&Path>) -> (Vec<PathBuf>, usize) {
+pub(super) fn search_path(
+    roots: Vec<PathBuf>,
+    python: Option<&Path>,
+    directory: &Path,
+) -> (Vec<PathBuf>, usize) {
     let mut search_path: Vec<PathBuf> = Vec::new();
     let mut seen: FxHashSet<PathBuf> = FxHashSet::default();
     // The directories of `PYTHONPATH` come before the installed packages, as Python puts them.
     let python_path: Vec<PathBuf> = std::env::var_os("PYTHONPATH").map_or_default(|paths| {
         std::env::split_paths(&paths)
+            .map(|path| directory.join(path))
             .filter(|path| path.is_dir())
             .map(|path| resolve(&path))
             .collect()
@@ -78,11 +83,11 @@ pub(super) fn search_path(roots: Vec<PathBuf>, python: Option<&Path>) -> (Vec<Pa
         }
     }
     let project_directories = search_path.len();
-    let installed = python.map_or_default(environment_paths);
+    let installed = python.map_or_default(|python| environment_paths(python, directory));
     for path in python_path
         .into_iter()
         .chain(installed)
-        .chain(standard_library(python))
+        .chain(standard_library(python, directory))
     {
         if seen.insert(path.clone()) {
             search_path.push(path);

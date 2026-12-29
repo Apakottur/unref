@@ -31,9 +31,18 @@ impl Editor {
 
     /// Start the server with the given options and parameters, and finish the handshake.
     fn start_with(options: &[&str], params: Value) -> Self {
+        Self::start_with_environment(options, params, &[])
+    }
+
+    fn start_with_environment(
+        options: &[&str],
+        params: Value,
+        environment: &[(&str, &str)],
+    ) -> Self {
         let mut server = Command::new(env!("CARGO_BIN_EXE_unref"))
             .arg("server")
             .args(options)
+            .envs(environment.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -415,4 +424,69 @@ fn closed_input() {
         .unwrap();
     server.stdin.take().unwrap().flush().unwrap();
     assert!(!server.wait().unwrap().success());
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_workspace_paths() {
+    use std::os::unix::fs::symlink;
+
+    let project = project(&[("main.py", "def function():\n    pass\n")]);
+    let links = tempfile::tempdir().unwrap();
+    let linked = links.path().join("workspace");
+    symlink(project.path(), &linked).unwrap();
+    let editor = Editor::open(&[&linked]);
+    assert_eq!(
+        editor.published_messages(),
+        (linked.join("main.py"), unused("function"))
+    );
+    editor.assert_quiet();
+
+    // Discovery above a linked folder follows the physical parent, not the link's parent.
+    let below = project.path().join("below");
+    fs::create_dir(&below).unwrap();
+    let linked_below = links.path().join("below");
+    symlink(&below, &linked_below).unwrap();
+    let editor = Editor::open(&[&linked_below]);
+    assert_eq!(
+        editor.published_messages(),
+        (
+            project.path().canonicalize().unwrap().join("main.py"),
+            unused("function")
+        )
+    );
+    editor.assert_quiet();
+}
+
+#[test]
+fn relative_python_path_in_each_workspace() {
+    let source =
+        "from dependency import Base\nclass Child(Base):\n    def hook(self): pass\nChild()\n";
+    let first = project(&[("main.py", source)]);
+    let second = project(&[("main.py", source)]);
+    for (project, base) in [
+        (&first, "class Base:\n    def hook(self): pass\n"),
+        (&second, "class Base: pass\n"),
+    ] {
+        fs::create_dir(project.path().join("dependencies")).unwrap();
+        fs::write(project.path().join("dependencies/dependency.py"), base).unwrap();
+        fs::write(
+            project.path().join("pyproject.toml"),
+            "[tool.unref]\nexclude = [\"dependencies\"]\n",
+        )
+        .unwrap();
+    }
+    let editor = Editor::start_with_environment(
+        &[],
+        json!({"capabilities": {}, "workspaceFolders": [folder(first.path()), folder(second.path())]}),
+        &[("PYTHONPATH", "dependencies")],
+    );
+    assert_eq!(
+        editor.published_messages(),
+        (
+            second.path().join("main.py"),
+            vec!["Method 'hook' is unused".to_string()]
+        )
+    );
+    editor.assert_quiet();
 }
