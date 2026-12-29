@@ -31,8 +31,10 @@ use crate::files::{FileFacts, analyze_files};
 use crate::frameworks::{FrameworkRules, ProjectFile, Settings};
 use crate::ignores::ignored_codes;
 use crate::models::{Finding, Framework, Rule};
-use crate::modules::{Directories, ModuleName, import_root, module_name, resolve, root_name};
-use crate::references::{Index, LazyReads, ModulePattern, Owner};
+use crate::modules::{
+    Directories, ModuleFiles, ModuleName, import_root, module_name, resolve, root_name,
+};
+use crate::references::{Index, LazyReads, Owner};
 use crate::resolver::Resolver;
 use crate::symbols::ModuleSymbols;
 use crate::timings::Timings;
@@ -40,7 +42,8 @@ use crate::timings::Timings;
 use class_members::{Classes, Inheritance};
 use findings::{MODULE_LINE, findings, transitive_findings};
 use graph::{Graph, Reachable};
-use ids::{CodeId, DefinitionId, FileId};
+pub(crate) use ids::FileId;
+use ids::{CodeId, DefinitionId};
 use imports::{import_siblings, is_external, is_external_import, missing_packages, search_path};
 use name_patterns::expand_name_patterns;
 use reveals::Revealer;
@@ -61,10 +64,8 @@ struct Project {
     facts: Vec<FileFacts>,
     /// The module name of each file.
     names: Vec<ModuleName>,
-    /// The name that each file is also imported by from the project root, if it has one.
-    root_names: Vec<Option<String>>,
-    /// The files of each module name.
-    files_by_name: FxHashMap<String, Vec<FileId>>,
+    /// The files of each module name, shared with the resolver.
+    files_by_name: Arc<ModuleFiles>,
     /// The definitions of every file, in order.
     definitions: Vec<Definition>,
     /// The file of each definition.
@@ -196,12 +197,9 @@ fn check(
         .par_iter()
         .map(|path| module_name(path, &roots, &directories))
         .collect();
-    let mut files_by_name: FxHashMap<String, Vec<FileId>> = FxHashMap::default();
+    let mut files_by_name = ModuleFiles::default();
     for (index, name) in names.iter().enumerate() {
-        files_by_name
-            .entry(name.name.clone())
-            .or_default()
-            .push(FileId::new(index));
+        files_by_name.insert(&name.name, FileId::new(index));
     }
     let project_root = resolve(&options.root);
     let import_roots: Vec<PathBuf> = sources
@@ -209,18 +207,10 @@ fn check(
         .zip(&names)
         .map(|(source, name)| import_root(source, name))
         .collect();
-    let root_names: Vec<Option<String>> = import_roots
-        .iter()
-        .zip(&names)
-        .map(|(import_root, name)| root_name(import_root, name, &project_root))
-        .collect();
-    for (index, root_name) in root_names.iter().enumerate() {
-        names[index].root.clone_from(root_name);
-        for other in root_name.iter().chain(&names[index].inner) {
-            files_by_name
-                .entry(other.clone())
-                .or_default()
-                .push(FileId::new(index));
+    for (index, (import_root, name)) in import_roots.iter().zip(&mut names).enumerate() {
+        name.root = root_name(import_root, name, &project_root);
+        for other in name.root.iter().chain(&name.inner) {
+            files_by_name.insert(other, FileId::new(index));
         }
     }
     let (search_path, project_directories) = search_path(
@@ -258,8 +248,7 @@ fn check(
         sources,
         facts,
         names,
-        root_names,
-        files_by_name,
+        files_by_name: Arc::new(files_by_name),
         definitions,
         definition_files,
         first_definition,
@@ -279,15 +268,7 @@ fn check(
             ))
         })
         .collect();
-    let resolver = Resolver::new(
-        modules,
-        project
-            .files_by_name
-            .iter()
-            .map(|(name, files)| (name.clone(), files.iter().map(|file| file.get()).collect()))
-            .collect(),
-        external,
-    );
+    let resolver = Resolver::new(modules, project.files_by_name.clone(), external);
     let hierarchy = ClassHierarchy::new(resolver);
     timings.end("symbols");
     let file_definitions: Vec<ProjectFile> = (0..project.files.len())
@@ -323,7 +304,6 @@ fn check(
                 &enabled,
                 &file_definitions,
                 &project.names,
-                &project.root_names,
                 &hierarchy,
                 &Settings {
                     sphinx_configuration: sphinx_configuration.as_ref(),
@@ -483,15 +463,6 @@ fn release<T>(part: T, exits: bool) {
 }
 
 impl Project {
-    /// Check whether a module is named by a pattern, by its name or by its name from the project root,
-    /// given by the literal parts of the pattern, as `ModulePattern` holds them.
-    fn matches_pattern(&self, file: FileId, parts: &[String]) -> bool {
-        ModulePattern::matches(parts, &self.names[file.get()].name)
-            || self.root_names[file.get()]
-                .as_ref()
-                .is_some_and(|root_name| ModulePattern::matches(parts, root_name))
-    }
-
     /// The contiguous storage occupied by a file, including empty files.
     fn definition_range(&self, file: FileId) -> std::ops::Range<usize> {
         let start = self.first_definition[file.get()];
@@ -587,13 +558,6 @@ impl Project {
             || FileId::new(code.get()),
             |id| self.definition_files[id.get()],
         )
-    }
-
-    /// Check whether a dotted name is in a module of the project: whether a start of it, shorter than
-    /// the whole, is the name of one.
-    fn holds(&self, name: &str) -> bool {
-        name.match_indices('.')
-            .any(|(index, _)| self.files_by_name.contains_key(&name[..index]))
     }
 }
 

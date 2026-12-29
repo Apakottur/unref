@@ -2,8 +2,11 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
+use crate::engine::FileId;
+use crate::references::ModulePattern;
 use crate::sync::Memo;
 
 const INIT: &str = "__init__.py";
@@ -44,6 +47,45 @@ impl ModuleName {
             let root = self.root.as_deref()?;
             resolve_relative(root, self.is_package, module, level)
         })
+    }
+
+    /// Check whether the name or the name from the project root matches the parts of a pattern, as
+    /// [`ModulePattern::resolve`] gives them.
+    pub(crate) fn matches(&self, parts: &[String]) -> bool {
+        ModulePattern::matches(parts, &self.name)
+            || self
+                .root
+                .as_ref()
+                .is_some_and(|root| ModulePattern::matches(parts, root))
+    }
+}
+
+/// The files of the project, by each name that they are imported by.
+#[derive(Default)]
+pub(crate) struct ModuleFiles(FxHashMap<String, Vec<FileId>>);
+
+impl ModuleFiles {
+    pub(crate) fn insert(&mut self, name: &str, file: FileId) {
+        self.0.entry(name.to_string()).or_default().push(file);
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<&Vec<FileId>> {
+        self.0.get(name)
+    }
+
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &String> {
+        self.0.keys()
+    }
+
+    /// Check whether a dotted name is in a module of the project: whether a start of it, shorter than
+    /// the whole, is the name of one.
+    pub(crate) fn holds(&self, name: &str) -> bool {
+        name.match_indices('.')
+            .any(|(index, _)| self.contains(&name[..index]))
     }
 }
 

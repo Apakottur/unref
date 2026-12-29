@@ -475,8 +475,8 @@ impl<'a> Graph<'a> {
     fn pattern_read(&self, parts: &[String], name: &Name) -> impl Iterator<Item = DefinitionId> {
         let ids = self.module_level.get(name).into_iter().flatten();
         ids.copied().filter(move |&id| {
-            self.project
-                .matches_pattern(self.project.definition_files[id.get()], parts)
+            let file = self.project.definition_files[id.get()];
+            self.project.names[file.get()].matches(parts)
         })
     }
 
@@ -693,12 +693,10 @@ fn module_imports(project: &Project) -> FxHashMap<CodeId, Vec<FileId>> {
                 characters.any(char::is_alphanumeric)
             });
         for (owner, pattern) in patterns {
-            let mut parts = pattern.parts.clone();
-            if let Some(first) = module.resolve(Some(&parts[0]), pattern.level) {
-                parts[0] = first;
+            if let Some(parts) = pattern.resolve(module) {
                 let matching = (0..project.files.len())
                     .map(FileId::new)
-                    .filter(|&other| project.matches_pattern(other, &parts));
+                    .filter(|&other| project.names[other.get()].matches(&parts));
                 imports
                     .entry(project.code(file, *owner))
                     .or_default()

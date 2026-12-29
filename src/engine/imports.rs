@@ -11,7 +11,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::external::{ExternalModules, environment_paths, standard_library};
 use crate::files::FileFacts;
 use crate::models::{Finding, Rule};
-use crate::modules::{ModuleName, resolve};
+use crate::modules::{ModuleFiles, ModuleName, resolve};
 use crate::references::Binding;
 use crate::resolver::{Resolver, imported_name, join};
 
@@ -37,7 +37,7 @@ pub(super) fn is_external(
         && resolver
             .aliases_written(file.get(), written)
             .iter()
-            .all(|name| !project.holds(name))
+            .all(|name| !project.files_by_name.holds(name))
 }
 
 /// Check whether a function, as it is written after a function-local import of its first name, is
@@ -52,7 +52,7 @@ pub(super) fn is_external_import(
         .split_once('.')
         .map_or("", |(_, attributes)| attributes);
     imported_name(&project.names[file.get()], binding)
-        .is_some_and(|imported| !project.holds(&join(&imported, attributes)))
+        .is_some_and(|imported| !project.files_by_name.holds(&join(&imported, attributes)))
 }
 
 /// Get the directories that a module from outside the project is looked for in.
@@ -108,12 +108,12 @@ pub(super) fn search_path(
 pub(super) fn import_siblings(
     facts: &mut [FileFacts],
     names: &[ModuleName],
-    files_by_name: &FxHashMap<String, Vec<FileId>>,
+    files_by_name: &ModuleFiles,
     external: &mut ExternalModules,
 ) -> FxHashSet<FileId> {
     // The names of the modules and packages of the project, with every package above a module.
     let known: FxHashSet<&str> = files_by_name
-        .keys()
+        .names()
         .flat_map(|name| {
             name.match_indices('.')
                 .map(|(index, _)| &name[..index])

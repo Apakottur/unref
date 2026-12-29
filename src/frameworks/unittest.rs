@@ -96,7 +96,7 @@ impl Rules for Unittest {
             let is_imported = || {
                 [
                     Some(&context.module_names[module].name),
-                    context.root_names[module].as_ref(),
+                    context.module_names[module].root.as_ref(),
                 ]
                 .into_iter()
                 .flatten()

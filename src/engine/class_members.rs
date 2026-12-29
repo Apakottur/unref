@@ -440,7 +440,9 @@ impl<'a> Classes<'a> {
             .flat_map(|dotted| self.by_dotted.get(dotted).into_iter().flatten().copied())
             .collect();
         !classes.is_empty()
-            && names.iter().any(|dotted| !project.holds(dotted))
+            && names
+                .iter()
+                .any(|dotted| !project.files_by_name.holds(dotted))
             && self.members(classes, name).is_none()
     }
 
@@ -571,6 +573,6 @@ fn is_unknown_class(
                     && definition.name == written
             });
         }
-        project.holds(name)
+        project.files_by_name.holds(name)
     })
 }

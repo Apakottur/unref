@@ -91,7 +91,8 @@ impl Rules for Pytest {
     fn runs(&self, context: &Context, module: usize) -> bool {
         context.pytest_file(module) != Collection::Other
             || self.plugins.contains(&context.module_names[module].name)
-            || context.root_names[module]
+            || context.module_names[module]
+                .root
                 .as_ref()
                 .is_some_and(|name| self.plugins.contains(name))
     }

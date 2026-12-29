@@ -106,8 +106,6 @@ pub(crate) struct Context<'a> {
     files: &'a [ProjectFile<'a>],
     /// The module name of each file of the project, by its index.
     module_names: &'a [ModuleName],
-    /// The name that each file is also imported by from the project root, if it has one.
-    root_names: &'a [Option<String>],
     hierarchy: &'a ClassHierarchy,
     /// How pytest collects each file, shared with the search for fixtures.
     pytest_files: OnceLock<Vec<pytest::Collection>>,
@@ -235,14 +233,12 @@ impl<'a> FrameworkRules<'a> {
         frameworks: &FxHashSet<Framework>,
         files: &'a [ProjectFile<'a>],
         module_names: &'a [ModuleName],
-        root_names: &'a [Option<String>],
         hierarchy: &'a ClassHierarchy,
         settings: &Settings,
     ) -> Self {
         let context = Context {
             files,
             module_names,
-            root_names,
             hierarchy,
             pytest_files: OnceLock::new(),
             fixtures: OnceLock::new(),
@@ -441,20 +437,11 @@ impl<'a> Context<'a> {
         module: usize,
         pattern: &ModulePattern,
     ) -> impl Iterator<Item = usize> + '_ {
-        let mut parts = pattern.parts.clone();
-        let resolved = self.module_names[module]
-            .resolve(Some(&parts[0]), pattern.level)
-            .map(|first| {
-                parts[0] = first;
-                parts
-            });
+        let resolved = pattern.resolve(&self.module_names[module]);
         (0..self.module_names.len()).filter(move |&other| {
-            resolved.as_ref().is_some_and(|parts| {
-                ModulePattern::matches(parts, &self.module_names[other].name)
-                    || self.root_names[other]
-                        .as_ref()
-                        .is_some_and(|root_name| ModulePattern::matches(parts, root_name))
-            })
+            resolved
+                .as_ref()
+                .is_some_and(|parts| self.module_names[other].matches(parts))
         })
     }
 
