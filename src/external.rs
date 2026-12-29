@@ -330,13 +330,13 @@ fn read_source(
 /// as `/usr`, or an interpreter such as `.venv/bin/python`.
 ///
 /// Returns the directories that exist, in order.
-pub(crate) fn environment_paths(environment: &Path) -> Vec<PathBuf> {
+pub(crate) fn environment_paths(environment: &Path, directory: &Path) -> Vec<PathBuf> {
     let environment = environment_directory(environment);
     let mut paths = site_paths(&environment);
     // An environment that `uv run --with` makes for one run adds its packages to those of the
     // environment of the project, which it names.
     if let Some(extended) = read_pyvenv_key(&environment, "extends-environment") {
-        paths.extend(site_paths(Path::new(&extended)));
+        paths.extend(site_paths(&directory.join(extended)));
     }
     // `lib64` is often a link to `lib`.
     dedup_resolved(paths)
@@ -397,12 +397,13 @@ fn site_paths(environment: &Path) -> Vec<PathBuf> {
 /// The Python of the environment of the project is used when there is one: the one that a virtual
 /// environment is made from, which its `pyvenv.cfg` names, or the environment itself if it is a
 /// `sys.prefix`. Otherwise it is the first `python3` or `python` on the `PATH`.
-pub(crate) fn standard_library(environment: Option<&Path>) -> Vec<PathBuf> {
+pub(crate) fn standard_library(environment: Option<&Path>, directory: &Path) -> Vec<PathBuf> {
     let (prefixes, version) = match environment {
         Some(environment) => {
             let environment = environment_directory(environment);
             match read_pyvenv(&environment) {
                 Some((home, version)) => {
+                    let home = directory.join(home);
                     let prefixes = home
                         .parent()
                         .map(Path::to_path_buf)
@@ -414,13 +415,13 @@ pub(crate) fn standard_library(environment: Option<&Path>) -> Vec<PathBuf> {
                 // The Python on the `PATH` is often a link into its prefix.
                 None => (
                     std::iter::once(environment)
-                        .chain(path_python_prefixes())
+                        .chain(path_python_prefixes(directory))
                         .collect(),
                     None,
                 ),
             }
         }
-        None => (path_python_prefixes(), None),
+        None => (path_python_prefixes(directory), None),
     };
     for prefix in prefixes {
         let found = standard_library_of(&prefix, version.as_deref());
@@ -505,13 +506,13 @@ fn read_pyvenv(environment: &Path) -> Option<(PathBuf, Option<String>)> {
 }
 
 /// The environment of the first `python3` or `python` on the `PATH`.
-pub(crate) fn path_environment() -> Option<PathBuf> {
-    let interpreter = path_pythons().into_iter().next()?;
+pub(crate) fn path_environment(directory: &Path) -> Option<PathBuf> {
+    let interpreter = path_pythons(directory).into_iter().next()?;
     Some(interpreter_environment(&interpreter))
 }
 
 /// The Pythons on the `PATH`, in the order they are found.
-fn path_pythons() -> Vec<PathBuf> {
+fn path_pythons(working_directory: &Path) -> Vec<PathBuf> {
     let Some(path) = std::env::var_os("PATH") else {
         return Vec::new();
     };
@@ -523,7 +524,7 @@ fn path_pythons() -> Vec<PathBuf> {
     let mut interpreters = Vec::new();
     for directory in std::env::split_paths(&path) {
         for name in names {
-            let interpreter = directory.join(name);
+            let interpreter = working_directory.join(&directory).join(name);
             if interpreter.is_file() {
                 interpreters.push(interpreter);
             }
@@ -533,9 +534,9 @@ fn path_pythons() -> Vec<PathBuf> {
 }
 
 /// The prefixes of the Pythons on the `PATH`, in the order they are found.
-fn path_python_prefixes() -> Vec<PathBuf> {
+fn path_python_prefixes(directory: &Path) -> Vec<PathBuf> {
     let mut prefixes = Vec::new();
-    for interpreter in path_pythons() {
+    for interpreter in path_pythons(directory) {
         let Ok(interpreter) = interpreter.canonicalize() else {
             continue;
         };

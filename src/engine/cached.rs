@@ -30,7 +30,7 @@ use super::{Classes, Project, Uses, search_path};
 pub(super) fn entry(cache: &Cache, options: &Config) -> Option<Entry> {
     let mut hash = XxHash3_64::new();
     hash.write(&postcard::to_allocvec(options).ok()?);
-    std::env::current_dir().ok()?.hash(&mut hash);
+    options.working_directory.hash(&mut hash);
     resolve(&options.root).hash(&mut hash);
     for path in options
         .overrides
@@ -43,9 +43,13 @@ pub(super) fn entry(cache: &Cache, options: &Config) -> Option<Entry> {
     }
     // Project import roots follow from the module names and sources. Rebuild the rest of
     // Python's search path, including PYTHONPATH, the environment and its .pth files.
-    search_path(Vec::new(), options.python.as_deref())
-        .0
-        .hash(&mut hash);
+    search_path(
+        Vec::new(),
+        options.python.as_deref(),
+        &options.working_directory,
+    )
+    .0
+    .hash(&mut hash);
     Some(cache.findings(hash.finish()))
 }
 
