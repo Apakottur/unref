@@ -176,6 +176,15 @@ fn import_relative(
             import
         })
         .collect();
+    references.dotted_imports = std::mem::take(&mut references.dotted_imports)
+        .into_iter()
+        .map(|(owner, mut binding)| {
+            if is_sibling(binding.module.as_deref(), binding.level) {
+                binding.level = 1;
+            }
+            (owner, binding)
+        })
+        .collect();
     for read in &mut file_facts.reads.get_mut().imported_reads {
         if is_sibling(read.binding.module.as_deref(), read.binding.level) {
             read.binding.level = 1;
