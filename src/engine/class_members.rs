@@ -505,35 +505,33 @@ impl<'a> Classes<'a> {
         &self,
         project: &Project,
     ) -> FxHashMap<DefinitionId, Vec<(DefinitionId, DefinitionId)>> {
-        let mut implementations = FxHashMap::default();
-        for (id, file, definition) in project.definitions_by_file() {
-            let Some(class) = project.class_of(id) else {
-                continue;
-            };
-            if !definition.kind.is_function() || definition.decorators.is_empty() {
-                continue;
-            }
-            let Some(by_class) = self.by_member.get(definition.name.as_str()) else {
-                continue;
-            };
-            let class = self.ids[class.get()].expect("definition is a class");
-            let found: Vec<(DefinitionId, DefinitionId)> = self.descendants[class.get()]
-                .iter()
-                .flat_map(|&subclass| {
-                    members_of(by_class, subclass)
-                        .map(move |member| (self.definitions[subclass.get()], member))
-                })
-                .collect();
-            if !found.is_empty()
-                && definition.decorators.iter().any(|decorator| {
-                    self.hierarchy
-                        .resolves_to(file.get(), decorator, &[ABSTRACT_METHOD])
-                })
-            {
-                implementations.insert(id, found);
-            }
-        }
-        implementations
+        // Most definitions are left out before a decorator is resolved, which takes most of the time.
+        (0..project.definitions.len())
+            .into_par_iter()
+            .filter_map(|index| {
+                let id = DefinitionId::new(index);
+                let definition = &project.definitions[index];
+                if !definition.kind.is_function() || definition.decorators.is_empty() {
+                    return None;
+                }
+                let class = self.ids[project.class_of(id)?.get()].expect("definition is a class");
+                let by_class = self.by_member.get(definition.name.as_str())?;
+                let found: Vec<(DefinitionId, DefinitionId)> = self.descendants[class.get()]
+                    .iter()
+                    .flat_map(|&subclass| {
+                        members_of(by_class, subclass)
+                            .map(move |member| (self.definitions[subclass.get()], member))
+                    })
+                    .collect();
+                let file = project.definition_files[index].get();
+                let is_abstract = |decorator: &String| {
+                    let names = &[ABSTRACT_METHOD];
+                    self.hierarchy.resolves_to(file, decorator, names)
+                };
+                (!found.is_empty() && definition.decorators.iter().any(is_abstract))
+                    .then_some((id, found))
+            })
+            .collect()
     }
 }
 
