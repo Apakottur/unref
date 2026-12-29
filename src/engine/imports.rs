@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use rayon::prelude::*;
 use ruff_python_stdlib::builtins::is_python_builtin;
 use ruff_python_stdlib::sys::is_known_standard_library;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -131,6 +132,12 @@ pub(super) fn import_siblings(
         .filter(|&file| facts[file.get()].is_script && package_of(file).is_some())
         .collect();
     let mut seen: FxHashSet<FileId> = pending.iter().copied().collect();
+    // Decode the reads of the scripts on every thread, as the loop below follows one file at a time.
+    facts.par_iter_mut().enumerate().for_each(|(file, facts)| {
+        if seen.contains(&FileId::new(file)) {
+            facts.reads.get_mut();
+        }
+    });
     let mut is_elsewhere: FxHashMap<String, bool> = FxHashMap::default();
     while let Some(file) = pending.pop() {
         let Some(package) = package_of(file) else {
