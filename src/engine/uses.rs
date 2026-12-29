@@ -162,15 +162,7 @@ pub(super) fn find_uses(
     let resolve = |(file, reads): (FileId, FileReads)| finder.file_uses(file, reads);
     let (found, reused) = if let Some(cache) = cache {
         let shared = shared_inputs(project, classes, &finder.typed_dict_names);
-        cache.resolve(
-            reads,
-            project,
-            classes,
-            shared,
-            classes.hierarchy.resolver(),
-            resolve,
-            writes,
-        )
+        cache.resolve(reads, project, classes, shared, resolve, writes)
     } else {
         (
             reads

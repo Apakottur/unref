@@ -74,7 +74,6 @@ module_name_repetitions = "allow"
 doc_markdown = "allow"
 struct_excessive_bools = "allow"
 too_many_lines = "allow"
-too_many_arguments = "allow"
 # Selected restriction and nursery lints.
 clear_with_drain = "warn"
 collection_is_never_read = "warn"

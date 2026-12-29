@@ -140,20 +140,13 @@ fn check(
     if cache.is_none() {
         timings.note("no cache");
     }
-    let mut keys = Vec::new();
-    let mut previous_keys = Vec::new();
-    if let (Some(opened), Some(entry)) = (&cache, &entry)
-        && let Some(findings) = cached::read(
-            entry,
-            opened,
-            &roots,
-            &discovered,
-            &all_sources,
-            &mut keys,
-            &mut previous_keys,
-            timings,
-        )
-    {
+    let (mut keys, cached_findings) = match (&cache, &entry) {
+        (Some(cache), Some(entry)) => {
+            cached::read(entry, cache, &roots, &discovered, &all_sources, timings)
+        }
+        _ => Default::default(),
+    };
+    if let Some(findings) = cached_findings {
         if let Some(cache) = cache {
             cache.save();
         }
@@ -161,9 +154,9 @@ fn check(
         return (findings, false);
     }
     let (mut parsed, syntax_errors) =
-        parse_files(&discovered, all_sources, cache.as_ref(), &mut keys);
+        parse_files(&discovered, all_sources, cache.as_ref(), &mut keys.current);
     let before = cache.as_ref().map_or_else(FxHashMap::default, |cache| {
-        cached::facts_before(cache, &discovered, &previous_keys, &keys)
+        cached::facts_before(cache, &discovered, &keys)
     });
     timings.end("parse and walk");
     let background = cache.is_some() && rayon::current_num_threads() > 1;
@@ -244,7 +237,7 @@ fn check(
     let snapshot = entry.as_ref().filter(|_| !reveals).and_then(|entry| {
         let sources = discovered
             .iter()
-            .zip(&keys)
+            .zip(&keys.current)
             .filter_map(|(path, &key)| (!syntax_errors.contains_key(path)).then_some(key));
         cached::CachedUses::new(
             entry,
@@ -297,7 +290,7 @@ fn check(
         &mut graph,
         kept_now,
         ignored,
-        &overloads,
+        overloads,
         only_reachable,
     );
     timings.end("graph reachability");
@@ -320,12 +313,8 @@ fn check(
         &missing,
         &discovered,
         &syntax_errors,
-        &reached.used,
-        &reached.needed,
-        &reached.needed_modules,
-        &reached.unused_modules,
+        &reached,
         &is_transitive,
-        &overloads,
         revealer.as_ref(),
     );
     if !discovery.errors.is_empty() {
@@ -347,7 +336,14 @@ fn check(
         if let Some(previous) = reused {
             external.include(previous);
         }
-        cached::write(&entry, keys, &discovered, &project, external, &findings);
+        cached::write(
+            &entry,
+            keys.current,
+            &discovered,
+            &project,
+            external,
+            &findings,
+        );
         timings.end("write findings to the cache");
     }
 
@@ -500,6 +496,8 @@ struct Reached {
     needed_modules: Vec<FileId>,
     /// The modules that do not run, in order.
     unused_modules: Vec<FileId>,
+    /// The definition that stands for each definition, as `overload_groups` finds them.
+    overloads: Vec<DefinitionId>,
 }
 
 /// Follow what the kept definitions use, then what the ignored modules and definitions do.
@@ -508,7 +506,7 @@ fn follow_roots(
     graph: &mut Graph,
     kept: Vec<DefinitionId>,
     ignored: Vec<DefinitionId>,
-    overloads: &[DefinitionId],
+    overloads: Vec<DefinitionId>,
     only_reachable: bool,
 ) -> Reached {
     // An ignore comment is needed for a module that does not run without it, or for a definition that
@@ -532,7 +530,7 @@ fn follow_roots(
         .collect();
     let mut used = graph.use_definitions(needed.iter().copied());
     share_used(project, &mut used);
-    share_overloads(overloads, &mut used);
+    share_overloads(&overloads, &mut used);
     let unused: Vec<DefinitionId> = (0..project.definitions.len())
         .map(DefinitionId::new)
         .filter(|id| !used[id.get()])
@@ -547,6 +545,7 @@ fn follow_roots(
         needed,
         needed_modules,
         unused_modules,
+        overloads,
     }
 }
 

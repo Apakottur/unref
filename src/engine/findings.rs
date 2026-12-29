@@ -11,7 +11,7 @@ use crate::models::{Finding, Rule};
 use crate::transitive::transitive;
 
 use super::reveals::{Revealer, reveal_findings};
-use super::{DefinitionId, FileId, Graph, Project};
+use super::{DefinitionId, FileId, Graph, Project, Reached};
 
 /// The line of the finding of an unused module, which an ignore comment on that line ignores.
 pub(super) const MODULE_LINE: u32 = 1;
@@ -127,18 +127,14 @@ pub(super) fn transitive_findings(
 ///
 /// Returns a finding for each unused definition, for each problem with an ignore comment, and for each
 /// file that does not parse, sorted by file, line and column. An overloaded function is one finding,
-/// at the definition that stands for it in `overloads`.
+/// at the definition that stands for it in `reached`.
 pub(super) fn findings(
     project: &Project,
     missing: &FxHashMap<FileId, Vec<Finding>>,
     discovered: &[Arc<Path>],
     syntax_errors: &FxHashMap<Arc<Path>, Finding>,
-    used: &[bool],
-    needed: &[DefinitionId],
-    needed_modules: &[FileId],
-    unused_modules: &[FileId],
+    reached: &Reached,
     is_transitive: &Transitive,
-    overloads: &[DefinitionId],
     revealer: Option<&Revealer>,
 ) -> Vec<Finding> {
     let file_of: FxHashMap<&Arc<Path>, FileId> = project
@@ -157,7 +153,7 @@ pub(super) fn findings(
         let file = file_of[path];
         let mut file_findings: Vec<Finding> = project
             .ids_of_file(file)
-            .filter(|id| !used[id.get()] && overloads[id.get()] == *id)
+            .filter(|id| !reached.used[id.get()] && reached.overloads[id.get()] == *id)
             .map(|id| {
                 let definition = &project.definitions[id.get()];
                 Finding {
@@ -174,7 +170,7 @@ pub(super) fn findings(
             })
             .collect();
         // A module that does not run is a finding at its start, by its name.
-        if unused_modules.binary_search(&file).is_ok() {
+        if reached.unused_modules.binary_search(&file).is_ok() {
             file_findings.push(Finding {
                 transitive: is_transitive.modules.contains(&file),
                 ..Finding::new(
@@ -188,7 +184,8 @@ pub(super) fn findings(
         }
 
         // A code of an ignore comment that ignores nothing is a finding itself.
-        let mut ignored: Vec<(u32, &str)> = needed
+        let mut ignored: Vec<(u32, &str)> = reached
+            .needed
             .iter()
             .filter(|id| project.definition_files[id.get()] == file)
             .map(|id| {
@@ -196,7 +193,7 @@ pub(super) fn findings(
                 (definition.line, definition.kind.code().name())
             })
             .collect();
-        if needed_modules.binary_search(&file).is_ok() {
+        if reached.needed_modules.binary_search(&file).is_ok() {
             ignored.push((MODULE_LINE, Rule::UnusedModule.name()));
         }
         let file_facts = &project.facts[file.get()];
@@ -220,7 +217,7 @@ pub(super) fn findings(
             revealer,
             path,
             file,
-            used,
+            &reached.used,
             &is_transitive.definitions,
         ));
         file_findings.sort_by_key(|finding| (finding.line, finding.column, finding.code.name()));
