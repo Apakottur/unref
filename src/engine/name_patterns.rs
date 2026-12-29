@@ -11,7 +11,7 @@ use crate::references::{ImportedRead, LazyReads, ModulePattern, NAME_GAP, Read, 
 use crate::resolver::{imported_name, join};
 use crate::sync::Memo;
 
-use super::{Classes, Project};
+use super::{Classes, FileId, Project};
 
 /// Replace each name built when the code runs, in the references of the files, by each name of a
 /// definition of the project that it matches, as for a read of that name.
@@ -44,11 +44,12 @@ pub(super) fn expand_name_patterns(reads: &mut [LazyReads], project: &Project, c
         .par_iter_mut()
         .enumerate()
         .for_each(|(file, references)| {
-            if !project.facts[file].references.has_name_patterns {
+            let file = FileId::new(file);
+            if !project.facts[file.get()].references.has_name_patterns {
                 return;
             }
             let references = references.get_mut();
-            let module = &project.names[file].name;
+            let module = &project.names[file.get()].name;
             let reads: Vec<Read> = references
                 .reads
                 .extract_if(.., |read| {
@@ -82,7 +83,8 @@ pub(super) fn expand_name_patterns(reads: &mut [LazyReads], project: &Project, c
                 })
                 .collect();
             for read in reads {
-                let start = imported_name(&project.names[file], &read.binding).unwrap_or_default();
+                let start =
+                    imported_name(&project.names[file.get()], &read.binding).unwrap_or_default();
                 for (attributes, called) in
                     matcher.chains(classes, &start, &read.attributes, read.called.as_ref())
                 {
@@ -93,7 +95,6 @@ pub(super) fn expand_name_patterns(reads: &mut [LazyReads], project: &Project, c
                     });
                 }
             }
-            let first = project.first_definition[file];
             let members: Vec<_> = references
                 .members
                 .extract_if(.., |(_, _, name)| is_pattern(name))
@@ -101,7 +102,7 @@ pub(super) fn expand_name_patterns(reads: &mut [LazyReads], project: &Project, c
             for (owner, receiver, name) in members {
                 let (Receiver::Own(class) | Receiver::Super(class)) = receiver;
                 let is_super = matches!(receiver, Receiver::Super(_));
-                let class = first + class.get();
+                let class = project.id(file, class);
                 for name in matcher.matches(&name).iter() {
                     if classes
                         .read_from_own(class, name, is_super)
