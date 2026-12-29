@@ -6,7 +6,8 @@ use ruff_python_ast::{self as ast, Expr, Operator};
 use crate::definitions::{Unwrap, dotted_name};
 use crate::resolver::join;
 
-use super::{Binding, ModulePattern, NAME_GAP, Walker};
+use super::definitions::string_literals;
+use super::{Binding, ModulePattern, NAME_GAP, Walker, simple_name};
 
 /// What a call that imports a module by a string gives.
 pub(super) enum StringImport {
@@ -17,6 +18,17 @@ pub(super) enum StringImport {
     Pattern(ModulePattern),
 }
 
+/// A function that imports a module by a string.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Loader {
+    /// `importlib.import_module`.
+    ImportModule,
+    /// `__import__`.
+    Import,
+    /// `runpy.run_module`, which gives the names of the module rather than the module.
+    RunModule,
+}
+
 /// A part of a string that is built by an f-string or by `+`.
 enum Part<'a> {
     Literal(String),
@@ -24,41 +36,53 @@ enum Part<'a> {
 }
 
 impl Walker<'_, '_> {
-    /// Find the module that a call imports by a string, if it is `importlib.import_module(name)` or
-    /// `__import__(name)`.
-    ///
-    /// A string relative to a package, as in `import_module(".name", __package__)`, is relative to
-    /// the module that holds the call, or to the package given as a string. So is a string that
-    /// starts with `__name__` or `__package__`, as in `f"{__name__}.name"`, and one that starts with
-    /// the `__name__` of an imported module is relative to that module. A string with values in it
-    /// gives a module whose name matches its literal parts, in order. `__import__` gives the top
-    /// package of the module, or the module itself with a `fromlist`.
+    /// Find the module that a call gives, if it is `importlib.import_module(name)` or
+    /// `__import__(name)`. `__import__` gives the top package of the module, or the module itself with
+    /// a `fromlist`.
     pub(super) fn string_import(&self, value: &Expr) -> Option<StringImport> {
         let Expr::Call(call) = value else {
             return None;
         };
-        self.string_import_call(call)
+        let loader = self.loader(&call.func)?;
+        if loader == Loader::RunModule {
+            return None;
+        }
+        if loader == Loader::Import && call.arguments.find_argument_value("fromlist", 3).is_none() {
+            return Some(match call.arguments.find_argument_value("name", 0)? {
+                Expr::StringLiteral(literal) => {
+                    StringImport::Exact(top_package(literal.value.to_str()).to_string(), 0)
+                }
+                _ => StringImport::Pattern(ModulePattern::any()),
+            });
+        }
+        self.loaded_module(loader, &call.arguments)
     }
 
-    /// Keep the module that a call imports by a string, which runs the module wherever the call is.
+    /// Keep the modules that a call imports by a string, which runs them wherever the call is.
     pub(super) fn add_string_import(&mut self, call: &ast::ExprCall) {
-        // Most calls are not of a function with one of these names.
-        let name = match &*call.func {
-            Expr::Name(name) => name.id.as_str(),
-            Expr::Attribute(attribute) => attribute.attr.as_str(),
-            _ => return,
-        };
-        if !matches!(name, "import_module" | "__import__") {
+        let Some(loader) = self.loader(&call.func) else {
             return;
-        }
-        match self.string_import_call(call) {
+        };
+        match self.loaded_module(loader, &call.arguments) {
             Some(StringImport::Exact(module, level)) => {
-                let binding = Binding {
-                    module: Some(module.into()),
-                    level,
-                    name: None,
+                let module = Name::new(module);
+                let mut add = |module: &str, name: Option<Name>| {
+                    let binding = Binding {
+                        module: Some(Name::new(module)),
+                        level,
+                        name,
+                    };
+                    self.references.string_imports.insert((self.owner, binding));
                 };
-                self.references.string_imports.insert((self.owner, binding));
+                add(&module, None);
+                if loader == Loader::Import {
+                    // The top package runs even if the module is not found.
+                    add(top_package(&module), None);
+                    let names = call.arguments.find_argument_value("fromlist", 3);
+                    for name in string_literals(names) {
+                        add(&module, Some(name.into()));
+                    }
+                }
             }
             Some(StringImport::Pattern(pattern)) if pattern != ModulePattern::any() => {
                 self.references
@@ -69,32 +93,52 @@ impl Walker<'_, '_> {
         }
     }
 
-    /// Find the module that a call imports by a string, as `string_import` does.
-    fn string_import_call(&self, call: &ast::ExprCall) -> Option<StringImport> {
-        let arguments = &call.arguments;
-        let (name, package) = match dotted_name(&call.func, Unwrap::Call)?.as_str() {
-            "importlib.import_module" | "import_module" => (
-                arguments.find_argument_value("name", 0)?,
-                arguments.find_argument_value("package", 1),
-            ),
-            "__import__" => {
-                let name = arguments.find_argument_value("name", 0)?;
-                if arguments.find_argument_value("fromlist", 3).is_none() {
-                    return Some(match name {
-                        Expr::StringLiteral(literal) => {
-                            let module = literal.value.to_str();
-                            let top = module.split('.').next().unwrap_or(module);
-                            StringImport::Exact(top.to_string(), 0)
-                        }
-                        _ => StringImport::Pattern(ModulePattern::any()),
-                    });
-                }
-                (name, None)
-            }
+    /// Get the function that a call calls, if it imports a module by a string.
+    fn loader(&self, function: &Expr) -> Option<Loader> {
+        let (base, name) = simple_name(function)?;
+        match (base, name) {
+            ("" | "importlib", "import_module") => return Some(Loader::ImportModule),
+            ("", "__import__") => return Some(Loader::Import),
+            // Most calls are not of a function with one of these names.
+            (_, "import_module" | "run_module") => {}
+            ("", _) if self.loader_aliases.contains(name) => {}
+            _ => return None,
+        }
+        let binding = self.import_of(if base.is_empty() { name } else { base })?;
+        let module = binding.module.as_deref()?;
+        let function = match &binding.name {
+            Some(function) if base.is_empty() => function.as_str(),
+            None if !base.is_empty() => name,
             _ => return None,
         };
+        match (binding.level, module, function) {
+            (0, "importlib", "import_module") => Some(Loader::ImportModule),
+            (0, "runpy", "run_module") => Some(Loader::RunModule),
+            _ => None,
+        }
+    }
+
+    /// Find the module that a function that imports a module by a string imports.
+    ///
+    /// A string relative to a package, as in `import_module(".name", __package__)`, is relative to
+    /// the module that holds the call, or to the package given as a string. So is a string that
+    /// starts with `__name__` or `__package__`, as in `f"{__name__}.name"`, and one that starts with
+    /// the `__name__` of an imported module is relative to that module. A string with values in it
+    /// gives a module whose name matches its literal parts, in order.
+    fn loaded_module(&self, loader: Loader, arguments: &ast::Arguments) -> Option<StringImport> {
+        let name = match loader {
+            Loader::RunModule => "mod_name",
+            Loader::ImportModule | Loader::Import => "name",
+        };
+        let name = arguments.find_argument_value(name, 0)?;
+        let package = (loader == Loader::ImportModule)
+            .then(|| arguments.find_argument_value("package", 1))
+            .flatten();
         let any = || Some(StringImport::Pattern(ModulePattern::any()));
-        let mut parts = string_parts(name).into_iter().peekable();
+        let mut parts = string_parts(name)
+            .into_iter()
+            .skip_while(|part| matches!(part, Part::Literal(literal) if literal.is_empty()))
+            .peekable();
         // The module that a leading `__name__` stands for, as written with its leading dots. The
         // `__name__` of a module that is not imported is any name.
         let start = match parts.peek() {
@@ -129,6 +173,7 @@ impl Walker<'_, '_> {
                 Part::Value(_) => literals.push(String::new()),
             }
         }
+        let is_pattern = literals.len() > 1;
         let first = &literals[0];
         let (first, level) = match start {
             (module, 0) if module.is_empty() => {
@@ -142,7 +187,7 @@ impl Walker<'_, '_> {
                         (rest, u32::try_from(dots).ok()?)
                     }
                     (1, Some(Expr::StringLiteral(package))) => {
-                        (join(package.value.to_str(), &rest), 0)
+                        (join_part(package.value.to_str(), &rest, is_pattern), 0)
                     }
                     // Relative to a package that is only known when the code runs.
                     _ => return any(),
@@ -150,8 +195,8 @@ impl Walker<'_, '_> {
             }
             // The rest goes on from the module, as in `f"{__name__}.name"`.
             (module, level) => match first.strip_prefix('.') {
-                Some(rest) => (join(&module, rest), level),
-                None if first.is_empty() && literals.len() > 1 => (module, level),
+                Some(rest) => (join_part(&module, rest, is_pattern), level),
+                None if first.is_empty() && is_pattern => (module, level),
                 None => return any(),
             },
         };
@@ -171,6 +216,21 @@ impl Walker<'_, '_> {
     pub(super) fn import_of(&self, name: &str) -> Option<&Binding> {
         self.local_import(name)
             .or_else(|| self.scopes[0].imports.get(name)?.first())
+    }
+}
+
+/// Get the first part of the dotted name of a module.
+fn top_package(module: &str) -> &str {
+    module.split('.').next().unwrap_or(module)
+}
+
+/// Join a module and the start of the name of a module in it. In a pattern, an empty start keeps the
+/// dot after the module, so that `plugins.` does not match `plugins_other`.
+fn join_part(module: &str, start: &str, is_pattern: bool) -> String {
+    if start.is_empty() && is_pattern && !module.is_empty() {
+        [module, "."].concat()
+    } else {
+        join(module, start)
     }
 }
 
@@ -240,7 +300,7 @@ fn string_parts(value: &Expr) -> Vec<Part<'_>> {
                 let mut parts = vec![Part::Literal(
                     segments.next().unwrap_or_default().to_string(),
                 )];
-                for segment in segments {
+                for (index, segment) in segments.enumerate() {
                     // Each value replaces a conversion, such as `%s` or `%(name)s`.
                     let named = segment
                         .strip_prefix('(')
@@ -250,7 +310,17 @@ fn string_parts(value: &Expr) -> Vec<Part<'_>> {
                         .trim_start_matches(|char: char| !char.is_ascii_alphabetic())
                         .get(1..)
                         .unwrap_or_default();
-                    parts.extend([Part::Value(&binary.right), Part::Literal(rest.to_string())]);
+                    let value = match &*binary.right {
+                        Expr::Tuple(tuple) if named.is_none() => {
+                            let mut values = tuple
+                                .elts
+                                .iter()
+                                .take_while(|value| !value.is_starred_expr());
+                            values.nth(index).unwrap_or(&binary.right)
+                        }
+                        right => right,
+                    };
+                    parts.extend([Part::Value(value), Part::Literal(rest.to_string())]);
                 }
                 parts
             }
@@ -262,8 +332,9 @@ fn string_parts(value: &Expr) -> Vec<Part<'_>> {
 }
 
 /// Split a string built by `str.format` into its parts, as `"visit_{}".format(kind)`, by its replacement
-/// fields, whatever their values are.
-fn format_parts<'a>(value: &'a Expr, call: &ast::ExprCall) -> Option<Vec<Part<'a>>> {
+/// fields. The value of a field that is more than the name or the position of an argument is the
+/// whole string.
+fn format_parts<'a>(value: &'a Expr, call: &'a ast::ExprCall) -> Option<Vec<Part<'a>>> {
     let Expr::Attribute(func) = &*call.func else {
         return None;
     };
@@ -274,6 +345,7 @@ fn format_parts<'a>(value: &'a Expr, call: &ast::ExprCall) -> Option<Vec<Part<'a
         return None;
     }
     let mut parts = Vec::new();
+    let mut position = 0;
     let mut literal = String::new();
     let mut chars = template.value.to_str().chars().peekable();
     while let Some(char) = chars.next() {
@@ -283,13 +355,26 @@ fn format_parts<'a>(value: &'a Expr, call: &ast::ExprCall) -> Option<Vec<Part<'a
                 literal.push(char);
             }
             '{' => {
-                // A field that is not closed is not a template.
-                if chars.by_ref().all(|inner| inner != '}') {
-                    return None;
+                let mut field = String::new();
+                loop {
+                    // A field that is not closed is not a template.
+                    match chars.next()? {
+                        '}' => break,
+                        inner => field.push(inner),
+                    }
                 }
+                let argument = if field.is_empty() {
+                    position += 1;
+                    call.arguments.find_positional(position - 1)
+                } else if let Ok(index) = field.parse() {
+                    call.arguments.find_positional(index)
+                } else {
+                    let keyword = call.arguments.find_keyword(&field);
+                    keyword.map(|keyword| &keyword.value)
+                };
                 parts.extend([
                     Part::Literal(std::mem::take(&mut literal)),
-                    Part::Value(value),
+                    Part::Value(argument.unwrap_or(value)),
                 ]);
             }
             _ => literal.push(char),

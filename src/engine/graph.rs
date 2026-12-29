@@ -779,6 +779,20 @@ fn module_imports(project: &Project) -> FxHashMap<CodeId, Vec<FileId>> {
                 name: (import.name != "*").then(|| import.name.clone()),
             };
             add(project.code(file, import.owner), &binding);
+            if import.name == "*"
+                && let Some(source) = module.resolve(import.module.as_deref(), import.level)
+            {
+                // A star import of a package also imports the submodules in its `__all__`.
+                for &package in project.files_by_name.get(&source).into_iter().flatten() {
+                    for name in &project.facts[package.get()].references.unbound_all {
+                        let binding = Binding {
+                            name: Some(name.clone()),
+                            ..binding.clone()
+                        };
+                        add(project.code(file, import.owner), &binding);
+                    }
+                }
+            }
         }
         for (owner, binding) in references
             .dotted_imports
@@ -788,16 +802,13 @@ fn module_imports(project: &Project) -> FxHashMap<CodeId, Vec<FileId>> {
             add(project.code(file, *owner), binding);
         }
         // A string with values in it can name any of the modules that match its literal parts.
-        let patterns = references
-            .pattern_imports
-            .iter()
+        for (owner, pattern) in &references.pattern_imports {
             // Parts without a name, as in `f"{package}.{module}"`, match every module.
-            .filter(|(_, pattern)| {
-                let mut characters = pattern.parts.iter().flat_map(|part| part.chars());
+            let parts = pattern.resolve(module).filter(|parts| {
+                let mut characters = parts.iter().flat_map(|part| part.chars());
                 characters.any(char::is_alphanumeric)
             });
-        for (owner, pattern) in patterns {
-            if let Some(parts) = pattern.resolve(module) {
+            if let Some(parts) = parts {
                 let matching = (0..project.files.len())
                     .map(FileId::new)
                     .filter(|&other| project.names[other.get()].matches(&parts));

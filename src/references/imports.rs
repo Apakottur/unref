@@ -57,6 +57,11 @@ impl Walker<'_, '_> {
                 level: import.level,
                 name: alias.name.id.clone(),
             });
+            if let Some(asname) = &alias.asname
+                && matches!(alias.name.as_str(), "import_module" | "run_module")
+            {
+                self.loader_aliases.insert(asname.id.clone());
+            }
             let bound = alias.asname.as_ref().unwrap_or(&alias.name).to_string();
             // `from module import name as name` at the top level re-exports the name, as `__all__`
             // does, which is the convention of type checkers. An import in a class body binds an
