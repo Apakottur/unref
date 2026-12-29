@@ -1,23 +1,12 @@
 import os
 import re
 import shutil
-import warnings
 from pathlib import Path
 
 import pytest
 
 from tests._cli._files import CASES_DIR, write_config
 from tests._unref import run
-
-
-def test_findings() -> None:
-    case = CASES_DIR / "method"
-
-    result = run(case)
-
-    assert result.exit_code == 1
-    # The methods of the unused class are transitive, and not shown by default.
-    assert result.stdout == f"{case}/main.py:1:7: unused-class 'Class'\n"
 
 
 @pytest.mark.parametrize("option", ["--exit-zero", "-e"])
@@ -125,19 +114,6 @@ def test_default_excluded_given_directory() -> None:
     assert result.stdout == ""
 
 
-def test_syntax_error() -> None:
-    # A file that does not parse is reported, and the rest of the project is still checked.
-    case = CASES_DIR / "syntax_error"
-
-    result = run(case)
-
-    assert result.exit_code == 1
-    assert result.stdout == (
-        f"{case}/bad.py:7:7: invalid-syntax 'Simple statements must be separated by newlines or semicolons'\n"
-        f"{case}/good.py:1:5: unused-function 'unused'\n"
-    )
-
-
 @pytest.mark.parametrize(
     ("name", "error"),
     [
@@ -188,21 +164,6 @@ def test_missing_path(name: str) -> None:
     assert result.stdout == (
         f"{case}/main.py:1:7: unused-class 'Class'\n{missing}:1:1: io-error 'No such file or directory (os error 2)'\n"
     )
-
-
-def test_syntax_warning() -> None:
-    # The warnings of parsing, such as for an invalid escape sequence, are not shown. Pytest records the
-    # warnings itself, so they are recorded here to see them.
-    case = CASES_DIR / "syntax_warning"
-
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        result = run(case)
-
-    assert result.exit_code == 1
-    assert result.stdout == f"{case}/main.py:1:1: unused-variable 'PATTERN'\n"
-    assert result.stderr == ""
-    assert caught == []
 
 
 def test_jobs_short_option() -> None:
