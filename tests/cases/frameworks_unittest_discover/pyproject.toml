@@ -1,0 +1,7 @@
+[tool.unref]
+strict-entry-points = true
+python = ".venv"
+
+# Only unittest runs the tests.
+[tool.unref.frameworks]
+pytest = false
