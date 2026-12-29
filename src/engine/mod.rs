@@ -21,7 +21,7 @@ use std::sync::Arc;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::cache::{Cache, schedule};
+use crate::cache::{Cache, Table, schedule};
 use crate::classes::ClassHierarchy;
 use crate::config::Config;
 use crate::definitions::Definition;
@@ -160,23 +160,8 @@ fn check(
         timings.end("cached findings");
         return (findings, false);
     }
-    let mut syntax_errors: FxHashMap<Arc<Path>, Finding> = FxHashMap::default();
-    let mut files = Vec::new();
-    let mut facts = Vec::new();
-    let mut sources = Vec::new();
-    let results = analyze_files(&discovered, cache.as_ref(), &mut keys);
-    for ((path, source), result) in discovered.iter().zip(all_sources).zip(results) {
-        match result {
-            Ok(file_facts) => {
-                files.push(path.clone());
-                sources.push(source);
-                facts.push(file_facts);
-            }
-            Err(finding) => {
-                syntax_errors.insert(path.clone(), finding);
-            }
-        }
-    }
+    let (mut parsed, syntax_errors) =
+        parse_files(&discovered, all_sources, cache.as_ref(), &mut keys);
     let before = cache.as_ref().map_or_else(FxHashMap::default, |cache| {
         cached::facts_before(cache, &discovered, &previous_keys, &keys)
     });
@@ -191,96 +176,31 @@ fn check(
         }
     }
 
-    // Naming a module reads the directories above it, which takes most of the time of this phase.
-    let directories = Directories::default();
-    let mut names: Vec<ModuleName> = files
-        .par_iter()
-        .map(|path| module_name(path, &roots, &directories))
-        .collect();
-    let mut files_by_name = ModuleFiles::default();
-    for (index, name) in names.iter().enumerate() {
-        files_by_name.insert(&name.name, FileId::new(index));
-    }
-    let project_root = resolve(&options.root);
-    let import_roots: Vec<PathBuf> = sources
-        .iter()
-        .zip(&names)
-        .map(|(source, name)| import_root(source, name))
-        .collect();
-    for (index, (import_root, name)) in import_roots.iter().zip(&mut names).enumerate() {
-        name.root = root_name(import_root, name, &project_root);
-        for other in name.root.iter().chain(&name.inner) {
-            files_by_name.insert(other, FileId::new(index));
-        }
-    }
-    let (search_path, project_directories) = search_path(
-        import_roots,
-        options.python.as_deref(),
-        &options.working_directory,
-    );
-    let mut external = ExternalModules::new(search_path, project_directories, externals.clone());
-    let siblings = import_siblings(&mut facts, &names, &files_by_name, &mut external);
+    let NamedModules {
+        names,
+        files_by_name,
+        external,
+        siblings,
+    } = name_modules(options, &roots, &mut parsed, externals.clone());
     timings.end("module names and sibling imports");
 
-    // The lists are as long as the project is large, so they are given their size at once: a list that
-    // grows holds up to twice what it needs.
-    let count: usize = facts.iter().map(|facts| facts.definitions.len()).sum();
-    let mut definitions = Vec::with_capacity(count);
-    let mut definition_files = Vec::with_capacity(count);
-    let mut first_definition = Vec::with_capacity(facts.len());
-    for (index, file_facts) in facts.iter_mut().enumerate() {
-        first_definition.push(definitions.len());
-        let file_definitions = std::mem::take(&mut file_facts.definitions);
-        definition_files.extend(std::iter::repeat_n(
-            FileId::new(index),
-            file_definitions.len(),
-        ));
-        definitions.extend(file_definitions);
-    }
     // The reads that only the uses are found from are taken out of the facts, which are kept for the
     // whole check, so that those of each file are freed once its uses are found.
-    let mut reads: Vec<LazyReads> = facts
+    let mut reads: Vec<LazyReads> = parsed
+        .facts
         .iter_mut()
         .map(|file_facts| std::mem::take(&mut file_facts.reads))
         .collect();
-    let project = Project {
-        files,
-        sources,
-        facts,
-        names,
-        files_by_name: Arc::new(files_by_name),
-        definitions,
-        definition_files,
-        first_definition,
-    };
+    let project = Project::new(parsed, names, files_by_name);
 
-    let modules: Vec<Arc<ModuleSymbols>> = (0..project.files.len())
-        .into_par_iter()
-        .map(FileId::new)
-        .map(|index| {
-            let file_facts = &project.facts[index.get()];
-            Arc::new(ModuleSymbols::of(
-                project.files[index.get()].clone(),
-                project.names[index.get()].clone(),
-                project.file_definitions(index),
-                &file_facts.references,
-                file_facts.lazy.clone(),
-            ))
-        })
-        .collect();
-    let resolver = Resolver::new(modules, project.files_by_name.clone(), external);
+    let resolver = Resolver::new(
+        module_symbols(&project),
+        project.files_by_name.clone(),
+        external,
+    );
     let hierarchy = ClassHierarchy::new(resolver);
     timings.end("symbols");
-    let file_definitions: Vec<ProjectFile> = (0..project.files.len())
-        .map(FileId::new)
-        .map(|index| ProjectFile {
-            path: &project.files[index.get()],
-            source: &project.sources[index.get()],
-            definitions: project.file_definitions(index),
-            references: &project.facts[index.get()].references,
-            hints: &project.facts[index.get()].hints,
-        })
-        .collect();
+    let file_definitions = project_files(&project);
     let sphinx_configuration: Option<FxHashSet<PathBuf>> = options
         .sphinx_configuration
         .as_ref()
@@ -372,51 +292,38 @@ fn check(
         },
     );
 
-    // An ignore comment is needed for a module that does not run without it, or for a definition that
-    // is unused without it. Such a module then runs, such a definition is used, and so is what they
-    // use.
-    graph.use_definitions(kept_now);
-    let needed_modules: Vec<FileId> = (0..project.files.len())
-        .map(FileId::new)
-        .filter(|&file| {
-            only_reachable
-                && !graph.is_live(file)
-                && ignored_codes(&project.facts[file.get()].ignore_comments)
-                    .contains(&(MODULE_LINE, Rule::UnusedModule.name()))
-        })
-        .collect();
-    graph.run_modules(needed_modules.iter().copied());
-    let kept_used = graph.use_definitions([]);
-    let needed: Vec<DefinitionId> = ignored
-        .into_iter()
-        .filter(|id| !kept_used[id.get()])
-        .collect();
-    let mut all_used = graph.use_definitions(needed.iter().copied());
-    share_used(&project, &mut all_used);
-    share_overloads(&overloads, &mut all_used);
-    let unused: Vec<DefinitionId> = (0..project.definitions.len())
-        .map(DefinitionId::new)
-        .filter(|id| !all_used[id.get()])
-        .collect();
-    let unused_modules: Vec<FileId> = (0..project.files.len())
-        .map(FileId::new)
-        .filter(|&file| only_reachable && !graph.is_live(file))
-        .collect();
+    let reached = follow_roots(
+        &project,
+        &mut graph,
+        kept_now,
+        ignored,
+        &overloads,
+        only_reachable,
+    );
     timings.end("graph reachability");
-    let is_transitive = transitive_findings(&project, &graph, &unused, &unused_modules);
+    let is_transitive =
+        transitive_findings(&project, &graph, &reached.unused, &reached.unused_modules);
     timings.end("transitive findings");
 
-    let revealer =
-        reveals.then(|| Revealer::new(&project, &graph, &all_used, &rules, &kept, &needed));
+    let revealer = reveals.then(|| {
+        Revealer::new(
+            &project,
+            &graph,
+            &reached.used,
+            &rules,
+            &kept,
+            &reached.needed,
+        )
+    });
     let mut findings = findings(
         &project,
         &missing,
         &discovered,
         &syntax_errors,
-        &all_used,
-        &needed,
-        &needed_modules,
-        &unused_modules,
+        &reached.used,
+        &reached.needed,
+        &reached.needed_modules,
+        &reached.unused_modules,
         &is_transitive,
         &overloads,
         revealer.as_ref(),
@@ -454,6 +361,195 @@ fn check(
     (findings, background)
 }
 
+/// The files that parse, each with what it leads to after its links and with its facts.
+struct Parsed {
+    files: Vec<Arc<Path>>,
+    sources: Vec<PathBuf>,
+    facts: Vec<FileFacts>,
+}
+
+/// Get the facts of the files that parse, and the findings of the others.
+fn parse_files(
+    discovered: &[Arc<Path>],
+    discovered_sources: Vec<PathBuf>,
+    cache: Option<&Cache>,
+    keys: &mut Vec<u64>,
+) -> (Parsed, FxHashMap<Arc<Path>, Finding>) {
+    let mut syntax_errors: FxHashMap<Arc<Path>, Finding> = FxHashMap::default();
+    let mut files = Vec::new();
+    let mut facts = Vec::new();
+    let mut sources = Vec::new();
+    let results = analyze_files(discovered, cache, keys);
+    for ((path, source), result) in discovered.iter().zip(discovered_sources).zip(results) {
+        match result {
+            Ok(file_facts) => {
+                files.push(path.clone());
+                sources.push(source);
+                facts.push(file_facts);
+            }
+            Err(finding) => {
+                syntax_errors.insert(path.clone(), finding);
+            }
+        }
+    }
+    let parsed = Parsed {
+        files,
+        sources,
+        facts,
+    };
+    (parsed, syntax_errors)
+}
+
+/// The names of the modules of a project, with where its imports are looked for.
+struct NamedModules {
+    /// The module name of each file.
+    names: Vec<ModuleName>,
+    files_by_name: ModuleFiles,
+    external: ExternalModules,
+    /// The files whose imports of the modules next to them may have been rewritten.
+    siblings: FxHashSet<FileId>,
+}
+
+/// Name the module of each file, and rewrite the imports of the modules that are next to a script.
+fn name_modules(
+    options: &Config,
+    roots: &[PathBuf],
+    parsed: &mut Parsed,
+    externals: Option<Arc<Table>>,
+) -> NamedModules {
+    // Naming a module reads the directories above it, which takes most of the time of this phase.
+    let directories = Directories::default();
+    let mut names: Vec<ModuleName> = parsed
+        .files
+        .par_iter()
+        .map(|path| module_name(path, roots, &directories))
+        .collect();
+    let mut files_by_name = ModuleFiles::default();
+    for (index, name) in names.iter().enumerate() {
+        files_by_name.insert(&name.name, FileId::new(index));
+    }
+    let project_root = resolve(&options.root);
+    let import_roots: Vec<PathBuf> = parsed
+        .sources
+        .iter()
+        .zip(&names)
+        .map(|(source, name)| import_root(source, name))
+        .collect();
+    for (index, (import_root, name)) in import_roots.iter().zip(&mut names).enumerate() {
+        name.root = root_name(import_root, name, &project_root);
+        for other in name.root.iter().chain(&name.inner) {
+            files_by_name.insert(other, FileId::new(index));
+        }
+    }
+    let (search_path, project_directories) = search_path(
+        import_roots,
+        options.python.as_deref(),
+        &options.working_directory,
+    );
+    let mut external = ExternalModules::new(search_path, project_directories, externals);
+    let siblings = import_siblings(&mut parsed.facts, &names, &files_by_name, &mut external);
+    NamedModules {
+        names,
+        files_by_name,
+        external,
+        siblings,
+    }
+}
+
+/// Get what each module defines and binds, for the resolver.
+fn module_symbols(project: &Project) -> Vec<Arc<ModuleSymbols>> {
+    (0..project.files.len())
+        .into_par_iter()
+        .map(FileId::new)
+        .map(|index| {
+            let file_facts = &project.facts[index.get()];
+            Arc::new(ModuleSymbols::of(
+                project.files[index.get()].clone(),
+                project.names[index.get()].clone(),
+                project.file_definitions(index),
+                &file_facts.references,
+                file_facts.lazy.clone(),
+            ))
+        })
+        .collect()
+}
+
+/// Get the files of a project as the frameworks see them.
+fn project_files(project: &Project) -> Vec<ProjectFile<'_>> {
+    (0..project.files.len())
+        .map(FileId::new)
+        .map(|index| ProjectFile {
+            path: &project.files[index.get()],
+            source: &project.sources[index.get()],
+            definitions: project.file_definitions(index),
+            references: &project.facts[index.get()].references,
+            hints: &project.facts[index.get()].hints,
+        })
+        .collect()
+}
+
+/// What is used once the roots run, and the ignore comments that it needs.
+struct Reached {
+    /// Whether each definition is used.
+    used: Vec<bool>,
+    /// The definitions that are not used.
+    unused: Vec<DefinitionId>,
+    /// The definitions that are only used because of an ignore comment.
+    needed: Vec<DefinitionId>,
+    /// The modules that only run because of an ignore comment, in order.
+    needed_modules: Vec<FileId>,
+    /// The modules that do not run, in order.
+    unused_modules: Vec<FileId>,
+}
+
+/// Follow what the kept definitions use, then what the ignored modules and definitions do.
+fn follow_roots(
+    project: &Project,
+    graph: &mut Graph,
+    kept: Vec<DefinitionId>,
+    ignored: Vec<DefinitionId>,
+    overloads: &[DefinitionId],
+    only_reachable: bool,
+) -> Reached {
+    // An ignore comment is needed for a module that does not run without it, or for a definition that
+    // is unused without it. Such a module then runs, such a definition is used, and so is what they
+    // use.
+    graph.use_definitions(kept);
+    let needed_modules: Vec<FileId> = (0..project.files.len())
+        .map(FileId::new)
+        .filter(|&file| {
+            only_reachable
+                && !graph.is_live(file)
+                && ignored_codes(&project.facts[file.get()].ignore_comments)
+                    .contains(&(MODULE_LINE, Rule::UnusedModule.name()))
+        })
+        .collect();
+    graph.run_modules(needed_modules.iter().copied());
+    let kept_used = graph.use_definitions([]);
+    let needed: Vec<DefinitionId> = ignored
+        .into_iter()
+        .filter(|id| !kept_used[id.get()])
+        .collect();
+    let mut used = graph.use_definitions(needed.iter().copied());
+    share_used(project, &mut used);
+    share_overloads(overloads, &mut used);
+    let unused: Vec<DefinitionId> = (0..project.definitions.len())
+        .map(DefinitionId::new)
+        .filter(|id| !used[id.get()])
+        .collect();
+    let unused_modules: Vec<FileId> = (0..project.files.len())
+        .map(FileId::new)
+        .filter(|&file| only_reachable && !graph.is_live(file))
+        .collect();
+    Reached {
+        used,
+        unused,
+        needed,
+        needed_modules,
+        unused_modules,
+    }
+}
+
 /// Drop a part of the check, unless the process exits after it. The system then frees its memory at
 /// once, which is faster than dropping its many small parts one by one, as clang does too.
 fn release<T>(part: T, exits: bool) {
@@ -463,6 +559,39 @@ fn release<T>(part: T, exits: bool) {
 }
 
 impl Project {
+    /// Make a project of the files that parse. Moves their definitions out of their facts.
+    fn new(mut parsed: Parsed, names: Vec<ModuleName>, files_by_name: ModuleFiles) -> Self {
+        // The lists are as long as the project is large, so they are given their size at once: a list
+        // that grows holds up to twice what it needs.
+        let count: usize = parsed
+            .facts
+            .iter()
+            .map(|facts| facts.definitions.len())
+            .sum();
+        let mut definitions = Vec::with_capacity(count);
+        let mut definition_files = Vec::with_capacity(count);
+        let mut first_definition = Vec::with_capacity(parsed.facts.len());
+        for (index, file_facts) in parsed.facts.iter_mut().enumerate() {
+            first_definition.push(definitions.len());
+            let file_definitions = std::mem::take(&mut file_facts.definitions);
+            definition_files.extend(std::iter::repeat_n(
+                FileId::new(index),
+                file_definitions.len(),
+            ));
+            definitions.extend(file_definitions);
+        }
+        Self {
+            files: parsed.files,
+            sources: parsed.sources,
+            facts: parsed.facts,
+            names,
+            files_by_name: Arc::new(files_by_name),
+            definitions,
+            definition_files,
+            first_definition,
+        }
+    }
+
     /// The contiguous storage occupied by a file, including empty files.
     fn definition_range(&self, file: FileId) -> std::ops::Range<usize> {
         let start = self.first_definition[file.get()];
