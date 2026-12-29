@@ -318,3 +318,59 @@ def test_gitignore_overrides_info_exclude_and_global_ignore(tmp_path: Path) -> N
 
     assert result.exit_code == 0
     assert result.stdout == _files("pkg/scratch.py", "scratch.py")
+
+
+def test_force_exclude_nested_gitignore(tmp_path: Path) -> None:
+    # Each file follows the ignore files above it only, not those of a sibling directory.
+    root = _repository(tmp_path)
+    (root / ".gitignore").write_text("scratch.py\n")
+    for name in ["ignored", "kept", "kept/deep"]:
+        (root / name).mkdir()
+        for file in ["main.py", "scratch.py"]:
+            (root / name / file).write_text("")
+    (root / "ignored/.gitignore").write_text("main.py\n")
+    (root / "kept/.gitignore").write_text("!scratch.py\n")
+    (root / "kept/deep/.gitignore").write_text("scratch.py\n")
+
+    result = run(
+        "ignored/main.py",
+        "ignored/scratch.py",
+        "kept/deep/main.py",
+        "kept/deep/scratch.py",
+        "kept/main.py",
+        "kept/scratch.py",
+        "pkg/scratch.py",
+        show_files=True,
+        force_exclude=True,
+        env=_global_ignore(tmp_path, ""),
+        cwd=root,
+    )
+
+    assert result.exit_code == 0
+    assert result.stdout == _files("kept/deep/main.py", "kept/main.py", "kept/scratch.py")
+
+
+def test_force_exclude_nested_repository(tmp_path: Path) -> None:
+    # The ignore files of the outer repository do not apply in the nested one, or outside of both.
+    root = _repository(tmp_path)
+    nested = _repository(root / "pkg")
+    (root / ".gitignore").write_text("pkg/\n")
+    (nested / ".git/info/exclude").write_text("scratch.py\n")
+    (tmp_path / "scratch.py").write_text("")
+
+    result = run(
+        "../scratch.py",
+        "main.py",
+        "pkg/repository/main.py",
+        "pkg/repository/pkg",
+        "pkg/repository/scratch.py",
+        "pkg/scratch.py",
+        "scratch.py",
+        show_files=True,
+        force_exclude=True,
+        env=_global_ignore(tmp_path, ""),
+        cwd=root,
+    )
+
+    assert result.exit_code == 0
+    assert result.stdout == _files("../scratch.py", "main.py", "pkg/repository/main.py", "scratch.py")

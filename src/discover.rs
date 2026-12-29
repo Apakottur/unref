@@ -9,6 +9,7 @@ use std::sync::{Arc, OnceLock};
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder, gitconfig_excludes_path};
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use twox_hash::XxHash3_64;
 
@@ -128,6 +129,7 @@ fn discover_files(
 ) -> Discovery {
     let excluded = Exclude::new(&options.exclude, &options.root);
     let gitignore = options.respect_gitignore;
+    let mut ignore_files = IgnoreFiles::default();
     let mut discovery = Discovery::default();
     for input in paths {
         // Cleaning removes suffixes such as `/.` that require a directory during lookup.
@@ -136,12 +138,23 @@ fn discover_files(
         let is_directory = metadata.as_ref().is_ok_and(std::fs::Metadata::is_dir);
         let source = options.force_exclude.then(|| resolve(&path));
         if let Some(absolute) = &source
-            && is_given_excluded(absolute, is_directory, &excluded, gitignore)
+            && (is_given_excluded(absolute, is_directory, &excluded)
+                || gitignore && ignore_files.ignores(absolute, is_directory))
         {
             continue;
         }
         match metadata {
-            Ok(_) if is_directory => discovery.extend(walk(&path, &excluded, gitignore, cache)),
+            Ok(_) if is_directory => {
+                let given = resolve(&path);
+                let inherited = if gitignore {
+                    ignore_files.above(&given).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                discovery.extend(walk_directory(
+                    &path, &given, &excluded, gitignore, inherited, &given, cache,
+                ));
+            }
             Err(error) if validate_explicit => discovery.record_error(input, &error),
             // A file that is given directly is checked unless `force_exclude` is set. A normal check reports failures when it tries to read the file.
             _ => discovery.files.push((Arc::from(path), source)),
@@ -156,14 +169,9 @@ fn discover_files(
     discovery
 }
 
-/// Check whether a path that is given directly is excluded or, if `gitignore` is set, ignored by git,
-/// either itself or through one of the directories above it.
-fn is_given_excluded(
-    absolute: &Path,
-    given_is_directory: bool,
-    excluded: &Exclude,
-    gitignore: bool,
-) -> bool {
+/// Check whether a path that is given directly is excluded, either itself or through one of the
+/// directories above it.
+fn is_given_excluded(absolute: &Path, given_is_directory: bool, excluded: &Exclude) -> bool {
     let is_directory = |candidate: &Path| candidate != absolute || given_is_directory;
 
     // Only the directories under the root of the project count, so that a project in a directory named
@@ -171,33 +179,15 @@ fn is_given_excluded(
     let mut under_root: Vec<&Path> = absolute
         .ancestors()
         .take_while(|candidate| {
-            *candidate != excluded.root && candidate.starts_with(&excluded.root)
+            *candidate != excluded.patterns.root && candidate.starts_with(&excluded.patterns.root)
         })
         .collect();
     if under_root.is_empty() {
         under_root.push(absolute);
     }
-    if under_root
+    under_root
         .iter()
         .any(|candidate| excluded.excludes(candidate, is_directory(candidate), Path::new("")))
-    {
-        return true;
-    }
-
-    gitignore
-        && repository_root(absolute).is_some_and(|repository| {
-            absolute
-                .ancestors()
-                .take_while(|candidate| *candidate != repository)
-                .any(|candidate| {
-                    is_ignored(
-                        candidate,
-                        &ignore_files_above(candidate),
-                        is_directory(candidate),
-                        Path::new(""),
-                    )
-                })
-        })
 }
 
 /// Rebase a pattern that is relative to the current directory onto `root`, the root of the project, of
@@ -264,57 +254,6 @@ pub(crate) fn clean(path: &Path) -> PathBuf {
     }
 }
 
-/// The `exclude` patterns, with the default ones before them, anchored at the root of the project.
-struct Exclude {
-    patterns: Gitignore,
-    root: PathBuf,
-    /// The patterns as they are written, which the listings of a check depend on.
-    written: Vec<String>,
-}
-
-impl Hash for Exclude {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        (&self.written, &self.root).hash(state);
-    }
-}
-
-impl Exclude {
-    fn new(patterns: &[String], root: &Path) -> Self {
-        let mut builder = GitignoreBuilder::new(".");
-        for pattern in DEFAULT_EXCLUDE
-            .iter()
-            .map(|pattern| (*pattern).to_string())
-            .chain(patterns.iter().map(|pattern| anchor(pattern)))
-        {
-            // An invalid pattern is skipped, as git skips it.
-            if is_valid_pattern(&pattern) {
-                let _ = builder.add_line(None, &pattern);
-            }
-        }
-        Self {
-            patterns: builder.build().unwrap_or_else(|_| Gitignore::empty()),
-            root: resolve(root),
-            written: patterns.to_vec(),
-        }
-    }
-
-    /// Check whether a resolved file or directory under a given directory, which is resolved too, is
-    /// excluded. The last pattern that matches it decides.
-    fn excludes(&self, absolute: &Path, is_directory: bool, given: &Path) -> bool {
-        // A path outside of the root can still match the patterns that start with `**/`.
-        let relative_to_base = |path: &Path| {
-            path.strip_prefix(&self.root)
-                .map_or_else(|_| without_root(path), Path::to_path_buf)
-        };
-        let relative = relative_to_base(absolute);
-        let given = relative_to_base(given);
-        matches!(
-            matched(&self.patterns, &relative, is_directory, &given),
-            Match::Ignore(())
-        )
-    }
-}
-
 /// Patterns of files and directories, anchored at the root of the project as the `exclude` ones are.
 pub(crate) struct PathPatterns {
     patterns: Gitignore,
@@ -323,12 +262,15 @@ pub(crate) struct PathPatterns {
 
 impl PathPatterns {
     pub(crate) fn new(patterns: &[String], root: &Path) -> Self {
+        Self::anchored(patterns.iter().map(|pattern| anchor(pattern)), root)
+    }
+
+    /// Compile patterns that are already anchored.
+    fn anchored(patterns: impl Iterator<Item = String>, root: &Path) -> Self {
         let mut builder = GitignoreBuilder::new(".");
-        for pattern in patterns.iter().map(|pattern| anchor(pattern)) {
-            // An invalid pattern is skipped, as git skips it.
-            if is_valid_pattern(&pattern) {
-                let _ = builder.add_line(None, &pattern);
-            }
+        // An invalid pattern is skipped, as git skips it.
+        for pattern in patterns.filter(|pattern| is_valid_pattern(pattern)) {
+            let _ = builder.add_line(None, &pattern);
         }
         Self {
             patterns: builder.build().unwrap_or_else(|_| Gitignore::empty()),
@@ -339,12 +281,54 @@ impl PathPatterns {
     /// Check whether the patterns match a resolved file or one of its parent directories.
     /// The last pattern that matches decides, so a pattern that starts with `!` leaves a file out.
     pub(crate) fn matches(&self, absolute: &Path) -> bool {
-        let relative = absolute
-            .strip_prefix(&self.root)
-            .map_or_else(|_| without_root(absolute), Path::to_path_buf);
         self.patterns
-            .matched_path_or_any_parents(&relative, false)
+            .matched_path_or_any_parents(self.relative(absolute), false)
             .is_ignore()
+    }
+
+    /// A resolved path relative to the root of the project. A path outside of the root can still match
+    /// the patterns that start with `**/`.
+    fn relative(&self, absolute: &Path) -> PathBuf {
+        absolute
+            .strip_prefix(&self.root)
+            .map_or_else(|_| without_root(absolute), Path::to_path_buf)
+    }
+}
+
+/// The `exclude` patterns, with the default ones before them.
+struct Exclude {
+    patterns: PathPatterns,
+    /// The patterns as they are written, which the listings of a check depend on.
+    written: Vec<String>,
+}
+
+impl Hash for Exclude {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (&self.written, &self.patterns.root).hash(state);
+    }
+}
+
+impl Exclude {
+    fn new(patterns: &[String], root: &Path) -> Self {
+        let all = DEFAULT_EXCLUDE
+            .iter()
+            .map(|pattern| (*pattern).to_string())
+            .chain(patterns.iter().map(|pattern| anchor(pattern)));
+        Self {
+            patterns: PathPatterns::anchored(all, root),
+            written: patterns.to_vec(),
+        }
+    }
+
+    /// Check whether a resolved file or directory under a given directory, which is resolved too, is
+    /// excluded. The last pattern that matches it decides.
+    fn excludes(&self, absolute: &Path, is_directory: bool, given: &Path) -> bool {
+        let relative = self.patterns.relative(absolute);
+        let given = self.patterns.relative(given);
+        matches!(
+            matched(&self.patterns.patterns, &relative, is_directory, &given),
+            Match::Ignore(())
+        )
     }
 }
 
@@ -371,22 +355,10 @@ fn without_root(path: &Path) -> PathBuf {
 }
 
 /// Add the Python files under a directory. Skips the excluded files and directories, and the ones
-/// that git ignores. The directory itself is always walked, even if it is excluded or ignored: only a
-/// pattern that matches what is under it counts.
-fn walk(directory: &Path, excluded: &Exclude, gitignore: bool, cache: Option<&Cache>) -> Discovery {
-    let inherited = if gitignore {
-        ignore_files_above(directory)
-    } else {
-        Vec::new()
-    };
-    let given = resolve(directory);
-    walk_directory(
-        directory, &given, excluded, gitignore, inherited, &given, cache,
-    )
-}
-
-/// Add the Python files under a directory, as `walk` does, with the `.gitignore` files that apply
-/// from above it, which are read only if `gitignore` is set. `absolute` is the directory resolved.
+/// that git ignores. The given directory itself is always walked, even if it is excluded or ignored:
+/// only a pattern that matches what is under it counts. `ignore_files` are the ones that apply from
+/// above the directory, and its own is read only if `gitignore` is set. `absolute` is the directory
+/// resolved.
 fn walk_directory(
     directory: &Path,
     absolute: &Path,
@@ -494,35 +466,72 @@ fn walk_directory(
     discovery
 }
 
-/// Read the ignore files that apply to a directory from above it: the global one of `core.excludesFile`
-/// and the `info/exclude` file of its git repository, then the `.gitignore` files of its parents, up to
-/// the root of the repository. They are in the order of git's precedence, the last one that matches a
-/// path decides. Outside a git repository no ignore file applies, as with git.
-fn ignore_files_above(directory: &Path) -> Vec<IgnoreFile> {
-    let absolute = resolve(directory);
-    let Some(root) = repository_root(&absolute) else {
-        return Vec::new();
-    };
-    // The parents from the root of the repository down, without the directory itself.
-    let mut parents: Vec<&Path> = absolute
-        .ancestors()
-        .skip(1)
-        .take_while(|parent| parent.starts_with(root))
-        .collect();
-    parents.reverse();
-    let global = gitconfig_excludes_path();
-    let exclude = git_directory(root).map(|git| git.join("info").join("exclude"));
-    // Their patterns are relative to the root of the repository, as those of its `.gitignore` file.
-    [global, exclude]
-        .into_iter()
-        .flatten()
-        .filter_map(|file| read_ignore_file(&file, root))
-        .chain(
-            parents
-                .into_iter()
-                .filter_map(|parent| read_ignore_file(&parent.join(".gitignore"), parent)),
+/// The ignore files that apply in each directory, shared by the paths that are given. The directories
+/// are resolved.
+#[derive(Default)]
+struct IgnoreFiles {
+    /// The ignore files that apply to what is in a directory, or None outside of a git repository.
+    within: FxHashMap<PathBuf, Option<Vec<IgnoreFile>>>,
+    /// Whether git ignores a directory.
+    ignored: FxHashMap<PathBuf, bool>,
+}
+
+impl IgnoreFiles {
+    /// Check whether git ignores a path, either itself or through one of the directories above it, up
+    /// to the root of its repository.
+    fn ignores(&mut self, absolute: &Path, is_directory: bool) -> bool {
+        if is_directory && is_repository_root(absolute) {
+            return false;
+        }
+        let Some(parent) = absolute.parent() else {
+            return false;
+        };
+        self.ignores_directory(parent)
+            || self
+                .within(parent)
+                .is_some_and(|files| is_ignored(absolute, &files, is_directory, Path::new("")))
+    }
+
+    fn ignores_directory(&mut self, directory: &Path) -> bool {
+        if let Some(ignored) = self.ignored.get(directory) {
+            return *ignored;
+        }
+        let ignored = self.ignores(directory, true);
+        self.ignored.insert(directory.to_path_buf(), ignored);
+        ignored
+    }
+
+    /// The ignore files that apply to a directory from above it: the global one of `core.excludesFile`
+    /// and the `info/exclude` file of its git repository, then the `.gitignore` files of its parents, up
+    /// to the root of the repository. They are in the order of git's precedence, the last one that
+    /// matches a path decides. Outside a git repository no ignore file applies, as with git.
+    fn above(&mut self, directory: &Path) -> Option<Vec<IgnoreFile>> {
+        if !is_repository_root(directory) {
+            return self.within(directory.parent()?);
+        }
+        let global = gitconfig_excludes_path();
+        let exclude = git_directory(directory).map(|git| git.join("info").join("exclude"));
+        // Their patterns are relative to the root of the repository, as those of its `.gitignore` file.
+        let files = [global, exclude].into_iter().flatten();
+        Some(
+            files
+                .filter_map(|file| read_ignore_file(&file, directory))
+                .collect(),
         )
-        .collect()
+    }
+
+    /// The ignore files that apply to what is in a directory: the ones above it, then its own.
+    fn within(&mut self, directory: &Path) -> Option<Vec<IgnoreFile>> {
+        if let Some(files) = self.within.get(directory) {
+            return files.clone();
+        }
+        let mut files = self.above(directory);
+        if let Some(files) = &mut files {
+            files.extend(read_ignore_file(&directory.join(".gitignore"), directory));
+        }
+        self.within.insert(directory.to_path_buf(), files.clone());
+        files
+    }
 }
 
 /// The directory that holds the files of the git repository at a root, that of its `info/exclude`.
@@ -541,11 +550,9 @@ fn git_directory(root: &Path) -> Option<PathBuf> {
     }
 }
 
-/// The root of the git repository that a resolved path is in, or None if it is in none.
-fn repository_root(absolute: &Path) -> Option<&Path> {
-    absolute
-        .ancestors()
-        .find(|candidate| candidate.join(".git").exists())
+/// Check whether a directory is the root of a git repository.
+fn is_repository_root(directory: &Path) -> bool {
+    directory.join(".git").exists()
 }
 
 /// Read an ignore file, if it exists, whose patterns are relative to a directory.
