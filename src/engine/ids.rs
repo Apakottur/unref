@@ -29,6 +29,14 @@ macro_rules! id {
 id!(DefinitionId, "A definition among all files, in file order.");
 id!(CodeId, "Module or function code, assigned by Project.");
 id!(FileId, "A successfully parsed project file.");
+id!(
+    MemberId,
+    "A name of the members of classes, assigned by Members."
+);
+id!(
+    GroupId,
+    "Definitions that are read together, assigned by Groups."
+);
 // An optional class id replaces the old u32 sentinel without growing its vector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct ClassId(std::num::NonZeroU32);

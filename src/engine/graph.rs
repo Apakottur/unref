@@ -10,9 +10,10 @@ use crate::definitions::Definition;
 use crate::references::Binding;
 use crate::resolver::join;
 
-use super::class_members::ClassId;
-use super::uses::imported_names;
-use super::{AllUses, Classes, CodeId, DefinitionId, FileId, Project};
+use super::class_members::{MemberId, Members};
+use super::ids::GroupId;
+use super::uses::{ExtraUses, imported_names};
+use super::{AllUses, Classes, CodeId, DefinitionId, FileId, Project, Uses};
 
 /// The definitions of a project and what the code of each module and function uses.
 ///
@@ -21,20 +22,24 @@ use super::{AllUses, Classes, CodeId, DefinitionId, FileId, Project};
 pub(super) struct Graph<'a> {
     project: &'a Project,
     uses: &'a AllUses,
-    /// The members of each enum of the project, by its file and its name in the module, with their
-    /// names.
-    enums: FxHashMap<(FileId, String), (Vec<DefinitionId>, FxHashSet<String>)>,
+    /// The fields of the TypedDicts and the members of the enums, which are read together.
+    groups: Groups,
+    /// The groups that each uses reads, by the position of the uses.
+    read_groups: Lists<GroupId>,
     /// The definitions of each module itself, by its file and their name.
     by_name: Vec<FxHashMap<Name, Vec<DefinitionId>>>,
     /// The definitions that the names in each uses stand for, by the position of the uses.
-    read_by_name: Vec<Box<[DefinitionId]>>,
+    read_by_name: Lists<DefinitionId>,
+    /// The names in each uses that are read as attributes and that a definition has, by the position
+    /// of the uses.
+    read_as_attribute: Lists<MemberId>,
     /// The names of each module, as `by_name` holds them, for the modules that are read as objects.
-    module_names: FxHashMap<FileId, Vec<(Name, DefinitionId)>>,
+    module_names: FxHashMap<FileId, Vec<(MemberId, DefinitionId)>>,
     /// The definitions that `by_name` holds, by their name only, for the names read from a module
     /// that is imported by a string.
     module_level: FxHashMap<Name, Vec<DefinitionId>>,
-    by_attribute: FxHashMap<Name, Vec<(ClassId, DefinitionId)>>,
-    by_key: FxHashMap<String, Vec<DefinitionId>>,
+    /// The members of the classes, and the names of `module_names`.
+    members: Members,
     public: FxHashMap<FileId, Vec<DefinitionId>>,
     /// The implementations of each abstract method, each with the definition of its class. An
     /// implementation is used once both the abstract method and its class are.
@@ -106,17 +111,143 @@ pub(super) enum ReadKind {
     Module,
 }
 
+/// The definitions that one read uses together: the fields of the TypedDicts with the name of a key,
+/// and the members of an enum that is read as a whole.
+struct Groups {
+    /// The fields of each key.
+    keys: FxHashMap<String, GroupId>,
+    /// The members of each enum of the project, by its file and its name in the module, with their
+    /// names.
+    enums: FxHashMap<(FileId, String), (GroupId, FxHashSet<String>)>,
+    definitions: Vec<Vec<DefinitionId>>,
+}
+
+impl Groups {
+    fn new(project: &Project, classes: &Classes) -> Self {
+        let mut definitions: Vec<Vec<DefinitionId>> = Vec::new();
+        let mut keys: FxHashMap<String, GroupId> = FxHashMap::default();
+        for &id in classes.typed_dicts().flat_map(|(_, fields)| fields) {
+            let name = project.definitions[id.get()].name.clone();
+            let group = *keys.entry(name).or_insert_with(|| {
+                definitions.push(Vec::new());
+                GroupId::new(definitions.len() - 1)
+            });
+            definitions[group.get()].push(id);
+        }
+        for fields in &mut definitions {
+            fields.sort_unstable();
+        }
+        let enums = classes
+            .enums()
+            .map(|(class, members)| {
+                let names = members
+                    .iter()
+                    .map(|id| project.definitions[id.get()].name.clone())
+                    .collect();
+                let key = (
+                    project.definition_files[class.get()],
+                    project.definitions[class.get()].qualified_name.clone(),
+                );
+                definitions.push(members.to_vec());
+                (key, (GroupId::new(definitions.len() - 1), names))
+            })
+            .collect();
+        Self {
+            keys,
+            enums,
+            definitions,
+        }
+    }
+
+    /// The number of groups.
+    fn len(&self) -> usize {
+        self.definitions.len()
+    }
+
+    /// Get the definitions of a group.
+    fn of(&self, group: GroupId) -> &[DefinitionId] {
+        &self.definitions[group.get()]
+    }
+
+    /// Get the fields that a key reads.
+    fn key(&self, key: &str) -> Option<GroupId> {
+        self.keys.get(key).copied()
+    }
+
+    /// Find the enums that an object read uses as a whole.
+    ///
+    /// A member read as an attribute, as in `Color.RED`, is used by its name. Any other read of an enum,
+    /// such as `Color(value)`, `list(Color)`, `Color.parse(text)` or an annotation, can reach any
+    /// member, so it uses them all.
+    fn enums_read(&self, file: FileId, parts: &[Name]) -> impl Iterator<Item = GroupId> {
+        (1..=parts.len()).filter_map(move |index| {
+            let (group, names) = self.enums.get(&(file, parts[..index].join(".")))?;
+            (index == parts.len() || !names.contains(parts[index].as_str())).then_some(*group)
+        })
+    }
+
+    /// Add the groups that a code reads.
+    fn read_by(&self, uses: &ExtraUses, found: &mut Vec<GroupId>) {
+        found.extend(uses.keys.iter().filter_map(|key| self.key(key)));
+        for (file, parts) in &uses.objects {
+            found.extend(self.enums_read(*file, parts));
+        }
+    }
+}
+
+/// A list for each uses, by the position of the uses. They follow each other in one allocation, as
+/// the graph reads a short list of most of the uses, and in an order of its own.
+struct Lists<T> {
+    items: Vec<T>,
+    /// Where the list of each position ends.
+    ends: Vec<usize>,
+}
+
+impl<T: Copy + Send> Lists<T> {
+    /// Make the list of each uses, on every thread.
+    fn new(uses: &AllUses, add: impl Fn(&Uses, &mut Vec<T>) + Sync) -> Self {
+        let chunks: Vec<(Vec<T>, Vec<usize>)> = uses
+            .all()
+            .par_chunks(1024)
+            .map(|chunk| {
+                let mut items = Vec::new();
+                let ends = chunk.iter().map(|uses| {
+                    add(uses, &mut items);
+                    items.len()
+                });
+                let ends = ends.collect();
+                (items, ends)
+            })
+            .collect();
+        let mut items = Vec::with_capacity(chunks.iter().map(|(items, _)| items.len()).sum());
+        let mut ends = Vec::with_capacity(uses.all().len());
+        for (chunk, chunk_ends) in chunks {
+            ends.extend(chunk_ends.into_iter().map(|end| items.len() + end));
+            items.extend(chunk);
+        }
+        Self { items, ends }
+    }
+
+    fn get(&self, position: usize) -> &[T] {
+        let start = position
+            .checked_sub(1)
+            .map_or(0, |before| self.ends[before]);
+        &self.items[start..self.ends[position]]
+    }
+}
+
 /// What the uses of the code followed so far read, so that each is looked up once.
 #[derive(Default)]
 struct Seen {
-    attributes: FxHashSet<Name>,
-    keys: FxHashSet<String>,
-    objects: FxHashSet<(FileId, Vec<Name>)>,
+    /// Whether each name of the members is read.
+    attributes: Vec<bool>,
+    /// Whether each group is read.
+    groups: Vec<bool>,
     stars: FxHashSet<FileId>,
     patterns: FxHashSet<(Vec<String>, Name)>,
     escaped: FxHashSet<FileId>,
     /// The names of the modules read as objects, which any read of an attribute can stand for.
-    loose: FxHashMap<Name, Vec<DefinitionId>>,
+    loose: FxHashMap<MemberId, Vec<DefinitionId>>,
 }
 
 /// The definitions that are found and that have a position, by their positions. A name that is read
@@ -166,27 +297,17 @@ impl<'a> Graph<'a> {
                 names
             })
             .collect();
-        let read_by_name = uses
-            .all()
-            .par_iter()
-            .map(|uses| {
-                let names = uses.names.iter();
-                names
-                    .filter_map(|(file, name)| by_name[file.get()].get(name))
-                    .flatten()
-                    .copied()
-                    .collect()
-            })
-            .collect();
-        // A field of a TypedDict is read as a key.
-        let mut by_key: FxHashMap<String, Vec<DefinitionId>> = FxHashMap::default();
-        for &id in classes.typed_dicts().flat_map(|(_, fields)| fields) {
-            let name = project.definitions[id.get()].name.clone();
-            by_key.entry(name).or_default().push(id);
-        }
-        for fields in by_key.values_mut() {
-            fields.sort_unstable();
-        }
+        let read_by_name = Lists::new(uses, |uses, found| {
+            for (file, name) in &uses.names {
+                found.extend(by_name[file.get()].get(name).into_iter().flatten());
+            }
+        });
+        let groups = Groups::new(project, &classes);
+        let read_groups = Lists::new(uses, |uses, found| {
+            if let Some(extra) = &uses.extra {
+                groups.read_by(extra, found);
+            }
+        });
         // A star import imports the names in `__all__`, which are references of the module already, or
         // every public name of the module if there is no `__all__`.
         let public = star_imports
@@ -199,27 +320,18 @@ impl<'a> Graph<'a> {
                 (file, names.collect())
             })
             .collect();
-        let enums = classes
-            .enums()
-            .map(|(class, members)| {
-                let names = members
-                    .iter()
-                    .map(|id| project.definitions[id.get()].name.clone())
-                    .collect();
-                let key = (
-                    project.definition_files[class.get()],
-                    project.definitions[class.get()].qualified_name.clone(),
-                );
-                (key, (members.to_vec(), names))
-            })
-            .collect();
-
-        let mut module_names: FxHashMap<FileId, Vec<(Name, DefinitionId)>> = FxHashMap::default();
+        let resolver = classes.hierarchy.resolver();
+        let implementations = classes.implementations(project);
+        let mut members = classes.into_members();
+        let mut module_names: FxHashMap<FileId, Vec<(MemberId, DefinitionId)>> =
+            FxHashMap::default();
         let mut module_level: FxHashMap<Name, Vec<DefinitionId>> = FxHashMap::default();
         for &file in &escaped {
-            let names = by_name[file.get()].iter();
-            let found = names.flat_map(|(name, ids)| ids.iter().map(|&id| (name.clone(), id)));
-            module_names.entry(file).or_default().extend(found);
+            let found = module_names.entry(file).or_default();
+            for (name, ids) in &by_name[file.get()] {
+                let name = members.add(name);
+                found.extend(ids.iter().map(|&id| (name, id)));
+            }
         }
         if !patterns.is_empty() {
             for (name, ids) in by_name.iter().flatten() {
@@ -229,15 +341,18 @@ impl<'a> Graph<'a> {
             }
         }
         // A module passed on as an object also gives out the names that it imports.
-        let resolver = classes.hierarchy.resolver();
         for file in escaped {
-            let names = imported_names(project, resolver, file);
-            let found = names.into_iter().flat_map(|(name, (origin, original))| {
-                let ids = by_name[origin.get()].get(&original).into_iter().flatten();
-                ids.map(move |&id| (name.clone(), id))
-            });
-            module_names.entry(file).or_default().extend(found);
+            let found = module_names.entry(file).or_default();
+            for (name, (origin, original)) in imported_names(project, resolver, file) {
+                if let Some(ids) = by_name[origin.get()].get(&original) {
+                    let name = members.add(&name);
+                    found.extend(ids.iter().map(|&id| (name, id)));
+                }
+            }
         }
+        let read_as_attribute = Lists::new(uses, |uses, found| {
+            found.extend(uses.attributes.iter().filter_map(|name| members.id(name)));
+        });
 
         let (start, deferred, imports) = match reachable {
             None => (
@@ -250,19 +365,24 @@ impl<'a> Graph<'a> {
         let mut graph = Self {
             project,
             uses,
-            enums,
+            read_groups,
             by_name,
             read_by_name,
             module_names,
             module_level,
-            by_key,
             public,
-            implementations: classes.implementations(project),
-            by_attribute: classes.into_attributes(),
+            implementations,
+            read_as_attribute,
             waiting: FxHashMap::default(),
             used: vec![false; project.definitions.len()],
             pending: VecDeque::new(),
-            seen: Seen::default(),
+            seen: Seen {
+                attributes: vec![false; members.len()],
+                groups: vec![false; groups.len()],
+                ..Seen::default()
+            },
+            members,
+            groups,
             reasons: track.then(|| vec![None; project.definitions.len()]),
             imports,
             live: vec![false; project.files.len()],
@@ -398,15 +518,15 @@ impl<'a> Graph<'a> {
         found: &mut impl Extend<DefinitionId>,
     ) {
         let uses = &self.uses.all()[position];
-        found.extend(self.read_by_name[position].iter().copied());
-        for attribute in &uses.attributes {
+        found.extend(self.read_by_name.get(position).iter().copied());
+        for &attribute in self.read_as_attribute.get(position) {
             if seen
                 .as_mut()
-                .is_none_or(|seen| seen.attributes.insert(attribute.clone()))
+                .is_none_or(|seen| !std::mem::replace(&mut seen.attributes[attribute.get()], true))
             {
                 found.extend(self.attributes(attribute));
                 let loose = &seen.as_deref().unwrap_or(&self.seen).loose;
-                found.extend(loose.get(attribute).into_iter().flatten().copied());
+                found.extend(loose.get(&attribute).into_iter().flatten().copied());
             }
         }
         if let Some(extra) = &uses.extra {
@@ -422,34 +542,27 @@ impl<'a> Graph<'a> {
                 match seen.as_mut() {
                     Some(seen) => {
                         if seen.escaped.insert(module) {
-                            for (name, id) in names {
-                                if seen.attributes.contains(name) {
-                                    found.extend([*id]);
+                            for &(name, id) in names {
+                                if seen.attributes[name.get()] {
+                                    found.extend([id]);
                                 }
-                                seen.loose.entry(name.clone()).or_default().push(*id);
+                                seen.loose.entry(name).or_default().push(id);
                             }
                         }
                     }
                     None => found.extend(
                         names
-                            .filter(|(name, _)| self.seen.attributes.contains(name))
+                            .filter(|(name, _)| self.seen.attributes[name.get()])
                             .map(|(_, id)| *id),
                     ),
                 }
             }
-            for key in &extra.keys {
+            for &group in self.read_groups.get(position) {
                 if seen
                     .as_mut()
-                    .is_none_or(|seen| !seen.keys.contains(key) && seen.keys.insert(key.clone()))
+                    .is_none_or(|seen| !std::mem::replace(&mut seen.groups[group.get()], true))
                 {
-                    found.extend(self.by_key.get(key).into_iter().flatten().copied());
-                }
-            }
-            for read in &extra.objects {
-                if seen.as_mut().is_none_or(|seen| {
-                    !seen.objects.contains(read) && seen.objects.insert(read.clone())
-                }) {
-                    found.extend(self.enums_read(read.0, &read.1));
+                    found.extend(self.groups.of(group).iter().copied());
                 }
             }
             for star in &extra.stars {
@@ -462,12 +575,8 @@ impl<'a> Graph<'a> {
     }
 
     /// The members an attribute can read when its class is unknown.
-    fn attributes(&self, name: &str) -> impl Iterator<Item = DefinitionId> {
-        self.by_attribute
-            .get(name)
-            .into_iter()
-            .flatten()
-            .map(|&(_, id)| id)
+    fn attributes(&self, name: MemberId) -> impl Iterator<Item = DefinitionId> {
+        self.members.of(name).iter().map(|&(_, id)| id)
     }
 
     /// Find the definitions of a name in the modules whose names match a pattern, given by its literal
@@ -478,23 +587,6 @@ impl<'a> Graph<'a> {
             let file = self.project.definition_files[id.get()];
             self.project.names[file.get()].matches(parts)
         })
-    }
-
-    /// Find the members of the enums that an object read uses as a whole.
-    ///
-    /// A member read as an attribute, as in `Color.RED`, is used by its name. Any other read of an enum,
-    /// such as `Color(value)`, `list(Color)`, `Color.parse(text)` or an annotation, can reach any
-    /// member, so it uses them all.
-    fn enums_read(&self, file: FileId, parts: &[Name]) -> Vec<DefinitionId> {
-        let mut found = Vec::new();
-        for index in 1..=parts.len() {
-            if let Some((members, names)) = self.enums.get(&(file, parts[..index].join(".")))
-                && (index == parts.len() || !names.contains(parts[index].as_str()))
-            {
-                found.extend(members);
-            }
-        }
-        found
     }
 
     /// Mark definitions as used for a reason, with the implementations of abstract methods that they
@@ -510,8 +602,10 @@ impl<'a> Graph<'a> {
             if let Some(reasons) = &mut self.reasons {
                 reasons[id.get()] = Some(reason);
             }
-            if self.project.definitions[id.get()].kind.is_function() {
-                self.pending.push_back(self.project.function_code(id));
+            // Only the code of a function uses or imports something.
+            let code = self.project.function_code(id);
+            if self.uses.position(code).is_some() || self.imports.contains_key(&code) {
+                self.pending.push_back(code);
             }
             for &(class, method) in self.implementations.get(&id).into_iter().flatten() {
                 if self.used[class.get()] {
@@ -573,8 +667,10 @@ impl<'a> Graph<'a> {
             }
         }
         for attribute in &uses.attributes {
-            if self.attributes(attribute).any(|member| member == id)
-                || holds(self.seen.loose.get(attribute))
+            let Some(name) = self.members.id(attribute) else {
+                continue;
+            };
+            if self.attributes(name).any(|member| member == id) || holds(self.seen.loose.get(&name))
             {
                 add(ReadKind::Attribute, attribute);
             }
@@ -588,19 +684,27 @@ impl<'a> Graph<'a> {
             for module in &extra.escaped {
                 let names = self.module_names.get(module).into_iter().flatten();
                 if names
-                    .filter(|(name, _)| self.seen.attributes.contains(name))
+                    .filter(|(name, _)| self.seen.attributes[name.get()])
                     .any(|(_, found)| *found == id)
                 {
                     add(ReadKind::Module, &self.project.names[module.get()].name);
                 }
             }
             for key in &extra.keys {
-                if holds(self.by_key.get(key)) {
+                if self
+                    .groups
+                    .key(key)
+                    .is_some_and(|group| self.groups.of(group).contains(&id))
+                {
                     add(ReadKind::Key, key);
                 }
             }
             for (file, parts) in &extra.objects {
-                if self.enums_read(*file, parts).contains(&id) {
+                if self
+                    .groups
+                    .enums_read(*file, parts)
+                    .any(|group| self.groups.of(group).contains(&id))
+                {
                     add(ReadKind::Object, &parts.join("."));
                 }
             }

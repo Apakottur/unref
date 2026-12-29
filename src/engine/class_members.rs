@@ -28,7 +28,48 @@ const ENUMS: [&str; 1] = ["enum.Enum"];
 pub(super) type ClassKey = (u64, bool, bool, Vec<u64>);
 
 /// A class of the project, by its index among the classes.
-pub(super) use super::ids::ClassId;
+pub(super) use super::ids::{ClassId, MemberId};
+
+/// The members of the classes by their name. Each name has an id, so that code that reads the same
+/// names many times finds each by its name once.
+#[derive(Default)]
+pub(super) struct Members {
+    ids: FxHashMap<Name, MemberId>,
+    /// The members of each name, each with its class.
+    members: Vec<Vec<(ClassId, DefinitionId)>>,
+}
+
+impl Members {
+    /// Get the id of a name, which gets one without any member if it has none.
+    pub(super) fn add(&mut self, name: &Name) -> MemberId {
+        if let Some(id) = self.id(name) {
+            return id;
+        }
+        let id = MemberId::new(self.members.len());
+        self.ids.insert(name.clone(), id);
+        self.members.push(Vec::new());
+        id
+    }
+
+    /// Get the id of a name, or None if it has none.
+    pub(super) fn id(&self, name: &str) -> Option<MemberId> {
+        self.ids.get(name).copied()
+    }
+
+    /// The number of names.
+    pub(super) fn len(&self) -> usize {
+        self.members.len()
+    }
+
+    /// Get the members of a name, each with its class.
+    pub(super) fn of(&self, id: MemberId) -> &[(ClassId, DefinitionId)] {
+        &self.members[id.get()]
+    }
+
+    fn get(&self, name: &str) -> Option<&[(ClassId, DefinitionId)]> {
+        self.id(name).map(|id| self.of(id))
+    }
+}
 
 /// The classes of the project, with their members, so that a member read from an object whose class
 /// is plain is matched in the classes that the object can be an instance of.
@@ -61,7 +102,7 @@ pub(super) struct Classes<'a> {
     lineages: Vec<[OnceLock<Vec<ClassId>>; 2]>,
     /// The members of the classes, by their name and then their class. A field of a `TypedDict` is
     /// read as a key instead.
-    by_member: FxHashMap<Name, Vec<(ClassId, DefinitionId)>>,
+    by_member: Members,
     /// The members, by their name, of the classes that any member read can stand for: the
     /// protocols, which a class matches without inheriting from them, and the classes that inherit
     /// from a base class that is not known, such as a call or a variable, and the classes that
@@ -213,7 +254,7 @@ impl<'a> Classes<'a> {
                         .any(|&class| unknown_bases[class.get()])
             })
             .collect();
-        let mut by_member: FxHashMap<Name, Vec<(ClassId, DefinitionId)>> = FxHashMap::default();
+        let mut by_member = Members::default();
         let mut loose: FxHashMap<Name, Vec<DefinitionId>> = FxHashMap::default();
         let mut attributes = vec![Vec::new(); definitions.len()];
         for (id, definition) in project.definitions.iter().enumerate() {
@@ -233,16 +274,17 @@ impl<'a> Classes<'a> {
                     if is_loose[class.get()] {
                         loose.entry(name.clone()).or_default().push(id);
                     }
-                    by_member
-                        .entry(name)
-                        .or_insert_with(|| Vec::with_capacity(1))
-                        .push((class, id));
+                    let name = by_member.add(&name);
+                    let members = &mut by_member.members[name.get()];
+                    // Most names have one member.
+                    members.reserve_exact(usize::from(members.is_empty()));
+                    members.push((class, id));
                 }
             }
         }
         // Most names occur in only one class. Keep one list per name instead of a map
         // of classes with a list for each. Nested and merged classes can occur out of order.
-        for members in by_member.values_mut() {
+        for members in &mut by_member.members {
             members.sort_unstable();
         }
         Self {
@@ -267,8 +309,8 @@ impl<'a> Classes<'a> {
 
     /// Once all reads through classes have been resolved, the graph needs the same members
     /// by name alone. Restore definition order so that reveal comments follow the same reads first.
-    pub(super) fn into_attributes(mut self) -> FxHashMap<Name, Vec<(ClassId, DefinitionId)>> {
-        for members in self.by_member.values_mut() {
+    pub(super) fn into_members(mut self) -> Members {
+        for members in &mut self.by_member.members {
             members.sort_unstable_by_key(|&(_, id)| id);
         }
         self.by_member
@@ -462,7 +504,7 @@ impl<'a> Classes<'a> {
         skip_own: bool,
     ) -> Option<Vec<DefinitionId>> {
         let id = self.ids[class.get()].expect("definition is a class");
-        if self.metaclasses[id.get()] || !self.by_member.contains_key(name) {
+        if self.metaclasses[id.get()] || self.by_member.id(name).is_none() {
             return None;
         }
         let lineage = self.lineages[id.get()][usize::from(skip_own)].get_or_init(|| {
