@@ -51,8 +51,9 @@ impl Cache {
     pub(crate) fn open(root: &Path) -> Option<Self> {
         // Development builds can change what the walk finds without changing the version.
         let binary = fs::metadata(std::env::current_exe().ok()?).ok()?;
+        // Semantic fingerprint revision: older entries must not share interface identities.
         let version = format!(
-            "{}-{}-{:?}",
+            "semantic-v1-{}-{}-{:?}",
             env!("CARGO_PKG_VERSION"),
             binary.len(),
             binary.modified().ok()?
