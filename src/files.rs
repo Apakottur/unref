@@ -402,8 +402,8 @@ fn lazy_imports(
 #[cfg(test)]
 mod tests {
     use super::{FileFacts, analyze_file, decode_source, interface};
-    use crate::references::{Index, LazyReads};
-    use rustc_hash::FxHashMap;
+    use crate::references::{Binding, Index, LazyReads};
+    use rustc_hash::{FxHashMap, FxHashSet};
     use std::sync::Arc;
 
     fn facts() -> FileFacts {
@@ -424,14 +424,25 @@ mod tests {
         for (facts, reverse, capacity) in [(&mut a, false, 32), (&mut b, true, 256)] {
             let mut bindings =
                 FxHashMap::with_capacity_and_hasher(capacity, rustc_hash::FxBuildHasher);
+            let mut dotted_imports =
+                FxHashSet::with_capacity_and_hasher(capacity, rustc_hash::FxBuildHasher);
             for i in 0..32 {
                 let i = if reverse { 31 - i } else { i };
                 bindings.insert(format!("name_{i}"), Vec::new());
+                dotted_imports.insert((
+                    None,
+                    Binding {
+                        module: Some(format!("package.module_{i}").into()),
+                        level: 0,
+                        name: None,
+                    },
+                ));
                 facts
                     .references
                     .aliases
                     .insert(format!("alias_{i}"), vec![format!("target_{i}")]);
             }
+            facts.references.dotted_imports = dotted_imports;
             facts.references.bindings = Arc::new(bindings.clone());
             facts
                 .references
@@ -457,6 +468,28 @@ mod tests {
             .remove("name_0");
         assert!(!a.same_except_lines(&b));
         assert_ne!(fingerprint(&a), fingerprint(&b));
+    }
+
+    #[test]
+    fn dotted_imports_affect_interface() {
+        let mut facts = facts();
+        let mut fingerprints = FxHashSet::from_iter([fingerprint(&facts)]);
+        // The module and its owner matter even if all other reference inputs stay the same.
+        for (owner, module) in [
+            (None, "package.first"),
+            (None, "package.second"),
+            (Some(Index::new(2)), "package.second"),
+        ] {
+            facts.references.dotted_imports = FxHashSet::from_iter([(
+                owner,
+                Binding {
+                    module: Some(module.into()),
+                    level: 0,
+                    name: None,
+                },
+            )]);
+            assert!(fingerprints.insert(fingerprint(&facts)));
+        }
     }
 
     #[test]
