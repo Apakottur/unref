@@ -1,0 +1,3 @@
+[tool.unref]
+strict-entry-points = true
+extra-entry-points = ["main.py"]

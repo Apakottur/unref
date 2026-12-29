@@ -139,6 +139,7 @@ restx
 rfind
 Rozantsev
 rsplit
+runpy
 rustc
 rustup
 saleor

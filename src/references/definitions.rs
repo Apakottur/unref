@@ -25,6 +25,7 @@ impl<'a> Walker<'_, '_> {
         self.references.has_all = true;
         let scope = self.scope;
         for name in names {
+            self.references.unbound_all.insert(name.as_str().into());
             let read = Read {
                 owner: self.owner,
                 root: name.into(),
@@ -40,6 +41,23 @@ impl<'a> Walker<'_, '_> {
                 ..read.clone()
             });
             self.reads.reads.insert(read);
+        }
+    }
+
+    /// Leave out the names in `__all__` that the module binds, once it is walked.
+    pub(super) fn keep_unbound_all(&mut self) {
+        let mut names = std::mem::take(&mut self.references.unbound_all);
+        names.retain(|name| !self.scopes[0].bound.contains(name));
+        if !names.is_empty() {
+            // The functions and classes of a module are not in its bound names.
+            for (index, definition) in self.definitions.iter().enumerate() {
+                if definition.class.is_none() && !self.references.local_definitions.contains(&index)
+                {
+                    names.remove(definition.name.as_str());
+                }
+            }
+            names.shrink_to_fit();
+            self.references.unbound_all = names;
         }
     }
 
@@ -482,7 +500,7 @@ fn concatenated_string_literals(value: &Expr) -> Vec<String> {
 
 /// Get the string literals of a list or tuple literal. Anything else, such as a computed list, has
 /// none.
-fn string_literals(value: Option<&Expr>) -> Vec<String> {
+pub(super) fn string_literals(value: Option<&Expr>) -> Vec<String> {
     let elements = match value {
         Some(Expr::List(list)) => &list.elts,
         Some(Expr::Tuple(tuple)) => &tuple.elts,

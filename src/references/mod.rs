@@ -10,6 +10,7 @@ mod scopes;
 mod type_strings;
 mod types;
 
+use ruff_python_ast::name::Name;
 use ruff_python_ast::visitor::{
     Visitor, walk_except_handler, walk_expr, walk_pattern, walk_stmt, walk_type_param,
     walk_with_item,
@@ -17,7 +18,7 @@ use ruff_python_ast::visitor::{
 use ruff_python_ast::{
     self as ast, CmpOp, ExceptHandler, Expr, ExprContext, Pattern, Stmt, TypeParam,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::definitions::Definition;
 use crate::positions::SourcePositions;
@@ -83,8 +84,10 @@ pub(crate) fn walk_module(
         owner: None,
         in_signature: false,
         setting: String::new(),
+        loader_aliases: FxHashSet::default(),
     };
     walker.visit_body(&module.body);
+    walker.keep_unbound_all();
     // What reaches the module is read from the module itself, or from what it imports.
     walker.close(0, Target::Module);
     walker.definitions.shrink_to_fit();
@@ -130,6 +133,8 @@ struct Walker<'p, 'a> {
     /// such as `MIDDLEWARE` for `MIDDLEWARE += [...]`, which is the setting of a settings module of
     /// Django, or an empty string.
     setting: String,
+    /// The other names that the module imports `import_module` and `run_module` by, in any scope.
+    loader_aliases: FxHashSet<Name>,
 }
 
 impl<'a> Visitor<'a> for Walker<'_, '_> {

@@ -197,6 +197,9 @@ pub(crate) struct References {
     pub imports: FxHashSet<Import>,
     /// Whether the module defines `__all__`.
     pub has_all: bool,
+    /// The names in `__all__` that the module does not bind, such as those of the submodules that a
+    /// star import of a package imports.
+    pub unbound_all: FxHashSet<Name>,
     /// The names that the module imports at its top level, each with what it stands for.
     pub bindings: Arc<Bindings>,
     /// The names that the functions of the module import, by the index of the function in the
@@ -238,6 +241,7 @@ impl Hash for References {
             pattern_imports,
             imports,
             has_all,
+            unbound_all,
             bindings,
             local_bindings,
             aliases,
@@ -251,6 +255,7 @@ impl Hash for References {
         unordered_hash(pattern_imports.iter()).hash(state);
         unordered_hash(imports.iter()).hash(state);
         has_all.hash(state);
+        unordered_hash(unbound_all.iter()).hash(state);
         unordered_hash(bindings.iter()).hash(state);
         unordered_hash(
             local_bindings
