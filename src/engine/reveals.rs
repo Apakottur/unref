@@ -13,7 +13,7 @@ use crate::models::{Finding, Rule, fnmatch};
 use super::graph::{Read, ReadKind, Reason};
 use super::occurrences::{Occurrence, Spelling, occurrences};
 use super::roots::Root;
-use super::{CodeId, DefinitionId, Graph, Project};
+use super::{CodeId, DefinitionId, FileId, Graph, Project};
 
 /// The most usages that a revealed definition shows.
 const MAX_USAGES: usize = 5;
@@ -29,7 +29,7 @@ pub(super) struct Revealer<'a> {
     /// The definitions that an ignore comment makes used.
     ignored: FxHashSet<DefinitionId>,
     /// Where the names of each file read again are written.
-    occurrences: RefCell<FxHashMap<usize, Vec<Occurrence>>>,
+    occurrences: RefCell<FxHashMap<FileId, Vec<Occurrence>>>,
 }
 
 /// A usage of a revealed definition.
@@ -93,7 +93,7 @@ impl<'a> Revealer<'a> {
                 Usage::Implements(method) => {
                     notes.push(format!(
                         "implements '{}'",
-                        self.project.definitions[*method].qualified_name
+                        self.project.definitions[method.get()].qualified_name
                     ));
                     notes.extend(self.chain(*method));
                 }
@@ -132,14 +132,19 @@ impl<'a> Revealer<'a> {
                 .map(Usage::Implements),
         );
         let functions = (0..project.definitions.len())
+            .map(DefinitionId::new)
             .filter(|&function| {
-                self.used[function] && project.definitions[function].kind.is_function()
+                self.used[function.get()] && project.definitions[function.get()].kind.is_function()
             })
             .map(|function| project.function_code(function));
-        for code in (0..project.files.len()).chain(functions) {
+        for code in (0..project.files.len())
+            .map(FileId::new)
+            .map(|file| project.module_code(file))
+            .chain(functions)
+        {
             for read in self.graph.reads_of(code, id) {
                 let file = self.file_of(code);
-                let path = project.files[file].display().to_string();
+                let path = project.files[file.get()].display().to_string();
                 for located in self.locate(code, &read, id) {
                     usages.push(Usage::Read {
                         path: path.clone(),
@@ -171,7 +176,7 @@ impl<'a> Revealer<'a> {
             match self.graph.reason(function) {
                 Some(Reason::Code(code)) => {
                     let file = self.file_of(code);
-                    let path = project.files[file].display();
+                    let path = project.files[file.get()].display();
                     let located = self
                         .graph
                         .reads_of(code, function)
@@ -196,7 +201,7 @@ impl<'a> Revealer<'a> {
                 Some(Reason::Implements(method)) => {
                     lines.push(format!(
                         "  <- implements '{}'",
-                        project.definitions[method].qualified_name
+                        project.definitions[method.get()].qualified_name
                     ));
                     function = method;
                 }
@@ -214,8 +219,10 @@ impl<'a> Revealer<'a> {
     fn root(&self, id: DefinitionId) -> Option<String> {
         let label = match self.roots.get(&id) {
             Some(Root::Framework) => {
-                let file = self.project.definition_files[id];
-                let user = self.rules.user(&self.project.definitions[id], file);
+                let file = self.project.definition_files[id.get()];
+                let user = self
+                    .rules
+                    .user(&self.project.definitions[id.get()], file.get());
                 user.map_or(Root::Framework.label(), |framework| framework.name())
             }
             Some(root) => root.label(),
@@ -231,11 +238,11 @@ impl<'a> Revealer<'a> {
     /// reader.
     fn locate(&self, code: CodeId, read: &Read, id: DefinitionId) -> Vec<Located> {
         let project = self.project;
-        let definition = &project.definitions[id];
+        let definition = &project.definitions[id.get()];
         let file = self.file_of(code);
-        let owner = self.function_of(code).map(|function| {
-            crate::references::Index::new(function - project.first_definition[file])
-        });
+        let owner = self
+            .function_of(code)
+            .map(|function| project.local_index(function));
         let what = describe(read);
         let name = match read.kind {
             ReadKind::Star => "*",
@@ -245,9 +252,9 @@ impl<'a> Revealer<'a> {
             _ => &read.text,
         };
         let mut cache = self.occurrences.borrow_mut();
-        let written = cache
-            .entry(file)
-            .or_insert_with(|| occurrences(&project.files[file], project.file_definitions(file)));
+        let written = cache.entry(file).or_insert_with(|| {
+            occurrences(&project.files[file.get()], project.file_definitions(file))
+        });
         let in_code = || written.iter().filter(|found| found.owner == owner);
         let at = |found: &Occurrence, what: String| Located {
             line: found.line,
@@ -282,8 +289,8 @@ impl<'a> Revealer<'a> {
         if located.is_empty() {
             let (line, column) = match self.function_of(code) {
                 Some(function) => (
-                    project.definitions[function].line,
-                    project.definitions[function].column,
+                    project.definitions[function.get()].line,
+                    project.definitions[function.get()].column,
                 ),
                 None => (1, 1),
             };
@@ -296,12 +303,12 @@ impl<'a> Revealer<'a> {
     /// of an overloaded function, or with the same definition of a file that has another path.
     fn shared(&self, id: DefinitionId) -> String {
         let project = self.project;
-        let definition = &project.definitions[id];
-        let file = project.definition_files[id];
+        let definition = &project.definitions[id.get()];
+        let file = project.definition_files[id.get()];
         let overloaded = definition.kind.is_function()
             && project.ids_of_file(file).any(|other| {
                 other != id
-                    && project.definitions[other].qualified_name == definition.qualified_name
+                    && project.definitions[other.get()].qualified_name == definition.qualified_name
             });
         if overloaded {
             "shared with the other definitions of the overloaded function".to_string()
@@ -311,22 +318,20 @@ impl<'a> Revealer<'a> {
     }
 
     /// The file of a code.
-    fn file_of(&self, code: CodeId) -> usize {
-        match self.function_of(code) {
-            Some(function) => self.project.definition_files[function],
-            None => code,
-        }
+    fn file_of(&self, code: CodeId) -> FileId {
+        self.project.file_of_code(code)
     }
 
-    /// The function of a code, or None for the code of a module.
     fn function_of(&self, code: CodeId) -> Option<DefinitionId> {
-        code.checked_sub(self.project.files.len())
+        self.project.function_of(code)
     }
 
     /// The code of a module or function as a reader.
     fn reader(&self, code: CodeId) -> String {
         match self.function_of(code) {
-            Some(function) => self.project.definitions[function].qualified_name.clone(),
+            Some(function) => self.project.definitions[function.get()]
+                .qualified_name
+                .clone(),
             None => "module code".to_string(),
         }
     }
@@ -354,16 +359,16 @@ pub(super) fn reveal_findings(
     project: &Project,
     revealer: Option<&Revealer>,
     path: &Path,
-    file: usize,
+    file: FileId,
     used: &[bool],
     is_transitive: &FxHashSet<DefinitionId>,
 ) -> Vec<Finding> {
-    let file_facts = &project.facts[file];
+    let file_facts = &project.facts[file.get()];
     let mut findings = file_facts.reveal_findings.clone();
     for comment in &file_facts.reveal_comments {
         let on_line: Vec<DefinitionId> = project
             .ids_of_file(file)
-            .filter(|id| project.definitions[*id].line == comment.line)
+            .filter(|id| project.definitions[id.get()].line == comment.line)
             .collect();
         if on_line.is_empty() {
             findings.push(Finding::new(
@@ -375,7 +380,7 @@ pub(super) fn reveal_findings(
             ));
         }
         for id in on_line {
-            let definition = &project.definitions[id];
+            let definition = &project.definitions[id.get()];
             let mut finding = Finding::new(
                 path.to_path_buf(),
                 definition.line,
@@ -384,7 +389,7 @@ pub(super) fn reveal_findings(
                 definition.qualified_name.clone(),
             )
             .spanning(definition.name.chars().count());
-            if used[id] {
+            if used[id.get()] {
                 if let Some(revealer) = revealer {
                     (finding.detail, finding.notes) = revealer.explain(id);
                 }

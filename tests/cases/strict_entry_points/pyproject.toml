@@ -3,4 +3,4 @@ app = "app.cli:main"
 
 [tool.unref]
 strict-entry-points = true
-extra-entry-points = ["scripts"]
+extra-entry-points = ["scripts", "app/tools/run.py"]

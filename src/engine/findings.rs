@@ -11,7 +11,7 @@ use crate::models::{Finding, Rule};
 use crate::transitive::transitive;
 
 use super::reveals::{Revealer, reveal_findings};
-use super::{DefinitionId, Graph, Project};
+use super::{DefinitionId, FileId, Graph, Project};
 
 /// The line of the finding of an unused module, which an ignore comment on that line ignores.
 pub(super) const MODULE_LINE: u32 = 1;
@@ -19,7 +19,7 @@ pub(super) const MODULE_LINE: u32 = 1;
 /// The unused definitions and modules that only other unused definitions and modules reach.
 pub(super) struct Transitive {
     definitions: FxHashSet<DefinitionId>,
-    modules: FxHashSet<usize>,
+    modules: FxHashSet<FileId>,
 }
 
 impl Transitive {
@@ -42,24 +42,24 @@ pub(super) fn transitive_findings(
     project: &Project,
     graph: &Graph,
     unused: &[DefinitionId],
-    unused_modules: &[usize],
+    unused_modules: &[FileId],
 ) -> Transitive {
     let mut position: Vec<Option<usize>> = vec![None; project.definitions.len()];
     for (index, &id) in unused.iter().enumerate() {
-        position[id] = Some(index);
+        position[id.get()] = Some(index);
     }
     // The unused modules follow the unused definitions.
     let mut module_position: Vec<Option<usize>> = vec![None; project.files.len()];
     for (index, &file) in unused_modules.iter().enumerate() {
-        module_position[file] = Some(unused.len() + index);
+        module_position[file.get()] = Some(unused.len() + index);
     }
     // A module that imports itself, as from one of its functions, is not reached by that.
-    let modules_of = |code: usize, own: usize| {
+    let modules_of = |code: super::CodeId, own: FileId| {
         graph
             .imported(code)
             .iter()
             .filter(move |&&file| file != own)
-            .filter_map(|&file| module_position[file])
+            .filter_map(|&file| module_position[file.get()])
     };
     // What each unused definition reaches is looked up on its own.
     let mut successors: Vec<Vec<usize>> = unused
@@ -69,7 +69,7 @@ pub(super) fn transitive_findings(
             if !unused_modules.is_empty() {
                 reached.extend(modules_of(
                     project.function_code(id),
-                    project.definition_files[id],
+                    project.definition_files[id.get()],
                 ));
             }
             reached
@@ -77,27 +77,32 @@ pub(super) fn transitive_findings(
         .collect();
     successors.extend(unused_modules.iter().map(|&file| {
         let mut found = graph.reached_by_module(file, &position);
-        found.extend(modules_of(file, file));
-        if project.names[file].is_package {
-            let package = &project.names[file].name;
+        found.extend(modules_of(project.module_code(file), file));
+        if project.names[file.get()].is_package {
+            let package = &project.names[file.get()].name;
             found.extend(unused_modules.iter().filter_map(|&other| {
-                let name = project.names[other].name.strip_prefix(package.as_str())?;
+                let name = project.names[other.get()]
+                    .name
+                    .strip_prefix(package.as_str())?;
                 let name = name.strip_prefix('.')?;
-                (!name.contains('.')).then(|| module_position[other])?
+                (!name.contains('.')).then(|| module_position[other.get()])?
             }));
         }
         found
     }));
 
     for (index, &id) in unused.iter().enumerate() {
-        let (file, definition) = (project.definition_files[id], &project.definitions[id]);
+        let (file, definition) = (
+            project.definition_files[id.get()],
+            &project.definitions[id.get()],
+        );
         // A definition in a class is in the class first, even if the class is in a function.
         let container = definition.class.or(definition.owner);
         // A definition at the top level of a module, or in a class or function that is used, is in
         // the module.
         let container = container
-            .and_then(|container| position[project.id(file, container)])
-            .or(module_position[file]);
+            .and_then(|container| position[project.id(file, container).get()])
+            .or(module_position[file.get()]);
         if let Some(container) = container {
             successors[container].push(index);
         }
@@ -125,22 +130,22 @@ pub(super) fn transitive_findings(
 /// at the definition that stands for it in `overloads`.
 pub(super) fn findings(
     project: &Project,
-    missing: &FxHashMap<usize, Vec<Finding>>,
+    missing: &FxHashMap<FileId, Vec<Finding>>,
     discovered: &[Arc<Path>],
     syntax_errors: &FxHashMap<Arc<Path>, Finding>,
     used: &[bool],
     needed: &[DefinitionId],
-    needed_modules: &[usize],
-    unused_modules: &[usize],
+    needed_modules: &[FileId],
+    unused_modules: &[FileId],
     is_transitive: &Transitive,
     overloads: &[DefinitionId],
     revealer: Option<&Revealer>,
 ) -> Vec<Finding> {
-    let file_of: FxHashMap<&Arc<Path>, usize> = project
+    let file_of: FxHashMap<&Arc<Path>, FileId> = project
         .files
         .iter()
         .enumerate()
-        .map(|(index, path)| (path, index))
+        .map(|(index, path)| (path, FileId::new(index)))
         .collect();
     let mut all = Vec::new();
     for path in discovered {
@@ -152,9 +157,9 @@ pub(super) fn findings(
         let file = file_of[path];
         let mut file_findings: Vec<Finding> = project
             .ids_of_file(file)
-            .filter(|id| !used[*id] && overloads[*id] == *id)
+            .filter(|id| !used[id.get()] && overloads[id.get()] == *id)
             .map(|id| {
-                let definition = &project.definitions[id];
+                let definition = &project.definitions[id.get()];
                 Finding {
                     transitive: is_transitive.contains(id),
                     ..Finding::new(
@@ -177,7 +182,7 @@ pub(super) fn findings(
                     MODULE_LINE,
                     1,
                     Rule::UnusedModule,
-                    project.names[file].name.clone(),
+                    project.names[file.get()].name.clone(),
                 )
             });
         }
@@ -185,16 +190,16 @@ pub(super) fn findings(
         // A code of an ignore comment that ignores nothing is a finding itself.
         let mut ignored: Vec<(u32, &str)> = needed
             .iter()
-            .filter(|id| project.definition_files[**id] == file)
+            .filter(|id| project.definition_files[id.get()] == file)
             .map(|id| {
-                let definition = &project.definitions[*id];
+                let definition = &project.definitions[id.get()];
                 (definition.line, definition.kind.code().name())
             })
             .collect();
         if needed_modules.binary_search(&file).is_ok() {
             ignored.push((MODULE_LINE, Rule::UnusedModule.name()));
         }
-        let file_facts = &project.facts[file];
+        let file_facts = &project.facts[file.get()];
         // A package that is not found can be ignored at the class that its finding is at.
         let ignorable: Vec<Finding> = file_facts
             .ignore_findings

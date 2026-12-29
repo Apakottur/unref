@@ -17,12 +17,12 @@ use crate::resolver::{Resolver, imported_name, join};
 use crate::sync::Memo;
 
 use super::cached::CachedUses;
-use super::{Classes, CodeId, DefinitionId, Project, is_external, is_external_import};
+use super::{Classes, CodeId, DefinitionId, FileId, Project, is_external, is_external_import};
 
 /// What the code of an owner uses, in the order the graph follows it.
 pub(super) struct Uses {
     /// The names of the modules of the project that the code uses, each with its module.
-    pub(super) names: Box<[(usize, Name)]>,
+    pub(super) names: Box<[(FileId, Name)]>,
     /// The names that the code reads as attributes of an object.
     pub(super) attributes: Box<[Name]>,
     /// The functions and classes that are local variables of a function, the members of a class read
@@ -40,15 +40,15 @@ pub(super) struct ExtraUses {
     pub(super) keys: FxHashSet<String>,
     /// The objects of the modules of the project that the code reads, each with its module and its
     /// name in the module followed by the attributes that are read from it, in order.
-    pub(super) objects: FxHashSet<(usize, Vec<Name>)>,
+    pub(super) objects: FxHashSet<(FileId, Vec<Name>)>,
     /// The names that the code reads from some module whose name matches a pattern, each with the
     /// literal parts of the pattern, the first resolved, as `ModulePattern` holds them.
     pub(super) patterns: FxHashSet<(Vec<String>, Name)>,
     /// The modules of the project that the code reads as objects, other than to read a name from them,
     /// such as by passing them to a function. Any name read from an object can be read from them.
-    pub(super) escaped: FxHashSet<usize>,
+    pub(super) escaped: FxHashSet<FileId>,
     /// The modules that the code star imports.
-    pub(super) stars: FxHashSet<usize>,
+    pub(super) stars: FxHashSet<FileId>,
 }
 
 /// What the code of each module and function of a project uses, by its code. Most functions use
@@ -64,11 +64,12 @@ impl AllUses {
 
     /// Each file has already collected all the reads of its owners, including framework reads.
     fn from_files(project: &Project, files: Vec<Vec<(Owner, Uses)>>) -> Self {
-        let mut slots = vec![Self::NONE; project.files.len() + project.definitions.len()];
+        let mut slots = vec![Self::NONE; project.code_count()];
         let mut uses = Vec::with_capacity(files.iter().map(Vec::len).sum());
         for (file, owners) in files.into_iter().enumerate() {
+            let file = FileId::new(file);
             for (owner, reads) in owners {
-                slots[project.code(file, owner)] =
+                slots[project.code(file, owner).get()] =
                     u32::try_from(uses.len()).expect("fewer codes than u32::MAX");
                 uses.push(reads);
             }
@@ -89,7 +90,7 @@ impl AllUses {
 
     /// Get the position of the uses of a code, or None if it uses nothing.
     pub(super) fn position(&self, code: CodeId) -> Option<usize> {
-        let slot = self.slots[code];
+        let slot = self.slots[code.get()];
         (slot != Self::NONE).then_some(slot as usize)
     }
 
@@ -100,13 +101,13 @@ impl AllUses {
 }
 
 /// The objects that an imported name stands for, as `imported_objects` finds them, shared.
-type Objects = Arc<[(usize, Vec<Name>)]>;
+type Objects = Arc<[(FileId, Vec<Name>)]>;
 
 /// Deduplicate reads while processing one file. Once the file is done the graph only
 /// needs the entries, so release the space left for growth in each set.
 #[derive(Default)]
 struct UseSets {
-    names: FxHashSet<(usize, Name)>,
+    names: FxHashSet<(FileId, Name)>,
     attributes: FxHashSet<Name>,
     definitions: FxHashSet<DefinitionId>,
     extra: Option<Box<ExtraUses>>,
@@ -161,11 +162,11 @@ pub(super) fn find_uses(
     let mut typed_dict_names = FxHashSet::default();
     let mut field_names = FxHashSet::default();
     for (class, fields) in classes.typed_dicts() {
-        typed_dict_names.insert(project.definitions[class].name.as_str());
+        typed_dict_names.insert(project.definitions[class.get()].name.as_str());
         field_names.extend(
             fields
                 .iter()
-                .map(|&id| project.definitions[id].name.as_str()),
+                .map(|&id| project.definitions[id.get()].name.as_str()),
         );
     }
     // Include module variables assigned a TypedDict, such as `Message = Request | Response`.
@@ -182,27 +183,27 @@ pub(super) fn find_uses(
         .collect();
     typed_dict_names.extend(aliases);
     let returns = Returns::new(project, &typed_dict_names);
-    let star_imported_names: Memo<usize, Arc<Vec<(usize, Name)>>> = Memo::default();
+    let star_imported_names: Memo<FileId, Arc<Vec<(FileId, Name)>>> = Memo::default();
     let imported_cache: Memo<String, Objects> = Memo::default();
     // An object is only read for the members of an enum, so the others, which are most, are not kept.
-    let mut enum_names: FxHashMap<usize, FxHashSet<&str>> = FxHashMap::default();
+    let mut enum_names: FxHashMap<FileId, FxHashSet<&str>> = FxHashMap::default();
     for (class, _) in classes.enums() {
         enum_names
-            .entry(project.definition_files[class])
+            .entry(project.definition_files[class.get()])
             .or_default()
-            .insert(project.definitions[class].qualified_name.as_str());
+            .insert(project.definitions[class.get()].qualified_name.as_str());
     }
-    let reads_enum = |file: usize, parts: &[Name]| {
+    let reads_enum = |file: FileId, parts: &[Name]| {
         enum_names.get(&file).is_some_and(|names| {
             (1..=parts.len()).any(|index| names.contains(parts[..index].join(".").as_str()))
         })
     };
     // Each file is read on its own, and its uses are those of its own codes.
-    let file_uses = |(file, reads): (usize, FileReads)| -> Vec<(Owner, Uses)> {
+    let file_uses = |(file, reads): (FileId, FileReads)| -> Vec<(Owner, Uses)> {
         let mut uses = FileUses::new(project.file_definitions(file).len());
         let mut whole_reads = WholeReads::default();
-        let references = &project.facts[file].references;
-        let module = &project.names[file].name;
+        let references = &project.facts[file.get()].references;
+        let module = &project.names[file.get()].name;
         for read in &reads.reads {
             let owner_uses = uses.entry(read.owner);
             owner_uses.names.insert((file, read.root.clone()));
@@ -233,7 +234,7 @@ pub(super) fn find_uses(
 
         for read in &reads.imported_reads {
             let owner_uses = uses.entry(read.owner);
-            let Some(mut dotted) = imported_name(&project.names[file], &read.binding) else {
+            let Some(mut dotted) = imported_name(&project.names[file.get()], &read.binding) else {
                 owner_uses
                     .attributes
                     .extend(read.attributes.iter().chain(&read.called).cloned());
@@ -294,7 +295,7 @@ pub(super) fn find_uses(
             if import.name != "*" {
                 continue;
             }
-            let module = project.names[file]
+            let module = project.names[file.get()]
                 .resolve(import.module.as_deref(), import.level)
                 .unwrap_or_default();
             for &imported in project.files_by_name.get(&module).into_iter().flatten() {
@@ -314,9 +315,10 @@ pub(super) fn find_uses(
         }
         for (owner, pattern) in &reads.passed_patterns {
             let mut parts = pattern.parts.clone();
-            if let Some(first) = project.names[file].resolve(Some(&parts[0]), pattern.level) {
+            if let Some(first) = project.names[file.get()].resolve(Some(&parts[0]), pattern.level) {
                 parts[0] = first;
                 let matching = (0..project.files.len())
+                    .map(FileId::new)
                     .filter(|&module| project.matches_pattern(module, &parts));
                 for module in matching {
                     uses.entry(*owner).extra_mut().escaped.insert(module);
@@ -325,7 +327,7 @@ pub(super) fn find_uses(
         }
         for (owner, pattern, name) in &reads.pattern_reads {
             let mut parts = pattern.parts.clone();
-            if let Some(first) = project.names[file].resolve(Some(&parts[0]), pattern.level) {
+            if let Some(first) = project.names[file.get()].resolve(Some(&parts[0]), pattern.level) {
                 parts[0] = first;
                 uses.entry(*owner)
                     .extra_mut()
@@ -398,7 +400,7 @@ pub(super) fn find_uses(
         for (owner, index) in &reads.local_reads {
             uses.entry(*owner)
                 .definitions
-                .insert(project.first_definition[file] + index);
+                .insert(project.id(file, crate::references::Index::new(*index)));
         }
         // The namespace of the module read as a whole reads each of its names.
         for owner in &reads.namespace_reads {
@@ -411,7 +413,9 @@ pub(super) fn find_uses(
         }
         // An object of a function is read by its name in the module, such as an enum in a function.
         for (owner, index, attributes) in &reads.local_objects {
-            let definition = &project.definitions[project.first_definition[file] + index];
+            let definition = &project.definitions[project
+                .id(file, crate::references::Index::new(*index))
+                .get()];
             let mut parts = vec![Name::new(&definition.qualified_name)];
             parts.extend(attributes.iter().cloned());
             if reads_enum(file, &parts) {
@@ -419,7 +423,7 @@ pub(super) fn find_uses(
             }
         }
         // A framework that validates or serializes a TypedDict reads the values of its fields whole too.
-        for &(owner, value) in framework_reads.get(&file).into_iter().flatten() {
+        for &(owner, value) in framework_reads.get(&file.get()).into_iter().flatten() {
             let fields = whole_read_fields(
                 project,
                 classes,
@@ -447,7 +451,7 @@ pub(super) fn find_uses(
             reads
                 .into_par_iter()
                 .enumerate()
-                .map(|(file, reads)| file_uses((file, reads.into_reads())))
+                .map(|(file, reads)| file_uses((FileId::new(file), reads.into_reads())))
                 .collect(),
             None,
         )
@@ -462,21 +466,19 @@ pub(super) fn find_uses(
 fn shared_inputs(project: &Project, classes: &Classes, typed_dict_names: &FxHashSet<&str>) -> u64 {
     let mut hash = XxHash3_64::new();
     for (class, fields) in classes.typed_dicts() {
-        let file = project.definition_files[class];
-        (file, &project.definitions[class].qualified_name).hash(&mut hash);
+        let file = project.definition_files[class.get()];
+        (file, &project.definitions[class.get()].qualified_name).hash(&mut hash);
         for &field in fields {
-            project.definitions[field].name.hash(&mut hash);
-            let types = &project.facts[project.definition_files[field]]
+            project.definitions[field.get()].name.hash(&mut hash);
+            let types = &project.facts[project.definition_files[field.get()].get()]
                 .references
                 .field_types;
-            types
-                .get(&(field - project.first_definition[project.definition_files[field]]))
-                .hash(&mut hash);
+            types.get(&project.local_index(field).get()).hash(&mut hash);
         }
     }
     for (class, _) in classes.enums() {
-        let file = project.definition_files[class];
-        (file, &project.definitions[class].qualified_name).hash(&mut hash);
+        let file = project.definition_files[class.get()];
+        (file, &project.definitions[class.get()].qualified_name).hash(&mut hash);
     }
     // The maps have no order, so the hashes of their entries are added.
     let mut entries = 0u64;
@@ -486,6 +488,7 @@ fn shared_inputs(project: &Project, classes: &Classes, typed_dict_names: &FxHash
         entries = entries.wrapping_add(hash.finish());
     };
     for (file, facts) in project.facts.iter().enumerate() {
+        let file = FileId::new(file);
         let is_typed_dict =
             |value: &String| typed_dict_names.contains(value.rsplit('.').next().unwrap_or(value));
         for (name, values) in &facts.references.aliases {
@@ -495,7 +498,7 @@ fn shared_inputs(project: &Project, classes: &Classes, typed_dict_names: &FxHash
         }
         for (index, written) in &facts.references.return_types {
             if written.iter().any(is_typed_dict) {
-                let name = &project.definitions[project.id(file, *index)].qualified_name;
+                let name = &project.definitions[project.id(file, *index).get()].qualified_name;
                 add(&|hash| (file, name, written).hash(hash));
             }
         }
@@ -511,7 +514,7 @@ struct Returns<'a> {
     names: FxHashSet<&'a str>,
     /// The functions by their dotted names, each with its module and the dotted names of the annotation
     /// of its return as they are written.
-    by_name: FxHashMap<String, (usize, &'a [String])>,
+    by_name: FxHashMap<String, (FileId, &'a [String])>,
 }
 
 impl<'a> Returns<'a> {
@@ -519,15 +522,16 @@ impl<'a> Returns<'a> {
         let mut names = FxHashSet::default();
         let mut by_name = FxHashMap::default();
         for (file, facts) in project.facts.iter().enumerate() {
+            let file = FileId::new(file);
             for (index, written) in &facts.references.return_types {
                 if !written.iter().any(|value| {
                     typed_dict_names.contains(value.rsplit('.').next().unwrap_or(value))
                 }) {
                     continue;
                 }
-                let definition = &project.definitions[project.id(file, *index)];
+                let definition = &project.definitions[project.id(file, *index).get()];
                 names.insert(definition.name.as_str());
-                let dotted = join(&project.names[file].name, &definition.qualified_name);
+                let dotted = join(&project.names[file.get()].name, &definition.qualified_name);
                 by_name.insert(dotted, (file, written.as_slice()));
             }
         }
@@ -541,9 +545,9 @@ impl<'a> Returns<'a> {
         &self,
         project: &Project,
         classes: &Classes,
-        file: usize,
+        file: FileId,
         read: &WholeRead,
-    ) -> Vec<(usize, &'a str)> {
+    ) -> Vec<(FileId, &'a str)> {
         let last = read.value.rsplit('.').next().unwrap_or(&read.value);
         if !self.names.contains(last) {
             return Vec::new();
@@ -560,7 +564,7 @@ impl<'a> Returns<'a> {
         }
         classes
             .hierarchy
-            .resolve(file, &value)
+            .resolve(file.get(), &value)
             .iter()
             .filter_map(|dotted| self.by_name.get(dotted.as_str()))
             .flat_map(|&(function_file, written)| {
@@ -573,7 +577,7 @@ impl<'a> Returns<'a> {
 }
 
 /// The fields of each whole read, by its module, its value, its key and whether it is nested.
-type WholeReads<'a> = FxHashMap<(usize, &'a str, Option<&'a str>, bool), Vec<DefinitionId>>;
+type WholeReads<'a> = FxHashMap<(FileId, &'a str, Option<&'a str>, bool), Vec<DefinitionId>>;
 
 /// Get the fields of the TypedDicts that a value read whole is the result of calling or is annotated
 /// with, as it is written in a module, or, for a key, those of the TypedDicts that the field of that
@@ -586,7 +590,7 @@ fn whole_read_fields<'a>(
     classes: &Classes,
     typed_dict_names: &FxHashSet<&str>,
     found: &mut WholeReads<'a>,
-    file: usize,
+    file: FileId,
     value: &'a str,
     key: Option<&'a str>,
     nested: bool,
@@ -597,7 +601,7 @@ fn whole_read_fields<'a>(
     // A TypedDict is called by its name, or by a name that it is imported as.
     let (root, _) = value.split_once('.').unwrap_or((value, ""));
     let last = value.rsplit('.').next().unwrap_or(value);
-    let mut imported = project.facts[file]
+    let mut imported = project.facts[file.get()]
         .references
         .bindings
         .get(root)
@@ -612,13 +616,13 @@ fn whole_read_fields<'a>(
     }
     let mut fields: Vec<DefinitionId> = classes
         .hierarchy
-        .resolve(file, value)
+        .resolve(file.get(), value)
         .iter()
         .flat_map(|dotted| classes.fields_of(dotted))
         .collect();
     let mut followed = FxHashSet::default();
     if let Some(key) = key {
-        fields.retain(|&field| project.definitions[field].name == key);
+        fields.retain(|&field| project.definitions[field.get()].name == key);
         fields = field_type_fields(project, classes, &fields, &mut followed);
     } else if nested {
         let mut seen: FxHashSet<DefinitionId> = fields.iter().copied().collect();
@@ -642,13 +646,13 @@ fn field_type_fields<'a>(
     project: &'a Project,
     classes: &Classes,
     fields: &[DefinitionId],
-    followed: &mut FxHashSet<(usize, &'a str)>,
+    followed: &mut FxHashSet<(FileId, &'a str)>,
 ) -> Vec<DefinitionId> {
     let mut found = Vec::new();
     for &field in fields {
-        let file = project.definition_files[field];
-        let index = field - project.first_definition[file];
-        for written in project.facts[file]
+        let file = project.definition_files[field.get()];
+        let index = project.local_index(field).get();
+        for written in project.facts[file.get()]
             .references
             .field_types
             .get(&index)
@@ -658,7 +662,7 @@ fn field_type_fields<'a>(
             if !followed.insert((file, written.as_str())) {
                 continue;
             }
-            for dotted in classes.hierarchy.resolve(file, written).iter() {
+            for dotted in classes.hierarchy.resolve(file.get(), written).iter() {
                 found.extend(classes.fields_of(dotted));
             }
         }
@@ -672,30 +676,34 @@ fn field_type_fields<'a>(
 fn is_inherited_external(
     project: &Project,
     classes: &Classes,
-    file: usize,
+    file: FileId,
     class: &str,
     method: &str,
 ) -> bool {
-    classes.inherits_from_outside(project, &classes.hierarchy.resolve(file, class), method)
+    classes.inherits_from_outside(
+        project,
+        &classes.hierarchy.resolve(file.get(), class),
+        method,
+    )
 }
 
 /// Find the modules of the project that a dotted name, as imported, stands for. A name of a package
 /// stands for its module unless the package binds the name to something else, as
 /// `from .directive import directive` does.
-fn passed_modules<'a>(project: &'a Project, full: &str) -> &'a [usize] {
+fn passed_modules<'a>(project: &'a Project, full: &str) -> &'a [FileId] {
     let Some(files) = project.files_by_name.get(full) else {
         return &[];
     };
     let (package, last) = full.rsplit_once('.').unwrap_or(("", full));
     for &file in project.files_by_name.get(package).into_iter().flatten() {
-        let references = &project.facts[file].references;
+        let references = &project.facts[file.get()].references;
         let rebound = references
             .bindings
             .get(last)
             .into_iter()
             .flatten()
             .any(|binding| {
-                imported_name(&project.names[file], binding).is_none_or(|name| name != full)
+                imported_name(&project.names[file.get()], binding).is_none_or(|name| name != full)
             });
         let defined = project
             .file_definitions(file)
@@ -714,13 +722,13 @@ fn passed_modules<'a>(project: &'a Project, full: &str) -> &'a [usize] {
 fn imported_public_names(
     project: &Project,
     resolver: &Resolver,
-    file: usize,
-) -> Vec<(usize, Name)> {
-    let references = &project.facts[file].references;
+    file: FileId,
+) -> Vec<(FileId, Name)> {
+    let references = &project.facts[file.get()].references;
     if references.has_all {
         return Vec::new();
     }
-    let module = &project.names[file].name;
+    let module = &project.names[file.get()].name;
     references
         .bindings
         .keys()
@@ -735,10 +743,10 @@ fn imported_public_names(
 pub(super) fn imported_names(
     project: &Project,
     resolver: &Resolver,
-    file: usize,
-) -> Vec<(Name, (usize, Name))> {
-    let module = &project.names[file].name;
-    let bindings = project.facts[file].references.bindings.keys();
+    file: FileId,
+) -> Vec<(Name, (FileId, Name))> {
+    let module = &project.names[file.get()].name;
+    let bindings = project.facts[file.get()].references.bindings.keys();
     bindings
         .flat_map(|name| {
             imported_objects(project, resolver, &join(module, name))
@@ -758,7 +766,7 @@ fn imported_objects(
     project: &Project,
     resolver: &Resolver,
     name: &str,
-) -> FxHashSet<(usize, Vec<Name>)> {
+) -> FxHashSet<(FileId, Vec<Name>)> {
     let mut found = FxHashSet::default();
     for alias in resolver.project_aliases(name).iter() {
         for (index, _) in alias.match_indices('.') {
@@ -808,18 +816,18 @@ impl UseSets {
 mod tests {
     use ruff_python_ast::name::Name;
 
-    use super::{FileUses, UseSets};
+    use super::{DefinitionId, FileId, FileUses, UseSets};
     use crate::references::Index;
 
     #[test]
     fn compact_uses_keep_the_order_of_distinct_reads() {
         let mut sets = UseSets::default();
         for id in [7, 3, 7, 1, 5] {
-            sets.names.insert((id, Name::new("run")));
-            sets.definitions.insert(id);
+            sets.names.insert((FileId::new(id), Name::new("run")));
+            sets.definitions.insert(DefinitionId::new(id));
         }
         sets.attributes.insert(Name::new("value"));
-        sets.extra_mut().stars.insert(4);
+        sets.extra_mut().stars.insert(FileId::new(4));
 
         let names: Vec<_> = sets.names.iter().cloned().collect();
         let definitions: Vec<_> = sets.definitions.iter().copied().collect();
@@ -827,7 +835,7 @@ mod tests {
         assert_eq!(uses.names.as_ref(), names);
         assert_eq!(uses.definitions.as_ref(), definitions);
         assert_eq!(uses.attributes.as_ref(), &[Name::new("value")]);
-        assert!(uses.extra.unwrap().stars.contains(&4));
+        assert!(uses.extra.unwrap().stars.contains(&FileId::new(4)));
     }
 
     #[test]
@@ -835,14 +843,26 @@ mod tests {
         let mut file = FileUses::new(5);
         let first = Some(Index::new(0));
         let last = Some(Index::new(4));
-        file.entry(last).extra_mut().stars.insert(7);
-        file.entry(None).definitions.insert(1);
-        file.entry(first).definitions.insert(2);
+        file.entry(last).extra_mut().stars.insert(FileId::new(7));
+        file.entry(None).definitions.insert(DefinitionId::new(1));
+        file.entry(first).definitions.insert(DefinitionId::new(2));
 
-        assert!(file.entry(None).definitions.contains(&1));
-        assert!(!file.entry(first).definitions.contains(&1));
+        assert!(file.entry(None).definitions.contains(&DefinitionId::new(1)));
+        assert!(
+            !file
+                .entry(first)
+                .definitions
+                .contains(&DefinitionId::new(1))
+        );
         assert!(file.entry(first).extra.is_none());
-        assert!(file.entry(last).extra.as_ref().unwrap().stars.contains(&7));
+        assert!(
+            file.entry(last)
+                .extra
+                .as_ref()
+                .unwrap()
+                .stars
+                .contains(&FileId::new(7))
+        );
         assert_eq!(file.uses.len(), 3);
     }
 }

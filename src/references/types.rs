@@ -173,6 +173,9 @@ pub(crate) struct References {
     /// with the dotted names of the annotation as they are written, one for each side of a union. A call
     /// of one that is read whole reads a TypedDict among them whole.
     pub return_types: FxHashMap<Index, Vec<String>>,
+    /// The modules that are imported by their dotted name without `as`, as `import package.module`,
+    /// which binds only `package` but runs the module too.
+    pub dotted_imports: FxHashSet<(Owner, Binding)>,
     /// The modules that are imported by a string, as `import_module("package.module")`, each as the
     /// import that it stands for.
     pub string_imports: FxHashSet<(Owner, Binding)>,
@@ -219,6 +222,7 @@ impl Hash for References {
         let Self {
             field_types,
             return_types,
+            dotted_imports,
             string_imports,
             pattern_imports,
             imports,
@@ -231,6 +235,7 @@ impl Hash for References {
         } = self;
         unordered_hash(field_types.iter()).hash(state);
         unordered_hash(return_types.iter()).hash(state);
+        unordered_hash(dotted_imports.iter()).hash(state);
         unordered_hash(string_imports.iter()).hash(state);
         unordered_hash(pattern_imports.iter()).hash(state);
         unordered_hash(imports.iter()).hash(state);

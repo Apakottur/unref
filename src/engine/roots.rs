@@ -16,7 +16,7 @@ use crate::models::{Override, fnmatch};
 use crate::modules::resolve;
 use crate::references::Index;
 
-use super::{DefinitionId, Project};
+use super::{DefinitionId, FileId, Project};
 
 /// The object reference of an entry point, as the entry points specification of the Python Packaging
 /// User Guide gives it.
@@ -92,7 +92,7 @@ pub(super) fn find_roots(
     let entry_objects = entry_objects(&options.entry_points, &project.files_by_name);
 
     // The definitions of each file are checked on their own.
-    let file_roots = |(file, path): (usize, &PathBuf)| {
+    let file_roots = |(file, path): (FileId, &PathBuf)| {
         let mut kept = Vec::new();
         let mut ignored = Vec::new();
         // An override with paths applies to the files under them.
@@ -102,10 +102,10 @@ pub(super) fn find_roots(
                 roots.is_empty() || roots.iter().any(|root| path.starts_with(root))
             })
             .collect();
-        let ignored_in_file = ignored_codes(&project.facts[file].ignore_comments);
+        let ignored_in_file = ignored_codes(&project.facts[file.get()].ignore_comments);
         let class_names = class_body_names(project.file_definitions(file));
         for id in project.ids_of_file(file) {
-            let definition = &project.definitions[id];
+            let definition = &project.definitions[id.get()];
             let class = project.class_name(id);
             let name = definition.name.as_str();
             let root = if name == "_" || is_dunder(name) {
@@ -120,7 +120,7 @@ pub(super) fn find_roots(
                 Some(Root::DummyVariable)
             // A member that a base class outside the project defines is used by its code.
             } else if class
-                .is_some_and(|class| hierarchy.external_members(file, class).contains(name))
+                .is_some_and(|class| hierarchy.external_members(file.get(), class).contains(name))
             {
                 Some(Root::ExternalMember)
             // The objects that the entry points name.
@@ -130,7 +130,7 @@ pub(super) fn find_roots(
             {
                 Some(Root::EntryPoint)
             // What the frameworks, and classes of the standard library, find and call by themselves.
-            } else if rules.uses(definition, file) {
+            } else if rules.uses(definition, file.get()) {
                 Some(Root::Framework)
             } else if registers_on_class_name(definition, &class_names) {
                 Some(Root::Registered)
@@ -158,7 +158,7 @@ pub(super) fn find_roots(
         .sources
         .par_iter()
         .enumerate()
-        .map(file_roots)
+        .map(|(file, path)| file_roots((FileId::new(file), path)))
         .collect();
     let mut kept = Vec::new();
     let mut ignored = Vec::new();
@@ -172,12 +172,12 @@ pub(super) fn find_roots(
 /// Check whether an override that applies to a file covers a definition of it, given by the name in
 /// the module of the class that it is in: whether the definition matches the base classes and the
 /// class decorators of the override.
-fn covers(item: &Override, file: usize, class: Option<&str>, hierarchy: &ClassHierarchy) -> bool {
+fn covers(item: &Override, file: FileId, class: Option<&str>, hierarchy: &ClassHierarchy) -> bool {
     // An override with base classes applies to what is defined in a class that inherits from one of
     // them.
     if !item.base_classes.is_empty() {
         let inherits =
-            class.is_some_and(|class| hierarchy.inherits(file, class, &item.base_classes));
+            class.is_some_and(|class| hierarchy.inherits(file.get(), class, &item.base_classes));
         if !inherits {
             return false;
         }
@@ -198,7 +198,7 @@ fn covers(item: &Override, file: usize, class: Option<&str>, hierarchy: &ClassHi
     // An override with class decorators applies to what is defined in a class that has one of them.
     item.class_decorators.is_empty()
         || class.is_some_and(|class| {
-            let decorators = hierarchy.decorators(file, class);
+            let decorators = hierarchy.decorators(file.get(), class);
             item.class_decorators
                 .iter()
                 .any(|decorator| decorators.contains(decorator))
@@ -255,7 +255,7 @@ fn registers_on_class_name(
 }
 
 /// Find the modules that the entry points of a project name, by their files.
-pub(super) fn entry_modules(project: &Project, options: &Config) -> Vec<usize> {
+pub(super) fn entry_modules(project: &Project, options: &Config) -> Vec<FileId> {
     entry_objects(&options.entry_points, &project.files_by_name)
         .into_keys()
         .collect()
@@ -267,9 +267,9 @@ pub(super) fn entry_modules(project: &Project, options: &Config) -> Vec<usize> {
 /// the method in it if there is one.
 fn entry_objects(
     entry_points: &[String],
-    files_by_name: &FxHashMap<String, Vec<usize>>,
-) -> FxHashMap<usize, FxHashSet<String>> {
-    let mut objects: FxHashMap<usize, FxHashSet<String>> = FxHashMap::default();
+    files_by_name: &FxHashMap<String, Vec<FileId>>,
+) -> FxHashMap<FileId, FxHashSet<String>> {
+    let mut objects: FxHashMap<FileId, FxHashSet<String>> = FxHashMap::default();
     for reference in entry_points {
         let Some(found) = OBJECT_REFERENCE.captures(reference.trim()) else {
             continue;
