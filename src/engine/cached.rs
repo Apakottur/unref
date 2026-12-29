@@ -30,7 +30,7 @@ use super::{Classes, Project, Uses, search_path};
 pub(super) fn entry(cache: &Cache, options: &Config) -> Option<Entry> {
     let mut hash = XxHash3_64::new();
     hash.write(&postcard::to_allocvec(options).ok()?);
-    std::env::current_dir().ok()?.hash(&mut hash);
+    options.working_directory.hash(&mut hash);
     resolve(&options.root).hash(&mut hash);
     for path in options
         .overrides
@@ -43,9 +43,13 @@ pub(super) fn entry(cache: &Cache, options: &Config) -> Option<Entry> {
     }
     // Project import roots follow from the module names and sources. Rebuild the rest of
     // Python's search path, including PYTHONPATH, the environment and its .pth files.
-    search_path(Vec::new(), options.python.as_deref())
-        .0
-        .hash(&mut hash);
+    search_path(
+        Vec::new(),
+        options.python.as_deref(),
+        &options.working_directory,
+    )
+    .0
+    .hash(&mut hash);
     Some(cache.findings(hash.finish()))
 }
 
@@ -93,29 +97,25 @@ pub(super) fn write(
 
 /// A local rename or a comment can leave the input to the project analysis unchanged
 /// apart from the lines of definitions. Compare all the facts at their previous lines,
-/// after caching the new ones. A difference in serialization order just costs a miss.
+/// after caching the new ones, independently of collection storage order.
 fn edited_lines(cache: &Cache, path: &Path, old: u64, key: &mut u64) -> Option<BTreeMap<u32, u32>> {
     let before = cache.source(path, old)?;
-    let mut facts = analyze_file(path, Some((cache, key))).ok()?;
+    let facts = analyze_file(path, Some((cache, key))).ok()?;
     let previous = postcard::from_bytes::<FileFacts>(&before).ok()?;
-    // The interface hash can depend on the order of the maps. Compare the underlying facts below.
-    facts.interface = previous.interface;
-    let definitions = previous.definitions;
     let mut lines = BTreeMap::new();
-    for (previous, current) in definitions.iter().zip(&mut facts.definitions) {
+    for (previous, current) in previous.definitions.iter().zip(&facts.definitions) {
         if let Some(line) = lines.insert(previous.line, current.line)
             && line != current.line
         {
             return None;
         }
-        current.line = previous.line;
     }
     // Registration decorators and Django managers depend on which definition comes first.
     // An ignore applies to its own line, which might now hold a different definition.
     if !lines.values().is_sorted_by(|a, b| a < b)
         || !facts.ignore_comments.is_empty()
         || !facts.ignore_findings.is_empty()
-        || postcard::to_allocvec(&facts).ok()? != before
+        || !facts.same_except_lines(&previous)
     {
         return None;
     }
@@ -572,14 +572,10 @@ fn changed_keys<V: PartialEq>(
 
 /// The names of the definitions that are not the same in two versions of a file, wherever they are.
 fn changed_definitions(old: &[Definition], new: &[Definition]) -> Vec<String> {
-    let mut count: FxHashMap<Vec<u8>, (i32, &str)> = FxHashMap::default();
+    let mut count: FxHashMap<_, (i32, &str)> = FxHashMap::default();
     for (definitions, step) in [(old, 1), (new, -1)] {
         for definition in definitions {
-            let mut same = definition.clone();
-            (same.line, same.column) = (0, 0);
-            (same.class, same.function) = (None, None);
-            (same.owner, same.merged_into) = (None, None);
-            let key = postcard::to_allocvec(&same).unwrap_or_default();
+            let key = definition.content();
             count.entry(key).or_insert((0, &definition.name)).0 += step;
         }
     }
@@ -671,4 +667,36 @@ fn decode(
         })
         .collect::<Option<_>>()?;
     Some((owners, is_same))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed_definitions;
+    use crate::files::analyze_symbols;
+    use crate::references::Index;
+
+    #[test]
+    fn changed_definition_content_preserves_multiplicity() {
+        let old = analyze_symbols(b"def one(): pass\ndef two(): pass\n")
+            .unwrap()
+            .definitions;
+        let mut new = old.clone();
+        new.reverse();
+        for definition in &mut new {
+            definition.line += 10;
+            definition.column += 2;
+            definition.class = Some(Index::new(0));
+            definition.function = Some(Index::new(0));
+            definition.owner = Some(Index::new(0));
+            definition.merged_into = Some(Index::new(0));
+        }
+        assert_eq!(changed_definitions(&old, &new), Vec::<String>::new());
+        new.push(old[0].clone());
+        assert_eq!(changed_definitions(&old, &new), ["one"]);
+        new.pop();
+        new[0].decorators = vec!["registered".into()].into_boxed_slice();
+        let changed = changed_definitions(&old, &new);
+        assert_ne!(changed, Vec::<String>::new());
+        assert!(changed.iter().all(|name| name == "two"));
+    }
 }

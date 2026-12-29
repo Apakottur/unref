@@ -7,7 +7,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -344,11 +344,12 @@ fn check_folder(
     config: Option<&Path>,
     pool: &rayon::ThreadPool,
 ) -> Result<Diagnostics, String> {
-    // The configuration and the paths of a check are relative to the current directory. Only this
-    // thread uses it, for one folder at a time.
-    std::env::set_current_dir(folder).map_err(|error| error.to_string())?;
-    let mut options = load_config(config)?;
-    options.python = project_environment(options.python.take(), &options.root)?;
+    let mut options = load_config(config, folder)?;
+    options.python = project_environment(
+        options.python.take(),
+        &options.root,
+        &options.working_directory,
+    )?;
     options
         .cache_dir
         .get_or_insert_with(|| default_cache_directory(&options.root));
@@ -378,31 +379,9 @@ fn check_folder(
                 .into_iter()
                 .map(|(finding, level)| diagnostic(finding, level, &positions))
                 .collect();
-            (absolute(folder, path), diagnostics)
+            (path.to_path_buf(), diagnostics)
         })
         .collect())
-}
-
-/// The path of a file of a check in a folder, under the folder as the editor names it, which can be a
-/// link.
-fn absolute(folder: &Path, path: &Path) -> PathBuf {
-    let mut components = path.components().peekable();
-    let mut absolute = if components.peek() == Some(&Component::ParentDir) {
-        // The root of the project is above the folder, where the folder leads.
-        std::env::current_dir().unwrap_or_else(|_| folder.to_path_buf())
-    } else {
-        folder.to_path_buf()
-    };
-    for component in components {
-        match component {
-            Component::ParentDir => {
-                absolute.pop();
-            }
-            Component::CurDir => {}
-            other => absolute.push(other),
-        }
-    }
-    absolute
 }
 
 /// A finding as the editor shows it.
@@ -441,5 +420,57 @@ fn diagnostic(finding: &Finding, level: Level, positions: &SourcePositions) -> D
         message: finding.sentence(),
         tags: is_faded.then(|| vec![DiagnosticTag::UNNECESSARY]),
         ..Diagnostic::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::check_folder;
+
+    #[test]
+    fn checks_leave_the_process_directory_unchanged() {
+        let current = std::env::current_dir().unwrap();
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        for (folder, used) in [(first.path(), "first"), (second.path(), "second")] {
+            fs::create_dir(folder.join("linters")).unwrap();
+            fs::write(
+                folder.join("linters/unref.toml"),
+                format!("used-names = [\"{used}\"]\ncache-dir = \"cache\"\n"),
+            )
+            .unwrap();
+            fs::write(
+                folder.join("main.py"),
+                "def first(): pass\ndef second(): pass\n",
+            )
+            .unwrap();
+        }
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        let check = |folder: &Path| {
+            check_folder(folder, Some(Path::new("linters/unref.toml")), &pool).unwrap()
+        };
+        // Both cold checks and cache hits must be independent of other folders and the caller.
+        for _ in 0..2 {
+            let (a, b) = rayon::join(|| check(first.path()), || check(second.path()));
+            assert_eq!(
+                a[&first.path().join("main.py")][0].message,
+                "Function 'second' is unused"
+            );
+            assert_eq!(
+                b[&second.path().join("main.py")][0].message,
+                "Function 'first' is unused"
+            );
+            assert_eq!(std::env::current_dir().unwrap(), current);
+        }
+        assert!(first.path().join("cache").is_dir());
+        assert!(second.path().join("cache").is_dir());
+        assert!(check_folder(first.path(), Some(Path::new("missing.toml")), &pool).is_err());
+        assert_eq!(std::env::current_dir().unwrap(), current);
     }
 }

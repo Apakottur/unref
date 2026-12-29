@@ -4,6 +4,7 @@ mod cache;
 mod classes;
 mod config;
 mod definitions;
+mod directives;
 mod discover;
 mod engine;
 mod external;
@@ -207,14 +208,14 @@ fn main() -> ExitCode {
 
 /// Check the given files and directories, print the findings, and give the exit status.
 fn check(cli: CheckArgs) -> ExitCode {
-    let mut options = match load_config(cli.config.as_deref()) {
+    let mut options = match load_config(cli.config.as_deref(), Path::new(".")) {
         Ok(options) => options,
         Err(error) => return fail(&error),
     };
 
     // The patterns of the command line are relative to the current directory, which is under the root
     // of the project, and those of the configuration to the root.
-    let directory = directory_under_root(&options.root);
+    let directory = directory_under_root(&options.root, &options.working_directory);
     if let Some(exclude) = &cli.exclude {
         options.exclude = exclude
             .iter()
@@ -263,7 +264,7 @@ fn check(cli: CheckArgs) -> ExitCode {
     }
 
     let given = cli.python.or_else(|| options.python.take());
-    options.python = match project_environment(given, &options.root) {
+    options.python = match project_environment(given, &options.root, &options.working_directory) {
         Ok(environment) => environment,
         Err(error) => return fail(&error),
     };
@@ -354,9 +355,13 @@ fn default_cache_directory(root: &Path) -> PathBuf {
 
 /// The Python environment of a project: the one that is given, which must exist, or else the one that
 /// is found.
-fn project_environment(given: Option<PathBuf>, root: &Path) -> Result<Option<PathBuf>, String> {
+fn project_environment(
+    given: Option<PathBuf>,
+    root: &Path,
+    directory: &Path,
+) -> Result<Option<PathBuf>, String> {
     match given {
-        None => Ok(find_environment(root)),
+        None => Ok(find_environment(root, directory)),
         Some(environment) if environment.exists() => Ok(Some(environment)),
         Some(environment) => Err(format!(
             "The Python environment {} does not exist",
@@ -379,7 +384,7 @@ fn flag(on: bool, off: bool, configured: bool) -> bool {
 
 /// The current directory relative to the root of the project, which is the current directory or one of
 /// the directories above it, such as `pkg` for the root `..`.
-fn directory_under_root(root: &Path) -> PathBuf {
+fn directory_under_root(root: &Path, current: &Path) -> PathBuf {
     let depth = root
         .components()
         .filter(|component| *component == Component::ParentDir)
@@ -387,9 +392,6 @@ fn directory_under_root(root: &Path) -> PathBuf {
     if depth == 0 {
         return PathBuf::new();
     }
-    let Ok(current) = std::env::current_dir() else {
-        return PathBuf::new();
-    };
     let names: Vec<_> = current.components().collect();
     names[names.len().saturating_sub(depth)..].iter().collect()
 }
@@ -425,15 +427,15 @@ fn warn_missing(packages: &[&str]) {
 /// environment that holds the command itself is not taken first. The environment that the command is
 /// installed in, if it is a virtual one, comes before the Python on the `PATH`, which is seldom the
 /// one of the project.
-fn find_environment(root: &Path) -> Option<PathBuf> {
+fn find_environment(root: &Path, directory: &Path) -> Option<PathBuf> {
     let own = own_environment();
     if let Some(active) = std::env::var_os("VIRTUAL_ENV").filter(|active| !active.is_empty()) {
-        let active = PathBuf::from(active);
+        let active = directory.join(active);
         if Some(resolve(&active)) != own {
             return Some(active);
         }
     }
-    let conda = conda_environment();
+    let conda = conda_environment(directory);
     if let Some((environment, false)) = &conda {
         return Some(environment.clone());
     }
@@ -449,18 +451,18 @@ fn find_environment(root: &Path) -> Option<PathBuf> {
         return Some(environment);
     }
     own.filter(|environment| environment.join("pyvenv.cfg").is_file())
-        .or_else(path_environment)
+        .or_else(|| path_environment(directory))
 }
 
 /// The active Conda environment, which Pixi sets as well, and whether it is the base one, which every
 /// shell of a default Conda installation activates.
-fn conda_environment() -> Option<(PathBuf, bool)> {
+fn conda_environment(directory: &Path) -> Option<(PathBuf, bool)> {
     let variable = |name| std::env::var_os(name).filter(|value: &OsString| !value.is_empty());
-    let environment = PathBuf::from(variable("CONDA_PREFIX")?);
+    let environment = directory.join(variable("CONDA_PREFIX")?);
     if !environment.is_dir() {
         return None;
     }
-    let base = variable("_CONDA_ROOT").is_some_and(|root| Path::new(&root) == environment)
+    let base = variable("_CONDA_ROOT").is_some_and(|root| directory.join(root) == environment)
         || variable("CONDA_DEFAULT_ENV").is_some_and(|name| name == "base" || name == "root");
     Some((environment, base))
 }

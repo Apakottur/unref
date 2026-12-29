@@ -72,6 +72,10 @@ pub(crate) struct Config {
     /// The directory that the paths of the configuration are relative to, and that is checked when no
     /// paths are given: the directory of a `pyproject.toml` that is found, or else the current one.
     pub root: PathBuf,
+    /// The absolute working directory of this check, independent of the process directory.
+    /// Hashed separately by the findings cache, keeping the serialized options unchanged.
+    #[serde(skip)]
+    pub working_directory: PathBuf,
 }
 
 impl Config {
@@ -107,6 +111,7 @@ impl Default for Config {
             extra_entry_points: Vec::new(),
             cache_dir: None,
             root: PathBuf::from("."),
+            working_directory: PathBuf::from("."),
         }
     }
 }
@@ -115,24 +120,35 @@ impl Default for Config {
 ///
 /// A file named `pyproject.toml` holds the options in its `[tool.unref]` table, and the entry points
 /// of the project in its `[project]` table. Any other file holds the options at the top level. The
-/// paths of a given file are relative to the current directory.
+/// paths of a given file are relative to `directory`. Pass `.` for CLI paths as written, or an
+/// absolute workspace folder for a server check.
 ///
-/// Without a file, the closest `pyproject.toml` with a `[tool.unref]` table is read, from the current
+/// Without a file, the closest `pyproject.toml` with a `[tool.unref]` table is read, from that
 /// directory up, or else the closest `pyproject.toml`. Its directory is the
 /// root of the project, and its paths are relative to it.
 ///
 /// Returns an error message if the file cannot be read or is not valid.
-pub(crate) fn load_config(path: Option<&Path>) -> Result<Config, String> {
+pub(crate) fn load_config(path: Option<&Path>, directory: &Path) -> Result<Config, String> {
+    let working_directory = directory
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let rebase = path.is_none() || directory != Path::new(".");
     let (path, root) = if let Some(path) = path {
-        (path.to_path_buf(), None)
+        (relative_to(directory, path), directory.to_path_buf())
     } else {
-        match find_pyproject() {
-            Some((path, root)) => (path, Some(root)),
-            None => return Ok(Config::default()),
+        match find_pyproject(directory, &working_directory) {
+            Some(found) => found,
+            None => {
+                return Ok(Config {
+                    root: directory.to_path_buf(),
+                    working_directory,
+                    ..Config::default()
+                });
+            }
         }
     };
     let mut config = read_config(&path)?;
-    if let Some(root) = root {
+    if rebase {
         for item in &mut config.overrides {
             item.paths = item.paths.iter().map(|path| root.join(path)).collect();
         }
@@ -146,18 +162,19 @@ pub(crate) fn load_config(path: Option<&Path>) -> Result<Config, String> {
             .map(|file| root.join(file))
             .collect();
         config.cache_dir = config.cache_dir.map(|directory| root.join(directory));
-        config.root = root;
     }
+    config.root = root;
+    config.working_directory = working_directory;
     Ok(config)
 }
 
-/// Find the `pyproject.toml` of the project, from the current directory up: the closest one with a
+/// Find the `pyproject.toml` of the project, from the physical working directory up: the closest one with a
 /// `[tool.unref]` table, or else the closest one. A file that cannot be read or parsed is taken, so
 /// that its error is reported.
 ///
-/// Returns the file and its directory, relative to the current directory, or None if there is none.
-fn find_pyproject() -> Option<(PathBuf, PathBuf)> {
-    let current = std::env::current_dir().ok()?;
+/// Returns the file and its directory, keeping CLI paths relative and workspace paths absolute.
+/// Parents of a linked workspace follow its target, as changing into that workspace would.
+fn find_pyproject(base: &Path, current: &Path) -> Option<(PathBuf, PathBuf)> {
     let mut closest = None;
     for (depth, directory) in current.ancestors().enumerate() {
         let candidate = directory.join(PYPROJECT);
@@ -169,8 +186,15 @@ fn find_pyproject() -> Option<(PathBuf, PathBuf)> {
         } else {
             std::iter::repeat_n("..", depth).collect()
         };
+        let root = if base == Path::new(".") {
+            root
+        } else if depth == 0 {
+            base.to_path_buf()
+        } else {
+            directory.to_path_buf()
+        };
         let found = (
-            if depth == 0 {
+            if root == Path::new(".") {
                 PathBuf::from(PYPROJECT)
             } else {
                 root.join(PYPROJECT)
@@ -192,6 +216,15 @@ fn find_pyproject() -> Option<(PathBuf, PathBuf)> {
         closest.get_or_insert(found);
     }
     closest
+}
+
+/// Keep CLI paths as written, while workspace paths are based on their explicit directory.
+fn relative_to(directory: &Path, path: &Path) -> PathBuf {
+    if directory == Path::new(".") {
+        path.to_path_buf()
+    } else {
+        directory.join(path)
+    }
 }
 
 /// Read the configuration from a TOML file, with its paths as they are written.
@@ -656,5 +689,64 @@ fn string_list(options: &Table, name: &str, place: &str) -> Result<Vec<String>, 
             })
             .collect(),
         Some(_) => Err(invalid()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::load_config;
+
+    #[test]
+    fn workspace_configuration_paths() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let child = root.join("child");
+        fs::create_dir(&child).unwrap();
+        let options = r#"
+python = "environment"
+cache-dir = "cache"
+overrides = [{ paths = ["generated.py"], used-names = ["*"] }]
+[frameworks.sphinx]
+configuration = ["docs/conf.py"]
+[frameworks.django]
+settings = ["app/settings.py"]
+"#;
+        fs::write(
+            root.join("pyproject.toml"),
+            format!(
+                "[tool.unref]\n{}",
+                options.replace("[frameworks.", "[tool.unref.frameworks.")
+            ),
+        )
+        .unwrap();
+        // A nearer pyproject without our table does not hide the parent's configuration.
+        fs::write(child.join("pyproject.toml"), "[project]\nname = 'child'\n").unwrap();
+        fs::create_dir(child.join("linters")).unwrap();
+        fs::write(child.join("linters/unref.toml"), options).unwrap();
+        for (given, expected_root) in [
+            (None, &root),
+            (Some(Path::new("linters/unref.toml")), &child),
+        ] {
+            let config = load_config(given, &child).unwrap();
+            assert_eq!(config.root, *expected_root);
+            assert_eq!(config.working_directory, child);
+            assert_eq!(config.python, Some(expected_root.join("environment")));
+            assert_eq!(config.cache_dir, Some(expected_root.join("cache")));
+            assert_eq!(
+                config.overrides[0].paths,
+                [expected_root.join("generated.py")]
+            );
+            assert_eq!(
+                config.sphinx_configuration,
+                Some(vec![expected_root.join("docs/conf.py")])
+            );
+            assert_eq!(
+                config.django_settings,
+                [expected_root.join("app/settings.py")]
+            );
+        }
     }
 }

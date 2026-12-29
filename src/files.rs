@@ -1,6 +1,6 @@
 //! What each Python file defines and refers to, found for every file in parallel.
 
-use std::mem::take;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
@@ -15,11 +15,12 @@ use twox_hash::XxHash3_64;
 
 use crate::cache::Cache;
 use crate::definitions::{Definition, Kind};
-use crate::ignores::{IgnoreComment, find_ignore_comments};
+use crate::directives::{Directives, find_directives};
+use crate::ignores::IgnoreComment;
 use crate::models::{Finding, Rule};
 use crate::positions::{SourcePositions, to_u32};
 use crate::references::{Binding, Hints, Index, LazyReads, References, walk_module};
-use crate::reveals::{RevealComment, find_reveal_comments};
+use crate::reveals::RevealComment;
 
 /// The encoding declaration of a module (PEP 263), on one of its first two lines.
 static CODING: LazyLock<Regex> = LazyLock::new(|| {
@@ -29,8 +30,8 @@ static CODING: LazyLock<Regex> = LazyLock::new(|| {
 /// What a Python file defines and refers to.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct FileFacts {
-    /// Inputs to resolving reads in other files, hashed before the cache round-trip can
-    /// change the iteration order of the maps. Leaves out the positions of the definitions.
+    /// Inputs to resolving reads in other files, independent of map iteration order.
+    /// Leaves out the positions of the definitions.
     pub interface: Option<u64>,
     /// The definitions of the file.
     pub definitions: Vec<Definition>,
@@ -53,6 +54,40 @@ pub(crate) struct FileFacts {
     pub lazy: Arc<FxHashMap<String, Vec<Binding>>>,
     /// Whether the file is run as a script: it checks `if __name__ == "__main__":` at its top level.
     pub is_script: bool,
+}
+
+impl FileFacts {
+    /// Compare every input except the derived fingerprint and the lines remapped by the caller.
+    pub(crate) fn same_except_lines(&self, other: &Self) -> bool {
+        let Self {
+            interface: _,
+            definitions,
+            reads,
+            references,
+            hints,
+            ignore_comments,
+            ignore_findings,
+            reveal_comments,
+            reveal_findings,
+            lazy,
+            is_script,
+        } = self;
+        definitions.len() == other.definitions.len()
+            && definitions.iter().zip(&other.definitions).all(|(a, b)| {
+                a.column == b.column
+                    && a.content() == b.content()
+                    && a.relationships() == b.relationships()
+            })
+            && reads.same_reads(&other.reads) == Some(true)
+            && references == &other.references
+            && hints == &other.hints
+            && ignore_comments == &other.ignore_comments
+            && ignore_findings == &other.ignore_findings
+            && reveal_comments == &other.reveal_comments
+            && reveal_findings == &other.reveal_findings
+            && lazy == &other.lazy
+            && is_script == &other.is_script
+    }
 }
 
 /// Find what each Python file defines and refers to, or a finding for a file that does not parse.
@@ -128,14 +163,15 @@ pub(crate) fn analyze_file(
         syntax_error(line, column, error.error.to_string()).ending_at(end_line, end_column)
     })?;
 
-    let (mut definitions, references, reads, hints) =
-        walk_module(parsed.syntax(), &positions, false);
-    let (ignore_comments, ignore_findings) =
-        find_ignore_comments(&text, parsed.tokens(), &positions, path);
-    let (reveal_comments, reveal_findings) =
-        find_reveal_comments(&text, parsed.tokens(), &positions, path);
+    let (definitions, references, reads, hints) = walk_module(parsed.syntax(), &positions, false);
+    let Directives {
+        ignore_comments,
+        ignore_findings,
+        reveal_comments,
+        reveal_findings,
+    } = find_directives(&text, parsed.tokens(), &positions, path);
     let lazy = Arc::new(lazy_imports(&parsed, &positions, &definitions, &references));
-    let interface = cache.and_then(|_| interface(&mut definitions, &references, &lazy));
+    let interface = cache.map(|_| interface(&definitions, &references, &lazy));
     let facts = FileFacts {
         interface,
         definitions,
@@ -158,20 +194,19 @@ pub(crate) fn analyze_file(
 /// Hash what the reads of other files are resolved from. No read is resolved from the position of a
 /// definition, so an edit that only moves definitions keeps the hash.
 fn interface(
-    definitions: &mut [Definition],
+    definitions: &[Definition],
     references: &References,
     lazy: &FxHashMap<String, Vec<Binding>>,
-) -> Option<u64> {
-    let positions: Vec<_> = definitions
-        .iter_mut()
-        .map(|definition| (take(&mut definition.line), take(&mut definition.column)))
-        .collect();
-    let bytes = postcard::to_allocvec(&(&*definitions, references, lazy));
-    for (definition, (line, column)) in definitions.iter_mut().zip(positions) {
-        definition.line = line;
-        definition.column = column;
+) -> u64 {
+    let mut hash = XxHash3_64::new();
+    definitions.len().hash(&mut hash);
+    for definition in definitions {
+        definition.content().hash(&mut hash);
+        definition.relationships().hash(&mut hash);
     }
-    Some(XxHash3_64::oneshot(&bytes.ok()?))
+    references.hash(&mut hash);
+    crate::references::unordered_hash(lazy.iter()).hash(&mut hash);
+    hash.finish()
 }
 
 /// What a module outside the project defines and imports, which its symbols are made of.
@@ -365,7 +400,113 @@ fn lazy_imports(
 
 #[cfg(test)]
 mod tests {
-    use super::decode_source;
+    use super::{FileFacts, analyze_file, decode_source, interface};
+    use crate::references::{Index, LazyReads};
+    use rustc_hash::FxHashMap;
+    use std::sync::Arc;
+
+    fn facts() -> FileFacts {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), "class Example:\n    field: int = 1\n    def method(self):\n        return first + second\n").unwrap();
+        analyze_file(file.path(), None).unwrap()
+    }
+
+    fn fingerprint(facts: &FileFacts) -> u64 {
+        interface(&facts.definitions, &facts.references, &facts.lazy)
+    }
+
+    #[test]
+    fn collection_order_is_not_identity() {
+        let mut a = facts();
+        let mut b = facts();
+        // Different capacities and insertion orders exercise storage order, including nested maps.
+        for (facts, reverse, capacity) in [(&mut a, false, 32), (&mut b, true, 256)] {
+            let mut bindings =
+                FxHashMap::with_capacity_and_hasher(capacity, rustc_hash::FxBuildHasher);
+            for i in 0..32 {
+                let i = if reverse { 31 - i } else { i };
+                bindings.insert(format!("name_{i}"), Vec::new());
+                facts
+                    .references
+                    .aliases
+                    .insert(format!("alias_{i}"), vec![format!("target_{i}")]);
+            }
+            facts.references.bindings = Arc::new(bindings.clone());
+            facts
+                .references
+                .local_bindings
+                .insert(Index::new(0), bindings.clone());
+            facts.lazy = Arc::new(bindings);
+        }
+        b.reads.get_mut().reads.reverse();
+        assert_ne!(
+            postcard::to_allocvec(&a).unwrap(),
+            postcard::to_allocvec(&b).unwrap()
+        );
+        assert!(a.same_except_lines(&b));
+        assert_eq!(fingerprint(&a), fingerprint(&b));
+        let restored: FileFacts =
+            postcard::from_bytes(&postcard::to_allocvec(&b).unwrap()).unwrap();
+        assert!(a.same_except_lines(&restored));
+        assert_eq!(fingerprint(&a), fingerprint(&restored));
+        b.references
+            .local_bindings
+            .get_mut(&Index::new(0))
+            .unwrap()
+            .remove("name_0");
+        assert!(!a.same_except_lines(&b));
+        assert_ne!(fingerprint(&a), fingerprint(&b));
+    }
+
+    #[test]
+    fn positions_and_relationships_have_distinct_roles() {
+        let a = facts();
+        let mut b = facts();
+        b.definitions[1].line += 10;
+        assert!(a.same_except_lines(&b));
+        assert_eq!(fingerprint(&a), fingerprint(&b));
+        b.definitions[1].column += 1;
+        assert!(!a.same_except_lines(&b));
+        assert_eq!(fingerprint(&a), fingerprint(&b));
+        b.definitions[1].class = None;
+        assert_eq!(a.definitions[1].content(), b.definitions[1].content());
+        assert_ne!(fingerprint(&a), fingerprint(&b));
+        b.definitions.swap(0, 1);
+        assert!(!a.same_except_lines(&b));
+        assert_ne!(fingerprint(&a), fingerprint(&b));
+    }
+
+    #[test]
+    fn all_definition_content_is_compared() {
+        let original = facts();
+        let definition = &original.definitions[1];
+        let value = serde_json::to_value(definition).unwrap();
+        // Every content field, including assignment details, must affect the borrowed view.
+        for (field, replacement) in [
+            ("kind", serde_json::json!("Function")),
+            ("name", serde_json::json!("other")),
+            ("qualified_name", serde_json::json!("Other.field")),
+            ("decorators", serde_json::json!(["registered"])),
+            ("bases", serde_json::json!(["Base"])),
+            ("other_bases", serde_json::json!(true)),
+            ("metaclass", serde_json::json!("Meta")),
+            ("unpacked", serde_json::json!(true)),
+            ("assignment", serde_json::json!(null)),
+        ] {
+            let mut changed = value.clone();
+            changed[field] = replacement;
+            let changed: crate::definitions::Definition = serde_json::from_value(changed).unwrap();
+            assert_ne!(definition.content(), changed.content(), "{field}");
+        }
+    }
+
+    #[test]
+    fn invalid_reads_are_a_cache_miss() {
+        let a = facts();
+        let mut b = facts();
+        b.reads = LazyReads::Encoded(vec![255]);
+        assert!(!a.same_except_lines(&b));
+    }
 
     #[test]
     fn encodings() {

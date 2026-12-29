@@ -1,22 +1,12 @@
 //! The `# unref: ignore[...]` comments, which ignore the findings of their line.
 
 use std::path::Path;
-use std::sync::LazyLock;
 
-use regex::Regex;
-use ruff_python_ast::token::{TokenKind, Tokens};
-use ruff_text_size::Ranged;
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 
+use crate::directives::Directive;
 use crate::models::{Finding, Rule};
-use crate::positions::{SourcePositions, to_u32};
-
-const MARKER: &str = "unref:";
-/// The start of an ignore comment, which is the start of a comment, or follows another comment on its
-/// line.
-static START: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"#\s*unref:\s*ignore").expect("valid pattern"));
 
 const NO_CODES: &str = "expected the codes to ignore, in brackets";
 
@@ -52,86 +42,61 @@ struct InvalidComment {
     message: &'static str,
 }
 
-/// Find the `# unref: ignore[...]` comments of a Python module.
+/// Parse an ignore directive and append its comment or diagnostics.
 ///
-/// A comment names its codes in brackets, separated by commas, with optional spaces and trailing
-/// comma: `# unref: ignore[unused-function, unused-class]`. It can follow another comment on its line,
-/// and be followed by one. A comment that does not name any code, or that does not parse, ignores
-/// nothing and is a finding, as is a code that is not known.
-///
-/// Returns the comments that parse, and the findings about the comments.
-pub(crate) fn find_ignore_comments(
-    text: &str,
-    tokens: &Tokens,
-    positions: &SourcePositions,
+/// Codes are bracketed and comma-separated, with optional spaces and a trailing comma.
+/// Empty or malformed directives ignore nothing and produce a finding; unknown codes also
+/// produce findings.
+pub(crate) fn parse_ignore_comment(
+    directive: &Directive<'_>,
     path: &Path,
-) -> (Vec<IgnoreComment>, Vec<Finding>) {
-    let mut comments = Vec::new();
-    let mut findings = Vec::new();
-    // Most modules have no such comment.
-    if !text.contains(MARKER) {
-        return (comments, findings);
-    }
-
-    for token in tokens
-        .iter()
-        .filter(|token| token.kind() == TokenKind::Comment)
-    {
-        let comment = &text[token.range()];
-        let (line, column) = positions.line_column(token.start());
-        let start = column - 1;
-        // Offsets in the comment count characters, as columns do.
-        let characters: Vec<char> = comment.chars().collect();
-        let character_offset = |byte: usize| comment[..byte].chars().count();
-        for found in START.find_iter(comment) {
-            let (match_start, match_end) = (
-                character_offset(found.start()),
-                character_offset(found.end()),
+    comments: &mut Vec<IgnoreComment>,
+    findings: &mut Vec<Finding>,
+) {
+    let characters = directive.characters;
+    let (match_start, match_end) = (directive.start, directive.end);
+    let line = directive.line;
+    match parse_codes(characters, match_start, match_end) {
+        Err(error) => findings.push(Finding::new(
+            path.to_path_buf(),
+            line,
+            directive.column(error.offset),
+            Rule::InvalidIgnoreComment,
+            error.message.to_string(),
+        )),
+        Ok((codes, end)) => {
+            let ignored: Vec<IgnoredCode> = codes
+                .into_iter()
+                .map(|(code, offset)| IgnoredCode {
+                    code,
+                    column: directive.column(offset),
+                })
+                .collect();
+            findings.extend(
+                ignored
+                    .iter()
+                    .filter(|code| !Rule::is_known(&code.code))
+                    .map(|code| {
+                        Finding::new(
+                            path.to_path_buf(),
+                            line,
+                            code.column,
+                            Rule::UnknownCode,
+                            code.code.clone(),
+                        )
+                        .spanning(code.code.chars().count())
+                    }),
             );
-            match parse_codes(&characters, match_start, match_end) {
-                Err(error) => findings.push(Finding::new(
-                    path.to_path_buf(),
-                    line,
-                    start + to_u32(error.offset) + 1,
-                    Rule::InvalidIgnoreComment,
-                    error.message.to_string(),
-                )),
-                Ok((codes, end)) => {
-                    let ignored: Vec<IgnoredCode> = codes
-                        .into_iter()
-                        .map(|(code, offset)| IgnoredCode {
-                            code,
-                            column: start + to_u32(offset) + 1,
-                        })
-                        .collect();
-                    findings.extend(
-                        ignored
-                            .iter()
-                            .filter(|code| !Rule::is_known(&code.code))
-                            .map(|code| {
-                                Finding::new(
-                                    path.to_path_buf(),
-                                    line,
-                                    code.column,
-                                    Rule::UnknownCode,
-                                    code.code.clone(),
-                                )
-                                .spanning(code.code.chars().count())
-                            }),
-                    );
-                    let text: String = characters[match_start + 1..end].iter().collect();
-                    comments.push(IgnoreComment {
-                        line,
-                        column: start + to_u32(match_start) + 1,
-                        end_column: start + to_u32(end) + 1,
-                        text: text.trim_start().to_string(),
-                        codes: ignored,
-                    });
-                }
-            }
+            let text: String = characters[match_start + 1..end].iter().collect();
+            comments.push(IgnoreComment {
+                line,
+                column: directive.column(match_start),
+                end_column: directive.column(end),
+                text: text.trim_start().to_string(),
+                codes: ignored,
+            });
         }
     }
-    (comments, findings)
 }
 
 /// Parse the codes of an ignore comment, which follow its `unref: ignore`.
