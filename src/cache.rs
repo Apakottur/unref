@@ -407,14 +407,20 @@ impl Entry {
 
     /// The uses of each file were encoded in parallel. Stream them into one entry without
     /// allocating a second copy of the whole table.
-    pub(crate) fn write_parts(&self, header: &impl Serialize, parts: &[Vec<u8>]) {
+    pub(crate) fn write_parts<'a>(
+        &self,
+        header: &impl Serialize,
+        parts: impl Iterator<Item = &'a [u8]>,
+    ) {
         let Ok(header) = postcard::to_allocvec(header) else {
             return;
         };
         persist(&self.file, |temp| {
             let mut file = BufWriter::with_capacity(WRITE_BUFFER, temp);
             let mut hash = XxHash3_64::with_seed(self.key);
-            for part in std::iter::once(&header).chain(parts) {
+            hash.write(&header);
+            file.write_all(&header)?;
+            for part in parts {
                 hash.write(part);
                 file.write_all(part)?;
             }

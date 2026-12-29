@@ -142,6 +142,7 @@ fn check(
         timings.note("no cache");
     }
     let mut keys = Vec::new();
+    let mut previous_keys = Vec::new();
     if let (Some(opened), Some(entry)) = (&cache, &entry)
         && let Some(findings) = cached::read(
             entry,
@@ -150,6 +151,7 @@ fn check(
             &discovered,
             &all_sources,
             &mut keys,
+            &mut previous_keys,
             timings,
         )
     {
@@ -176,6 +178,9 @@ fn check(
             }
         }
     }
+    let before = cache.as_ref().map_or_else(FxHashMap::default, |cache| {
+        cached::facts_before(cache, &discovered, &previous_keys, &keys)
+    });
     timings.end("parse and walk");
     let background = cache.is_some() && rayon::current_num_threads() > 1;
     let externals = cache.as_ref().map(|cache| cache.externals.clone());
@@ -330,6 +335,7 @@ fn check(
             &framework_reads,
             sources,
             contents?,
+            before,
         )
     });
     let (uses, reused) = find_uses(

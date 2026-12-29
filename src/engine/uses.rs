@@ -1,11 +1,13 @@
 //! What the code of each owner of a project uses: the names, attributes, keys and objects it reads.
 
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use rayon::prelude::*;
 use ruff_python_ast::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use twox_hash::XxHash3_64;
 
 use crate::definitions::property_name;
 use crate::external::ExternalInputs;
@@ -438,7 +440,8 @@ pub(super) fn find_uses(
             .collect()
     };
     let (found, reused) = if let Some(cache) = cache {
-        cache.resolve(reads, project, resolver, file_uses, writes)
+        let shared = shared_inputs(project, classes, &typed_dict_names);
+        cache.resolve(reads, project, classes, shared, resolver, file_uses, writes)
     } else {
         (
             reads
@@ -452,6 +455,53 @@ pub(super) fn find_uses(
     // It has many small parts, which take a while to drop.
     rayon::spawn(move || drop(imported_cache));
     (AllUses::from_files(project, found), reused)
+}
+
+/// Hash the TypedDicts and enums of the project, with the functions that return a TypedDict. What reads
+/// one follows more than its name, so a change to any of them changes the uses of any file.
+fn shared_inputs(project: &Project, classes: &Classes, typed_dict_names: &FxHashSet<&str>) -> u64 {
+    let mut hash = XxHash3_64::new();
+    for (class, fields) in classes.typed_dicts() {
+        let file = project.definition_files[class];
+        (file, &project.definitions[class].qualified_name).hash(&mut hash);
+        for &field in fields {
+            project.definitions[field].name.hash(&mut hash);
+            let types = &project.facts[project.definition_files[field]]
+                .references
+                .field_types;
+            types
+                .get(&(field - project.first_definition[project.definition_files[field]]))
+                .hash(&mut hash);
+        }
+    }
+    for (class, _) in classes.enums() {
+        let file = project.definition_files[class];
+        (file, &project.definitions[class].qualified_name).hash(&mut hash);
+    }
+    // The maps have no order, so the hashes of their entries are added.
+    let mut entries = 0u64;
+    let mut add = |entry: &dyn Fn(&mut XxHash3_64)| {
+        let mut hash = XxHash3_64::new();
+        entry(&mut hash);
+        entries = entries.wrapping_add(hash.finish());
+    };
+    for (file, facts) in project.facts.iter().enumerate() {
+        let is_typed_dict =
+            |value: &String| typed_dict_names.contains(value.rsplit('.').next().unwrap_or(value));
+        for (name, values) in &facts.references.aliases {
+            if values.iter().any(is_typed_dict) {
+                add(&|hash| (file, name, values).hash(hash));
+            }
+        }
+        for (index, written) in &facts.references.return_types {
+            if written.iter().any(is_typed_dict) {
+                let name = &project.definitions[project.id(file, *index)].qualified_name;
+                add(&|hash| (file, name, written).hash(hash));
+            }
+        }
+    }
+    entries.hash(&mut hash);
+    hash.finish()
 }
 
 /// The functions and methods of the project whose return is annotated with a TypedDict, so that a call

@@ -1,11 +1,13 @@
 //! The classes of a project with their members, to match a member read from an object of a class, and
 //! the TypedDicts and enums among them.
 
+use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
 
 use rayon::prelude::*;
 use ruff_python_ast::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
+use twox_hash::XxHash3_64;
 
 use crate::classes::ClassHierarchy;
 use crate::definitions::{Definition, Kind, property_name};
@@ -21,6 +23,9 @@ const ABSTRACT_METHOD: &str = "abc.abstractmethod";
 const TYPED_DICTS: [&str; 2] = ["typing.TypedDict", "typing_extensions.TypedDict"];
 /// `Enum`, which `IntEnum`, `StrEnum`, `Flag` and the other enums of `enum` inherit from.
 const ENUMS: [&str; 1] = ["enum.Enum"];
+
+/// The key of a class, as `Classes::lineage_keys` gives it.
+pub(super) type ClassKey = (u64, bool, bool, Vec<u64>);
 
 /// A class of the project, by its index among the classes.
 pub(super) type ClassId = usize;
@@ -62,6 +67,7 @@ pub(super) struct Classes<'a> {
     /// from a base class that is not known, such as a call or a variable, and the classes that
     /// inherit from those.
     loose: FxHashMap<Name, Vec<DefinitionId>>,
+    is_loose: Vec<bool>,
 }
 
 /// The classes of the project and what they inherit from, which their members are added to.
@@ -250,6 +256,7 @@ impl<'a> Classes<'a> {
             attributes,
             by_member,
             loose,
+            is_loose,
         }
     }
 
@@ -260,6 +267,55 @@ impl<'a> Classes<'a> {
             members.sort_unstable_by_key(|&(_, id)| id);
         }
         self.by_member
+    }
+
+    /// What the reads through each class depend on: the hash of its dotted name, whether it is a metaclass
+    /// or matched by name only, and the hashes of the dotted names of its base classes, sorted.
+    pub(super) fn lineage_keys(&self, project: &Project) -> Vec<ClassKey> {
+        let hashes: Vec<u64> = self
+            .definitions
+            .par_iter()
+            .map(|&id| {
+                let mut hash = XxHash3_64::new();
+                project.definition_files[id].hash(&mut hash);
+                project.definitions[id].qualified_name.hash(&mut hash);
+                hash.finish()
+            })
+            .collect();
+        let mut keys: Vec<ClassKey> = (0..self.definitions.len())
+            .map(|class| {
+                (
+                    hashes[class],
+                    self.metaclasses[class],
+                    self.is_loose[class],
+                    self.ancestors[class].iter().map(|&id| hashes[id]).collect(),
+                )
+            })
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    /// Get the names of the members of some classes, by the hashes of `lineage_keys`.
+    pub(super) fn names_in(
+        &self,
+        project: &Project,
+        classes: &FxHashSet<u64>,
+    ) -> FxHashSet<String> {
+        let mut found = FxHashSet::default();
+        for (id, definition) in project.definitions.iter().enumerate() {
+            let Some(class) = project.class_of(id) else {
+                continue;
+            };
+            let class = self.definitions[self.ids[class] as usize];
+            let mut hash = XxHash3_64::new();
+            project.definition_files[class].hash(&mut hash);
+            project.definitions[class].qualified_name.hash(&mut hash);
+            if classes.contains(&hash.finish()) {
+                found.insert(definition.name.clone());
+            }
+        }
+        found
     }
 
     /// Get the TypedDicts that have fields, each with its definition and its fields.

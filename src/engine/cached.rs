@@ -1,26 +1,30 @@
 //! Reuse the last check only when the project, its configuration and its imports still match.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
 use twox_hash::XxHash3_64;
 
 use crate::cache::{Cache, Contents, Entry, schedule};
 use crate::config::Config;
+use crate::definitions::Definition;
 use crate::external::ExternalInputs;
 use crate::files::{FileFacts, analyze_file};
 use crate::frameworks::{TypedDictReads, alembic};
 use crate::models::{Finding, Rule};
 use crate::modules::{Directories, ModuleName, module_name, resolve};
-use crate::references::{FileReads, LazyReads, Owner};
+use crate::references::{FileReads, LazyReads, Owner, References};
 use crate::resolver::Resolver;
 use crate::timings::Timings;
 
-use super::{Project, Uses, search_path};
+use super::class_members::ClassKey;
+use super::{Classes, Project, Uses, search_path};
 
 /// Include the resolved targets of configured paths since their links can change.
 pub(super) fn entry(cache: &Cache, options: &Config) -> Option<Entry> {
@@ -126,6 +130,7 @@ pub(super) fn read(
     files: &[Arc<Path>],
     sources: &[PathBuf],
     keys: &mut Vec<u64>,
+    previous_keys: &mut Vec<u64>,
     timings: &mut Timings,
 ) -> Option<Vec<Finding>> {
     let Some(bytes) = entry.read_bytes() else {
@@ -142,6 +147,7 @@ pub(super) fn read(
         .map(|path| Some(cache.source_key(path, cache.contents.hash(path).ok()?.0)))
         .collect::<Option<_>>()?;
 
+    previous_keys.clone_from(&previous);
     let changed = previous.iter().zip(&*keys).filter(|(old, new)| old != new);
     timings.note(format!("changed: {}", changed.count()));
 
@@ -193,16 +199,74 @@ pub(super) fn read(
     Some(findings)
 }
 
-/// The resolved uses refer to modules and definitions by index. The project key protects
-/// those indices and everything shared across files during resolution. Each file has its
-/// own key for what it reads, including the reads that frameworks contribute.
+/// With more edited files than this, as after a switch to another branch, the uses are all found again.
+const MAX_EDITED: usize = 200;
+
+/// Get the facts that the edited files had in the last check, to find what the edits changed for the
+/// other files.
+pub(super) fn facts_before(
+    cache: &Cache,
+    files: &[Arc<Path>],
+    previous_keys: &[u64],
+    keys: &[u64],
+) -> FxHashMap<Arc<Path>, FileFacts> {
+    let edited: Vec<usize> = (0..previous_keys.len().min(keys.len()))
+        .filter(|&index| previous_keys[index] != keys[index])
+        .collect();
+    if edited.len() > MAX_EDITED {
+        return FxHashMap::default();
+    }
+    edited
+        .into_par_iter()
+        .filter_map(|index| {
+            let facts = cache.facts(&files[index], previous_keys[index])?;
+            Some((files[index].clone(), facts))
+        })
+        .collect()
+}
+
+/// The uses of the last check, reused for the files whose uses the edits since then cannot change. The key
+/// of the entry has the files and their names. Each file has its own key for what it reads, including
+/// the reads that frameworks contribute. The uses of a file that was not edited are found again only if
+/// it can read a name that an edit changed.
 pub(super) struct CachedUses {
     entry: Entry,
     keys: Vec<u64>,
+    /// The hash of what the reads of other files are resolved from, for each file.
+    interfaces: Vec<u64>,
     contents: Arc<Contents>,
+    /// The facts that the edited files had in the last check.
+    before: FxHashMap<Arc<Path>, FileFacts>,
 }
 
 type Owners = Vec<(Owner, Uses)>;
+
+/// What the uses were found from, before the uses of each file.
+#[derive(Serialize, Deserialize)]
+struct Header {
+    external: ExternalInputs,
+    keys: Vec<u64>,
+    interfaces: Vec<u64>,
+    /// The hash of `shared_inputs`.
+    shared: u64,
+    classes: Vec<ClassKey>,
+    /// The size of the encoded uses of each file, which follow.
+    sizes: Vec<usize>,
+}
+
+/// What the edits changed for the files that were not edited.
+struct Changes {
+    /// The files whose uses are found again.
+    is_affected: Vec<bool>,
+    /// The new index of each definition of an edited file, or None if it is gone.
+    moved: FxHashMap<usize, Vec<Option<usize>>>,
+}
+
+/// The encoded uses of a file: those of the last check, or new ones.
+enum Part {
+    Kept(Range<usize>),
+    New(Vec<u8>),
+}
 
 impl CachedUses {
     pub(super) fn new(
@@ -212,13 +276,15 @@ impl CachedUses {
         framework: &TypedDictReads,
         sources: impl Iterator<Item = u64>,
         contents: Arc<Contents>,
+        before: FxHashMap<Arc<Path>, FileFacts>,
     ) -> Option<Self> {
         let mut hash = XxHash3_64::new();
         project.files.hash(&mut hash);
         project.sources.hash(&mut hash);
         project.names.hash(&mut hash);
+        let mut interfaces = Vec::with_capacity(project.files.len());
         for (file, facts) in project.facts.iter().enumerate() {
-            facts.interface?.hash(&mut hash);
+            interfaces.push(facts.interface?);
             // Only scripts and the siblings they import can have imports rewritten.
             siblings.contains(&file).hash(&mut hash);
         }
@@ -231,88 +297,333 @@ impl CachedUses {
         Some(Self {
             entry: entry.uses(hash.finish()),
             keys,
+            interfaces,
             contents,
+            before,
         })
     }
 
-    /// A matching project lets us reuse the files whose reads still match, recomputing
-    /// the rest. Keep the original table until the shared inputs change.
+    /// Decode the uses of the files that the edits cannot change, and find those of the others.
     pub(super) fn resolve(
         self,
-        reads: Vec<LazyReads>,
+        mut reads: Vec<LazyReads>,
         project: &Project,
+        classes: &Classes,
+        shared: u64,
         resolver: &Resolver,
         resolve: impl Fn((usize, FileReads)) -> Owners + Sync + Send,
         writes: &rayon::Scope<'_>,
     ) -> (Vec<Owners>, Option<ExternalInputs>) {
-        if let Some(bytes) = self.entry.read_bytes()
-            && let Some((external, saved)) = self.records(&bytes)
-        {
-            let found = reads
-                .into_par_iter()
-                .enumerate()
-                .map(|(file, reads)| {
-                    if let Some(data) = saved[file]
-                        && let Some(owners) = decode(project, data)
-                    {
-                        return owners;
-                    }
-                    resolve((file, reads.into_reads()))
-                })
-                .collect();
-            return (found, Some(external));
-        }
+        let class_keys = classes.lineage_keys(project);
+        let bytes = self.entry.read_bytes().unwrap_or_default();
+        let saved = self.saved(&bytes, shared).and_then(|(header, ranges)| {
+            let changes = self.changes(&header, project, classes, &class_keys, &reads)?;
+            Some((header, ranges, changes))
+        });
+        let is_current = saved
+            .as_ref()
+            .is_some_and(|(header, _, _)| header.interfaces == self.interfaces);
 
-        let (found, parts): (Vec<_>, Vec<_>) = reads
-            .into_par_iter()
+        let found: Vec<(Owners, Part)> = reads
+            .par_iter_mut()
             .enumerate()
             .map(|(file, reads)| {
-                let owners = resolve((file, reads.into_reads()));
-                let bytes = encode(project, &owners);
-                (owners, bytes)
+                if let Some((_, ranges, changes)) = &saved
+                    && !changes.is_affected[file]
+                    && let Some((owners, is_same)) =
+                        decode(project, &bytes[ranges[file].clone()], &changes.moved)
+                {
+                    let part = if is_same {
+                        Part::Kept(ranges[file].clone())
+                    } else {
+                        Part::New(encode(project, &owners))
+                    };
+                    return (owners, part);
+                }
+                let owners = resolve((file, std::mem::take(reads).into_reads()));
+                // The table of the last check is kept if only the code of functions changed.
+                let part = if is_current {
+                    Part::New(Vec::new())
+                } else {
+                    Part::New(encode(project, &owners))
+                };
+                (owners, part)
             })
-            .unzip();
-        let external = resolver.external_inputs();
-        schedule(writes, move || {
-            let sizes: Vec<_> = parts.iter().map(Vec::len).collect();
-            self.entry
-                .write_parts(&(external, self.keys, sizes), &parts);
-        });
-        (found, None)
+            .collect();
+        let (found, parts): (Vec<_>, Vec<_>) = found.into_iter().unzip();
+        let reused = saved.map(|(header, _, _)| header.external);
+        if !is_current {
+            let mut external = resolver.external_inputs();
+            if let Some(previous) = &reused {
+                external.include(previous.clone());
+            }
+            schedule(writes, move || {
+                let parts: Vec<&[u8]> = parts
+                    .iter()
+                    .map(|part| match part {
+                        Part::Kept(range) => &bytes[range.clone()],
+                        Part::New(bytes) => bytes,
+                    })
+                    .collect();
+                let header = Header {
+                    external,
+                    keys: self.keys,
+                    interfaces: self.interfaces,
+                    shared,
+                    classes: class_keys,
+                    sizes: parts.iter().map(|part| part.len()).collect(),
+                };
+                self.entry.write_parts(&header, parts.into_iter());
+            });
+        }
+        (found, reused)
     }
 
-    /// Split the verified entry into records so each worker can decode its own.
-    fn records<'a>(&self, bytes: &'a [u8]) -> Option<(ExternalInputs, Vec<Option<&'a [u8]>>)> {
-        let ((external, keys, sizes), mut data) =
-            postcard::take_from_bytes::<(ExternalInputs, Vec<u64>, Vec<usize>)>(bytes).ok()?;
-        if keys.len() != self.keys.len()
-            || sizes.len() != keys.len()
-            || !external.unchanged(&self.contents)
+    /// Read what the uses were found from, with where those of each file are.
+    fn saved(&self, bytes: &[u8], shared: u64) -> Option<(Header, Vec<Range<usize>>)> {
+        let (header, data) = postcard::take_from_bytes::<Header>(bytes).ok()?;
+        if header.keys.len() != self.keys.len()
+            || header.sizes.len() != self.keys.len()
+            || header.interfaces.len() != self.keys.len()
+            || header.shared != shared
+            || !header.external.unchanged(&self.contents)
         {
             return None;
         }
-        let mut saved = Vec::with_capacity(keys.len());
-        for (file, size) in sizes.into_iter().enumerate() {
-            let (part, rest) = data.split_at_checked(size)?;
-            saved.push((keys[file] == self.keys[file]).then_some(part));
-            data = rest;
+        let mut start = bytes.len() - data.len();
+        let mut ranges = Vec::with_capacity(header.sizes.len());
+        for size in &header.sizes {
+            let end = start.checked_add(*size).filter(|&end| end <= bytes.len())?;
+            ranges.push(start..end);
+            start = end;
         }
-        Some((external, saved))
+        Some((header, ranges))
+    }
+
+    /// Find the files whose uses the edits can change, or None if that can be any file.
+    fn changes(
+        &self,
+        header: &Header,
+        project: &Project,
+        classes: &Classes,
+        class_keys: &[ClassKey],
+        reads: &[LazyReads],
+    ) -> Option<Changes> {
+        let mut changes = Changes {
+            is_affected: header
+                .keys
+                .iter()
+                .zip(&self.keys)
+                .map(|(old, new)| old != new)
+                .collect(),
+            moved: FxHashMap::default(),
+        };
+        let mut names: FxHashSet<String> = FxHashSet::default();
+        let mut has_other_exports: FxHashSet<usize> = FxHashSet::default();
+        for (file, facts) in project.facts.iter().enumerate() {
+            if header.interfaces[file] == self.interfaces[file] {
+                continue;
+            }
+            let before = self.before.get(&project.files[file])?;
+            let (old, new) = (&before.references, &facts.references);
+            if before.interface != Some(header.interfaces[file])
+                || before.lazy != facts.lazy
+                || stars(old) != stars(new)
+            {
+                return None;
+            }
+            if old.has_all != new.has_all {
+                has_other_exports.insert(file);
+            }
+            let definitions = project.file_definitions(file);
+            names.extend(changed_definitions(&before.definitions, definitions));
+            names.extend(changed_keys(&old.bindings, &new.bindings));
+            names.extend(changed_keys(&old.aliases, &new.aliases));
+            changes
+                .moved
+                .insert(file, moved(&before.definitions, definitions));
+        }
+        if changes.moved.is_empty() {
+            return Some(changes);
+        }
+
+        names.extend(names_of_changed_classes(
+            project,
+            classes,
+            &header.classes,
+            class_keys,
+        ));
+        add_other_names(project, &mut names);
+        if names.is_empty() && has_other_exports.is_empty() {
+            return Some(changes);
+        }
+
+        let pattern: Vec<String> = names.iter().map(|name| regex::escape(name)).collect();
+        let pattern = regex::bytes::Regex::new(&pattern.join("|")).ok()?;
+        // A star import reads the names that its module imports without a mention of them.
+        let gives_out: Vec<bool> = project
+            .facts
+            .par_iter()
+            .enumerate()
+            .map(|(file, facts)| {
+                let mut bound = facts.references.bindings.keys();
+                has_other_exports.contains(&file) || bound.any(|name| names.contains(name))
+            })
+            .collect();
+        let can_change = |file: usize| {
+            let references = &project.facts[file].references;
+            // Any name can match a name that is built when the code runs.
+            references.has_name_patterns
+                || reads[file]
+                    .encoded()
+                    .is_none_or(|encoded| !names.is_empty() && pattern.is_match(encoded))
+                || references
+                    .imports
+                    .iter()
+                    .filter(|import| import.name == "*")
+                    .filter_map(|import| {
+                        project.names[file].resolve(import.module.as_deref(), import.level)
+                    })
+                    .filter_map(|module| project.files_by_name.get(&module))
+                    .flatten()
+                    .any(|&module| gives_out[module])
+        };
+        changes
+            .is_affected
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(file, is_affected)| *is_affected = *is_affected || can_change(file));
+        Some(changes)
     }
 }
 
-/// The uses of an owner, with each definition as its file and its index in the file, which do not depend
-/// on the definitions of the other files.
+/// Get the names of the members of the classes that are new, gone or have other base classes, and of
+/// their base classes. A member is looked for in the classes related to the one that it is read from, so
+/// each of those names can stand for something else.
+fn names_of_changed_classes(
+    project: &Project,
+    classes: &Classes,
+    old: &[ClassKey],
+    new: &[ClassKey],
+) -> FxHashSet<String> {
+    if old == new {
+        return FxHashSet::default();
+    }
+    let old: FxHashSet<&ClassKey> = old.iter().collect();
+    let new: FxHashSet<&ClassKey> = new.iter().collect();
+    let related: FxHashSet<u64> = old
+        .symmetric_difference(&new)
+        .flat_map(|(class, _, _, ancestors)| std::iter::once(class).chain(ancestors))
+        .copied()
+        .collect();
+    classes.names_in(project, &related)
+}
+
+/// Add the other names that the modules give out some names by, as `import x as y` and `y = x` do.
+fn add_other_names(project: &Project, names: &mut FxHashSet<String>) {
+    loop {
+        let found: Vec<String> = project
+            .facts
+            .par_iter()
+            .flat_map_iter(|facts| {
+                let bindings = facts.references.bindings.iter().filter(|(_, bindings)| {
+                    let mut imported = bindings.iter().filter_map(|binding| binding.name.as_ref());
+                    imported.any(|name| names.contains(name.as_str()))
+                });
+                let aliases = facts.references.aliases.iter().filter(|(_, values)| {
+                    let mut parts = values.iter().flat_map(|value| value.split('.'));
+                    parts.any(|part| names.contains(part))
+                });
+                bindings
+                    .map(|(name, _)| name)
+                    .chain(aliases.map(|(name, _)| name))
+                    .filter(|name| !names.contains(*name))
+                    .cloned()
+            })
+            .collect();
+        if found.is_empty() {
+            return;
+        }
+        names.extend(found);
+    }
+}
+
+/// The modules that a module star imports, as they are written.
+fn stars(references: &References) -> FxHashSet<(Option<&str>, u32)> {
+    references
+        .imports
+        .iter()
+        .filter(|import| import.name == "*")
+        .map(|import| (import.module.as_deref(), import.level))
+        .collect()
+}
+
+/// The keys whose values are not the same in two maps.
+fn changed_keys<V: PartialEq>(
+    old: &FxHashMap<String, V>,
+    new: &FxHashMap<String, V>,
+) -> Vec<String> {
+    old.iter()
+        .filter(|(key, value)| new.get(*key) != Some(value))
+        .chain(new.iter().filter(|(key, _)| !old.contains_key(*key)))
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
+/// The names of the definitions that are not the same in two versions of a file, wherever they are.
+fn changed_definitions(old: &[Definition], new: &[Definition]) -> Vec<String> {
+    let mut count: FxHashMap<Vec<u8>, (i32, &str)> = FxHashMap::default();
+    for (definitions, step) in [(old, 1), (new, -1)] {
+        for definition in definitions {
+            let mut same = definition.clone();
+            (same.line, same.column) = (0, 0);
+            (same.class, same.function) = (None, None);
+            (same.owner, same.merged_into) = (None, None);
+            let key = postcard::to_allocvec(&same).unwrap_or_default();
+            count.entry(key).or_insert((0, &definition.name)).0 += step;
+        }
+    }
+    count
+        .into_values()
+        .filter(|(count, _)| *count != 0)
+        .map(|(_, name)| name.to_string())
+        .collect()
+}
+
+/// Get the new index of each definition of a file, by its qualified name and its order among those
+/// that have the same one.
+fn moved(old: &[Definition], new: &[Definition]) -> Vec<Option<usize>> {
+    let mut indices: FxHashMap<&str, VecDeque<usize>> = FxHashMap::default();
+    for (index, definition) in new.iter().enumerate() {
+        indices
+            .entry(&definition.qualified_name)
+            .or_default()
+            .push_back(index);
+    }
+    old.iter()
+        .map(|definition| {
+            indices
+                .get_mut(definition.qualified_name.as_str())?
+                .pop_front()
+        })
+        .collect()
+}
+
+/// The uses of an owner, with each definition as its file and its index in the file, which an edit of
+/// another file does not change.
 type Stored<N, A, E> = (Owner, N, A, Vec<(u32, u32)>, E);
 
 fn encode(project: &Project, owners: &Owners) -> Vec<u8> {
-    let number = |value: usize| u32::try_from(value).expect("fewer definitions than u32::MAX");
     let stored: Vec<Stored<_, _, _>> = owners
         .iter()
         .map(|(owner, uses)| {
             let definitions = uses.definitions.iter().map(|&id| {
                 let file = project.definition_files[id];
-                (number(file), number(id - project.first_definition[file]))
+                let index = id - project.first_definition[file];
+                (
+                    u32::try_from(file).expect("fewer files than u32::MAX"),
+                    u32::try_from(index).expect("fewer definitions than u32::MAX"),
+                )
             });
             (
                 *owner,
@@ -326,15 +637,28 @@ fn encode(project: &Project, owners: &Owners) -> Vec<u8> {
     postcard::to_allocvec(&stored).unwrap_or_default()
 }
 
-fn decode(project: &Project, data: &[u8]) -> Option<Owners> {
+/// Decode the uses of a file, and tell whether they are encoded the same now, or None if they have a
+/// definition that is gone.
+fn decode(
+    project: &Project,
+    data: &[u8],
+    moved: &FxHashMap<usize, Vec<Option<usize>>>,
+) -> Option<(Owners, bool)> {
     let stored: Vec<Stored<_, _, _>> = postcard::from_bytes(data).ok()?;
-    stored
+    let mut is_same = true;
+    let owners = stored
         .into_iter()
         .map(|(owner, names, attributes, definitions, extra)| {
             let definitions = definitions
                 .into_iter()
-                .map(|(file, index)| {
-                    Some(project.first_definition.get(file as usize)? + index as usize)
+                .map(|(file, old)| {
+                    let (file, old) = (file as usize, old as usize);
+                    let index = match moved.get(&file) {
+                        Some(indices) => (*indices.get(old)?)?,
+                        None => old,
+                    };
+                    is_same &= index == old;
+                    Some(project.first_definition.get(file)? + index)
                 })
                 .collect::<Option<_>>()?;
             let uses = Uses {
@@ -345,5 +669,6 @@ fn decode(project: &Project, data: &[u8]) -> Option<Owners> {
             };
             Some((owner, uses))
         })
-        .collect()
+        .collect::<Option<_>>()?;
+    Some((owners, is_same))
 }
