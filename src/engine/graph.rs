@@ -669,7 +669,11 @@ fn module_imports(project: &Project) -> FxHashMap<CodeId, Vec<usize>> {
             };
             add(project.code(file, import.owner), &binding);
         }
-        for (owner, binding) in &references.string_imports {
+        for (owner, binding) in references
+            .dotted_imports
+            .iter()
+            .chain(&references.string_imports)
+        {
             add(project.code(file, *owner), binding);
         }
         // A string with values in it can name any of the modules that match its literal parts.

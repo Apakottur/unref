@@ -10,6 +10,16 @@ use super::{Binding, Import, Read, Walker};
 impl Walker<'_, '_> {
     /// Bind the names that an `import` statement imports.
     pub(super) fn visit_import(&mut self, import: &ast::StmtImport) {
+        for alias in &import.names {
+            if alias.asname.is_none() && alias.name.contains('.') {
+                let binding = Binding {
+                    module: Some(alias.name.id.clone()),
+                    level: 0,
+                    name: None,
+                };
+                self.references.dotted_imports.insert((self.owner, binding));
+            }
+        }
         let bindings = import.names.iter().map(|alias| match &alias.asname {
             // `import package.module` binds `package`.
             None => {
