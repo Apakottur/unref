@@ -269,6 +269,7 @@ impl Hash for References {
             return_types,
             pattern_reads,
             passed_patterns,
+            dotted_imports,
             string_imports,
             pattern_imports,
             passed_self,
@@ -293,6 +294,7 @@ impl Hash for References {
         unordered_hash(return_types.iter()).hash(state);
         unordered_hash(pattern_reads.iter()).hash(state);
         unordered_hash(passed_patterns.iter()).hash(state);
+        unordered_hash(dotted_imports.iter()).hash(state);
         unordered_hash(string_imports.iter()).hash(state);
         unordered_hash(pattern_imports.iter()).hash(state);
         unordered_hash(passed_self.iter()).hash(state);
