@@ -14,21 +14,23 @@ this report in the description of each PR. The script fails when HEAD goes over 
 
 The instructions are counted by Valgrind, and are skipped when it is not installed. They are close to the same on
 each run, so `uv run scripts/compare.py count BINARY FILE` counts them once for a binary, which the CI does for main.
+On some projects they are also counted for a run with a warm cache after an edit, where the report shows the functions
+that changed the most.
 """
 
 import contextlib
 import json
 import math
 import os
-import re
 import shutil
 import statistics
 import sys
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable, Generator, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Annotated
 
@@ -66,8 +68,9 @@ _PROJECTS: dict[str, tuple[str, str | None]] = {
 }
 # The project that the binaries are timed on.
 _TIMED_PROJECT = "cpython"
-# The file of that project that is edited before each run after an edit.
-_EDITED_FILE = "Lib/shlex.py"
+# The projects that the instructions of a run after an edit are counted on, each with the file that is edited: one that
+# uses no framework, and a large one that uses many.
+_EDITED_FILES = {"cpython": "Lib/shlex.py", "sentry": "src/sentry/utils/strings.py"}
 
 # The most that HEAD may add to a measure of BASE, as a fraction. A rise above its limit fails, and a drop larger than
 # it is shown as an improvement: a drop from unref doing less of its work changes the findings, which are compared.
@@ -88,6 +91,12 @@ _TIME_RUNS = 15
 _TIMEOUT = 30.0
 # The changed findings shown for each project. A description on GitHub holds at most 65536 characters.
 _MAX_CHANGES = 30
+# The most functions shown for each project, and the least that the instructions of one change, as a fraction of those of
+# the whole run. Two runs of one binary differ by less than 0.01% in any function.
+_MAX_FUNCTIONS = 20
+_FUNCTION_CHANGE = 0.0005
+# The most characters of the name of a function, which holds the types that it is generic over.
+_MAX_FUNCTION_NAME = 160
 # The icons of a check: within its limit, over it, worth a look, which does not fail the comparison, and not measured.
 _PASSED, _FAILED, _WARNED, _IMPROVED, _SKIPPED = "✅", "❌", "⚠️", "🚀", "⚪"
 # The exit code of unref when it fails, rather than finding unused code or not.
@@ -120,6 +129,22 @@ class _Run:
     memory: float | None = None
     # The instructions of a single thread, or `None` without Valgrind.
     instructions: int | None = None
+    # The instructions of each function in a run with a warm cache after an edit, on the projects that are edited.
+    edited_functions: dict[str, int] | None = None
+
+    @property
+    def edited_instructions(self) -> int | None:
+        """The instructions of a single thread with a warm cache after an edit."""
+        return None if self.edited_functions is None else sum(self.edited_functions.values())
+
+
+@dataclass(frozen=True)
+class _Counts:
+    """The instructions of a binary on a commit of a project, as `count` writes them."""
+
+    commit: str
+    instructions: int
+    edited_functions: dict[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -212,24 +237,57 @@ def _check(binary: Path, project: Path) -> tuple[shpyx.ShellCmdResult, float]:
         os.close(read)
 
 
-def _instructions(binary: Path, project: Path) -> int | None:
-    """Count the instructions of a binary on a project with a single thread, which is about 50 times slower."""
-    command = [
-        "valgrind",
-        "--tool=cachegrind",
-        "--cache-sim=no",
-        "--cachegrind-out-file=/dev/null",
-    ]
+def _functions(output: Path) -> dict[str, int]:
+    """The instructions of each function in an output file of Cachegrind."""
+    functions: Counter[str] = Counter()
+    name = ""
+    for line in output.read_text().splitlines():
+        if line.startswith("fn="):
+            name = line.removeprefix("fn=")
+        elif line[:1].isdigit():
+            # The number of a line in the source, and the instructions that it took.
+            functions[name] += int(line.split()[1])
+    return dict(functions)
+
+
+def _instructions(binary: Path, project: Path, options: list[str]) -> dict[str, int] | None:
+    """Count the instructions of each function of a check with a single thread, which is about 50 times slower."""
     start = time.perf_counter()
-    result = shpyx.run(
-        [*command, binary, "check", "--no-cache", "--jobs", "1"], exec_dir=project, verify_return_code=False
-    )
-    print(f"Counted the instructions of a binary on {project.name} in {time.perf_counter() - start:.0f}s")
-    match = re.search(r"I\s+refs:\s+([\d,]+)", result.stderr)
-    return int(match.group(1).replace(",", "")) if match else None
+    with tempfile.TemporaryDirectory() as temporary:
+        output = Path(temporary) / "cachegrind.out"
+        command = ["valgrind", "--tool=cachegrind", "--cache-sim=no", f"--cachegrind-out-file={output}"]
+        result = shpyx.run(
+            [*command, binary, "check", "--jobs", "1", *options], exec_dir=project, verify_return_code=False
+        )
+        print(f"Counted the instructions of a binary on {project.name} in {time.perf_counter() - start:.0f}s")
+        if result.return_code not in (0, 1) or not output.exists():
+            print(f"Cannot count the instructions on {project.name}: {result.stderr.strip()}")
+            return None
+        return _functions(output)
 
 
-def _measure(binary: Path, project: Path, *, count_instructions: bool, counted: int | None = None) -> _Run:
+def _count_check(binary: Path, project: Path) -> int | None:
+    """Count the instructions of a check without a cache."""
+    functions = _instructions(binary, project, ["--no-cache"])
+    return None if functions is None else sum(functions.values())
+
+
+def _count_edited(binary: Path, project: Path) -> dict[str, int] | None:
+    """Count the instructions of each function of a check with a warm cache after an edit, if the project is edited."""
+    if project.name not in _EDITED_FILES:
+        return None
+    file = project / _EDITED_FILES[project.name]
+    if not file.exists():
+        print(f"Cannot edit {file}, which does not exist")
+        return None
+    with tempfile.TemporaryDirectory() as cache, _edits(file) as edit:
+        options = ["--cache-dir", cache]
+        shpyx.run([binary, "check", "--jobs", "1", *options], exec_dir=project, verify_return_code=False)
+        edit(0)
+        return _instructions(binary, project, options)
+
+
+def _measure(binary: Path, project: Path, *, count_instructions: bool, counted: _Counts | None = None) -> _Run:
     """Run a binary on a project, and count its instructions unless they are already counted."""
     checks = [_check(binary, project) for _ in range(_MEMORY_RUNS)]
     # Each run is printed, and not only their median, to tell a run that is off from a change of the memory.
@@ -238,12 +296,18 @@ def _measure(binary: Path, project: Path, *, count_instructions: bool, counted: 
     result = checks[0][0]
     if result.return_code == _ERROR:
         return _Run(set(), error=result.stderr.strip())
-    if counted is None and count_instructions:
-        counted = _instructions(binary, project)
+    instructions = None if counted is None else counted.instructions
+    edited_functions = None if counted is None else counted.edited_functions
+    if count_instructions:
+        if instructions is None:
+            instructions = _count_check(binary, project)
+        if edited_functions is None:
+            edited_functions = _count_edited(binary, project)
     return _Run(
         set(result.stdout.splitlines()),
         memory=statistics.median(memory for _, memory in checks),
-        instructions=counted,
+        instructions=instructions,
+        edited_functions=edited_functions,
     )
 
 
@@ -291,7 +355,7 @@ def _time(name: str, commands: list[list[str]], cwd: Path, edit: Callable[[int],
 def _timings(base: Path, head: Path, cwd: Path) -> list[_Time]:
     """Time each thread count without a cache, and with a warm cache for each binary, unchanged and after an edit."""
     times = []
-    with tempfile.TemporaryDirectory() as temporary, _edits(cwd / _EDITED_FILE) as edit:
+    with tempfile.TemporaryDirectory() as temporary, _edits(cwd / _EDITED_FILES[_TIMED_PROJECT]) as edit:
         # The runs after an edit are last, as they leave the file edited.
         for kind in ("", " (cached)", " (cached, after an edit)"):
             for cores, options in (("single core", ["--jobs", "1"]), ("multi core", [])):
@@ -405,11 +469,35 @@ def _changed_findings(project: _Project) -> str:
     return "\n".join(lines)
 
 
-def _changes(projects: list[_Project], measure: str) -> dict[str, float]:
+def _changed_functions(project: _Project) -> str | None:
+    """The functions whose instructions after an edit change the most, folded under the project, if any does."""
+    base, head = project.base.edited_functions, project.head.edited_functions
+    if base is None or head is None:
+        return None
+    total = sum(base.values())
+    changes = {name: head.get(name, 0) - base.get(name, 0) for name in base.keys() | head.keys()}
+    changed = sorted(
+        (name for name, change in changes.items() if abs(change) > total * _FUNCTION_CHANGE),
+        key=lambda name: (-abs(changes[name]), name),
+    )
+    if not changed:
+        return None
+    lines = [
+        f"{changes[name] / 1e6:+10,.1f} M {changes[name] / total:+7.2%}  "
+        + (name if len(name) <= _MAX_FUNCTION_NAME else f"{name[:_MAX_FUNCTION_NAME]}...")
+        for name in changed
+    ]
+    if len(lines) > _MAX_FUNCTIONS:
+        lines[_MAX_FUNCTIONS:] = [f"... and {len(lines) - _MAX_FUNCTIONS} more"]
+    summary = f"<details><summary>{project.name}: {len(changed)} changed</summary>"
+    return "\n".join([summary, "", "```", *lines, "```", "", "</details>"])
+
+
+def _changes(projects: list[_Project], measure: Callable[[_Run], float | None]) -> dict[str, float]:
     """The change of a measure from BASE to HEAD, as a fraction, of each project that has it."""
     changes = {}
     for project in projects:
-        base, head = getattr(project.base, measure), getattr(project.head, measure)
+        base, head = measure(project.base), measure(project.head)
         if base is not None and head is not None:
             changes[project.name] = head / base - 1
     return changes
@@ -448,32 +536,22 @@ def _checks(
     ]
 
     limit = f"+{_INSTRUCTIONS_LIMIT:.0%} for each project"
-    instructions = _changes(projects, "instructions")
-    if not count_instructions:
-        checks.append(
-            (
-                _SKIPPED,
-                "Instructions",
-                "not counted, as Valgrind is not installed",
-                limit,
-            )
-        )
-    elif instructions:
-        counts = [(project.base.instructions, project.head.instructions) for project in projects]
-        base_total = sum(base for base, head in counts if base is not None and head is not None)
-        head_total = sum(head for base, head in counts if base is not None and head is not None)
-        total = _percent(head_total / base_total - 1, None, 2)
-        measured = f"{total} in total, {_spread(instructions)}"
-        checks.append(
-            (
-                _icon(instructions.values(), _INSTRUCTIONS_LIMIT),
-                "Instructions",
-                measured,
-                limit,
-            )
-        )
+    measures: list[tuple[str, Callable[[_Run], int | None]]] = [
+        ("Instructions", lambda run: run.instructions),
+        ("Instructions after an edit", lambda run: run.edited_instructions),
+    ]
+    for name, measure in measures:
+        if not count_instructions:
+            checks.append((_SKIPPED, name, "not counted, as Valgrind is not installed", limit))
+        elif changes := _changes(projects, measure):
+            counts = [(measure(project.base), measure(project.head)) for project in projects]
+            base_total = sum(base for base, head in counts if base is not None and head is not None)
+            head_total = sum(head for base, head in counts if base is not None and head is not None)
+            total = _percent(head_total / base_total - 1, None, 2)
+            measured = f"{total} in total, {_spread(changes)}"
+            checks.append((_icon(changes.values(), _INSTRUCTIONS_LIMIT), name, measured, limit))
 
-    if memory := _changes(projects, "memory"):
+    if memory := _changes(projects, lambda run: run.memory):
         limit = f"+{_MEMORY_LIMIT:.0%} and +{_MEMORY_FLOOR:.0f} MiB for each project"
         limited = [memory[project.name] for project in projects if _memory_limit(project) is not None]
         checks.append(
@@ -537,6 +615,8 @@ def _report(
                 opened=True,
             )
         )
+    if functions := [text for project in projects if (text := _changed_functions(project)) is not None]:
+        parts.append(_section("Functions after an edit", functions, opened=False))
     return "\n\n".join(parts) + "\n", bool(failed)
 
 
@@ -565,15 +645,15 @@ def _valgrind() -> str | None:
     return shpyx.run(["valgrind", "--version"]).stdout.strip()
 
 
-def _read_counts(file: Path | None, valgrind: str | None) -> dict[str, tuple[str, int]]:
-    """The commit and the instructions of each project in a file of `count`, if this Valgrind counted them."""
+def _read_counts(file: Path | None, valgrind: str | None) -> dict[str, _Counts]:
+    """The counts of each project in a file of `count`, if this Valgrind counted them."""
     if file is None or not file.exists():
         return {}
     counts = json.loads(file.read_text())
     if counts["valgrind"] != valgrind:
         print(f"Ignoring {file}, which {counts['valgrind']} counted")
         return {}
-    return {name: (counted["commit"], counted["instructions"]) for name, counted in counts["projects"].items()}
+    return {name: _Counts(**counted) for name, counted in counts["projects"].items()}
 
 
 _Projects = Annotated[list[str] | None, typer.Option(help="A project to run on. Defaults to all.")]
@@ -597,15 +677,17 @@ def count(
 
     with _clones(cache) as directory:
 
-        def count_project(name: str) -> dict[str, str | int] | None:
+        def count_project(name: str) -> _Counts | None:
             commit = _clone(name, directory)
-            instructions = None if commit is None else _instructions(binary, directory / name)
-            return None if commit is None or instructions is None else {"commit": commit, "instructions": instructions}
+            instructions = None if commit is None else _count_check(binary, directory / name)
+            if commit is None or instructions is None:
+                return None
+            return _Counts(commit, instructions, _count_edited(binary, directory / name))
 
         with ThreadPoolExecutor(max_workers=os.cpu_count()) as executor:
             counted = dict(zip(names, executor.map(count_project, names), strict=True))
 
-    projects = {name: project_count for name, project_count in counted.items() if project_count is not None}
+    projects = {name: asdict(project_count) for name, project_count in counted.items() if project_count is not None}
     output.write_text(json.dumps({"valgrind": valgrind, "projects": projects}, indent=2) + "\n")
 
 
@@ -631,8 +713,8 @@ def compare(
     with _clones(cache) as directory:
 
         def compare_project(name: str) -> _Project | None:
-            commit, counted = counts.get(name, (None, None))
-            sha = _clone(name, directory, commit)
+            counted = counts.get(name)
+            sha = _clone(name, directory, None if counted is None else counted.commit)
             if sha is None:
                 return None
             start = time.perf_counter()
@@ -643,7 +725,7 @@ def compare(
                     base,
                     path,
                     count_instructions=count_instructions,
-                    counted=counted if sha == commit else None,
+                    counted=counted if counted is not None and sha == counted.commit else None,
                 ),
                 _measure(head, path, count_instructions=count_instructions),
             ]
