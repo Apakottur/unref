@@ -193,7 +193,8 @@ pub(crate) struct References {
     /// The modules whose names match a pattern that are imported by a string with values in it, as
     /// `import_module(f"plugins.{name}")`, without those of a string with no literal part.
     pub pattern_imports: FxHashSet<(Owner, ModulePattern)>,
-    /// The names that are imported from another module. A star import has the name `*`.
+    /// The names that are imported from another module. A star import has the name `*`. In the facts
+    /// of a file, those that the bindings hold are left out, as `drop_bound_imports` does.
     pub imports: FxHashSet<Import>,
     /// Whether the module defines `__all__`.
     pub has_all: bool,
@@ -215,6 +216,33 @@ pub(crate) struct References {
     /// Whether the module reads a name built when the code runs, as `getattr(self, f"visit_{kind}")`,
     /// whose literal parts are joined by `NAME_GAP`.
     pub has_name_patterns: bool,
+}
+
+impl References {
+    /// Drop the imports that `bindings` and `local_bindings` hold, which are most of them, so that the
+    /// cache does not decode each of them twice. Keeps the star imports, and those that are not bound
+    /// in the scope of their owner, such as in a class body.
+    pub(crate) fn drop_bound_imports(&mut self) {
+        let local = self
+            .local_bindings
+            .iter()
+            .map(|(&function, bindings)| (Some(function), bindings));
+        let bound: FxHashSet<(Owner, &Binding)> = std::iter::once((None, &*self.bindings))
+            .chain(local)
+            .flat_map(|(owner, bindings)| {
+                let bindings = bindings.values().flatten();
+                bindings.map(move |binding| (owner, binding))
+            })
+            .collect();
+        self.imports.retain(|import| {
+            let binding = Binding {
+                module: import.module.clone(),
+                level: import.level,
+                name: Some(import.name.clone()),
+            };
+            import.name == "*" || !bound.contains(&(import.owner, &binding))
+        });
+    }
 }
 
 /// Feed unordered collections in a stable order, preserving element boundaries and counts.
