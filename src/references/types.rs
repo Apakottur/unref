@@ -194,7 +194,7 @@ pub(crate) struct References {
     /// `import_module(f"plugins.{name}")`, without those of a string with no literal part.
     pub pattern_imports: FxHashSet<(Owner, ModulePattern)>,
     /// The names that are imported from another module. A star import has the name `*`. In the facts
-    /// of a file, those that the bindings hold are left out, as `drop_bound_imports` does.
+    /// that are cached, those that the bindings hold are left out, as `drop_bound_imports` does.
     pub imports: FxHashSet<Import>,
     /// Whether the module defines `__all__`.
     pub has_all: bool,

@@ -172,7 +172,9 @@ pub(crate) fn analyze_file(
         reveal_findings,
     } = find_directives(&text, parsed.tokens(), &positions, path);
     let lazy = Arc::new(lazy_imports(&parsed, &positions, &definitions, &references));
-    references.drop_bound_imports();
+    if cache.is_some() {
+        references.drop_bound_imports();
+    }
     let interface = cache.map(|_| interface(&definitions, &references, &lazy));
     let facts = FileFacts {
         interface,
@@ -403,6 +405,7 @@ fn lazy_imports(
 #[cfg(test)]
 mod tests {
     use super::{FileFacts, analyze_file, decode_source, interface};
+    use crate::cache::Cache;
     use crate::references::{Index, LazyReads};
     use rustc_hash::FxHashMap;
     use std::sync::Arc;
@@ -422,7 +425,9 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         let source = "from a import one, two as other\nfrom b import *\n\nclass Example:\n    from c import three\n\ndef function():\n    from d import four\n\ndef __getattr__(name):\n    from e import five\n    return five\n";
         std::fs::write(file.path(), source).unwrap();
-        let facts = analyze_file(file.path(), None).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let cache = Cache::open(directory.path()).unwrap();
+        let facts = analyze_file(file.path(), Some((&cache, &mut 0))).unwrap();
         let mut kept: Vec<&str> = facts.references.imports.iter().map(|i| &*i.name).collect();
         kept.sort_unstable();
         assert_eq!(kept, ["*", "three"]);
